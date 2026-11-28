@@ -112,48 +112,174 @@ impl Drop for VmObject {
     }
 }
 
-/// A live `VmObject` for one VFS path. The cache holds only a weak
-/// reference: the last mapping still owns the pages, so an unmapped file
-/// does not pin frames. A later mapping of the same path before teardown
-/// reuses the still-live object instead of reading the same file pages
-/// again.
+/// A `VmObject` for one VFS path. The cache holds a strong reference so a
+/// later mapping reuses faulted pages after the previous mapping is gone.
+/// Both the entry count and the cached page count are bounded; the oldest
+/// entry is dropped first, and a dropped entry still has to wait for its
+/// live mappings before its frames can return to the allocator.
 struct FileObjectEntry {
-    path: alloc::string::String,
-    object: alloc::sync::Weak<crate::smp::SpinLock<VmObject>>,
+    path: String,
+    object: Arc<crate::smp::SpinLock<VmObject>>,
+    last_used: u64,
 }
 
 const FILE_OBJECT_CACHE_LEN: usize = 64;
+/// Soft budget for pages retained without a mapping. A single live mapping
+/// can still fault more pages than this because its frames stay mapped; the
+/// budget is rechecked every 64 new file pages and on the next lookup.
+const FILE_OBJECT_CACHE_PAGES: usize = 8192;
 
 static FILE_OBJECTS: crate::smp::SpinLock<Vec<FileObjectEntry>> =
     crate::smp::SpinLock::new(Vec::new());
 
+/// Whether the cache still owns `base`. The weak-to-strong change means the
+/// cache adds its own `Arc`, so `strong_count() == 1` no longer identifies
+/// the last mapping; shadow reclaim must exclude the cache reference.
+fn file_cache_holds(base: &Arc<crate::smp::SpinLock<VmObject>>) -> bool {
+    let cache = FILE_OBJECTS.lock();
+    cache
+        .iter()
+        .any(|entry| Arc::ptr_eq(&entry.object, base))
+}
+
+fn file_cache_page_count(cache: &[FileObjectEntry]) -> usize {
+    cache
+        .iter()
+        .map(|entry| entry.object.lock().pages.len())
+        .sum()
+}
+
+fn evict_file_cache_with(
+    cache: &mut Vec<FileObjectEntry>,
+    entries: usize,
+    pages: usize,
+) -> Vec<FileObjectEntry> {
+    let mut evicted = Vec::new();
+    while cache.len() > entries || file_cache_page_count(cache) > pages {
+        let Some(index) = cache
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, entry)| entry.last_used)
+            .map(|(index, _)| index)
+        else {
+            break;
+        };
+        evicted.push(cache.remove(index));
+    }
+    evicted
+}
+
+fn evict_file_cache(cache: &mut Vec<FileObjectEntry>) -> Vec<FileObjectEntry> {
+    evict_file_cache_with(cache, FILE_OBJECT_CACHE_LEN, FILE_OBJECT_CACHE_PAGES)
+}
+
+/// Applies the page budget while file faults grow an object. Checking every
+/// 64 pages bounds the overshoot without taking the cache lock on each fault.
+fn note_file_cache_page() {
+    static TICK: AtomicUsize = AtomicUsize::new(0);
+    if TICK.fetch_add(1, Ordering::Relaxed) % 64 == 0 {
+        let mut cache = FILE_OBJECTS.lock();
+        let evicted = evict_file_cache(&mut cache);
+        drop(cache);
+        drop(evicted);
+    }
+}
+
 fn file_vm_object(path: &str) -> Arc<crate::smp::SpinLock<VmObject>> {
     let mut cache = FILE_OBJECTS.lock();
-    cache.retain(|entry| entry.object.strong_count() != 0);
-    for entry in cache.iter() {
-        if entry.path.as_str() == path {
-            if let Some(object) = entry.object.upgrade() {
-                return object;
-            }
-        }
+    let tick = cache
+        .iter()
+        .map(|entry| entry.last_used)
+        .max()
+        .unwrap_or(0)
+        .wrapping_add(1);
+    if let Some(entry) = cache.iter_mut().find(|entry| entry.path == path) {
+        entry.last_used = tick;
+        return Arc::clone(&entry.object);
     }
     let object = Arc::new(crate::smp::SpinLock::new(VmObject::new()));
-    if cache.len() >= FILE_OBJECT_CACHE_LEN {
-        cache.remove(0);
-    }
     cache.push(FileObjectEntry {
-        path: alloc::string::String::from(path),
-        object: Arc::downgrade(&object),
+        path: String::from(path),
+        object: Arc::clone(&object),
+        last_used: tick,
     });
+    let evicted = evict_file_cache(&mut cache);
+    drop(cache);
+    drop(evicted);
     object
 }
 
-/// Drops the weak cache entry for `path` after a VFS mutation. Mappings that
+/// Drops the cache entry for `path` after a VFS mutation. Mappings that
 /// already hold the object keep their snapshot; the next `mmap` reads the new
 /// file contents into a fresh object instead of reusing stale pages.
 pub(crate) fn invalidate_file_cache(path: &str) {
     let mut cache = FILE_OBJECTS.lock();
-    cache.retain(|entry| entry.path.as_str() != path);
+    let mut removed = Vec::new();
+    let mut index = 0;
+    while index < cache.len() {
+        if cache[index].path == path {
+            removed.push(cache.remove(index));
+        } else {
+            index += 1;
+        }
+    }
+    drop(cache);
+    drop(removed);
+}
+
+/// Boot proof that the cache's two limits evict the oldest entry. The page
+/// case uses three two-page objects and a four-page budget; the entry case
+/// uses five empty objects and a three-entry limit.
+pub(super) fn run_file_cache_eviction_selftest() -> bool {
+    let mut cache = Vec::new();
+    for (index, name) in ["f0", "f1", "f2"].iter().enumerate() {
+        let mut object = VmObject::new();
+        for page_index in 0..2 {
+            let Some(frame) = frame_allocator::alloc_user_page_tagged() else {
+                drop(cache);
+                return false;
+            };
+            object.pages.insert((index * 2 + page_index) as u32, frame);
+        }
+        cache.push(FileObjectEntry {
+            path: String::from(*name),
+            object: Arc::new(crate::smp::SpinLock::new(object)),
+            last_used: index as u64,
+        });
+    }
+    let evicted = evict_file_cache_with(&mut cache, 8, 4);
+    let pages_ok = cache.len() == 2
+        && file_cache_page_count(&cache) == 4
+        && evicted.len() == 1
+        && evicted[0].path == "f0";
+    drop(evicted);
+    drop(cache);
+
+    let mut entries = Vec::new();
+    for (index, name) in ["e0", "e1", "e2", "e3", "e4"].iter().enumerate() {
+        entries.push(FileObjectEntry {
+            path: String::from(*name),
+            object: Arc::new(crate::smp::SpinLock::new(VmObject::new())),
+            last_used: index as u64,
+        });
+    }
+    let evicted = evict_file_cache_with(&mut entries, 3, usize::MAX);
+    let entries_ok = entries.len() == 3
+        && evicted.len() == 2
+        && evicted[0].path == "e0"
+        && evicted[1].path == "e1";
+    drop(evicted);
+    drop(entries);
+    let ok = pages_ok && entries_ok;
+    #[cfg(not(feature = "tablet"))]
+    {
+        crate::console::write_str(if ok {
+            "FILE CACHE EVICT PASS (pages=4 entries=3)\r\n"
+        } else {
+            "FILE CACHE EVICT FAIL\r\n"
+        });
+    }
+    ok
 }
 
 /// `virtual_address` so the first-fit allocator can scan in a single pass.
@@ -256,7 +382,12 @@ impl MmapRegion {
         let Some(base) = &self.base else {
             return 0;
         };
-        if self.pages.is_empty() || Arc::strong_count(base) != 1 {
+        // The strong cache contributes one reference. A region is the last
+        // mapping when it is the only owner, or when only this region and the
+        // cache still hold the object.
+        let strong = Arc::strong_count(base);
+        let last_mapping = strong == 1 || (strong == 2 && file_cache_holds(base));
+        if self.pages.is_empty() || !last_mapping {
             return 0;
         }
         let (first, last) = self.base_key_range(0, self.page_count as u32);
@@ -1714,6 +1845,9 @@ impl Task {
         } else if let Some(base) = base {
             base.lock().pages.insert(key, (physical, generation));
             self.mmap_regions[index].charged_base.insert(offset);
+            if file_backed {
+                note_file_cache_page();
+            }
         }
         let index2 = LAZY_OK_INDEX.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         unsafe {

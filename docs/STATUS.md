@@ -172,27 +172,32 @@ Console-image fixes in the same pass:
 - A lazy mapping owns one refcounted `VmObject`; `fork` shares the object
   rather than copying touched pages, and prefix/middle `munmap` shifts a
   `base_bias` instead of rekeying the object. Object frames are released when
-  the last mapping drops it, and once this mapping is the last user a write
-  fault also drops object pages already shadowed by private overrides.
-  While a child still shares the object those pages must stay, so reclaim is
-  deferred, not per-page. Object pages are owned by the Arc rather than
-  per-page frame refcounts; each region separately records which object
-  pages it charged, so a cached page loaded by another task is not released
-  from a ledger that never paid for it.
-- File-backed private mappings share a weak, path-keyed `VmObject` for as
-  long as any mapping is alive. Object keys are absolute file page numbers,
-  so mappings at different file offsets reuse the same cached pages. Cached
+  the last mapping drops it unless the file cache retains the object, and
+  once this mapping is the last mapping a write fault also drops object pages
+  already shadowed by private overrides. While a child still shares the
+  object those pages must stay, so reclaim is deferred, not per-page. Object
+  pages are owned by the Arc rather than per-page frame refcounts; each
+  region separately records which object pages it charged, so a cached page
+  loaded by another task is not released from a ledger that never paid for
+  it.
+- File-backed private mappings share a strong, path-keyed `VmObject`, so
+  faulted pages survive `munmap` and a later mapping reuses them without
+  reading the file again. Object keys are absolute file page numbers, so
+  mappings at different file offsets reuse the same cached pages. Cached
   pages are mapped read-only and a store copies one page into a private
-  override, leaving the cached bytes untouched. VFS writes, create/unlink,
-  rename and replace drop the weak entry so the next `mmap` reads fresh
-  contents; mappings that already hold the object keep their snapshot.
-  Cache entries do not pin frames after the last mapping drops; a live entry
-  is evicted only when the 64-entry table is full, and nothing persists across
-  boot. Object-page charges are tracked per region: a mapping that reuses a
-  page already cached by another task charges it on first fault, and both
-  `munmap` and `prune_shadowed_base` release only charges the region actually
-  holds. `fork` seeds the child with every visible object offset because the
-  child pays for all of them, and region splits shift the set with the pages.
+  override, leaving the cached bytes untouched. The cache keeps at most 64
+  objects and roughly 8192 pages (32 MiB): eviction drops the least recently
+  used object, and a fault that adds a page checks the budget every 64 pages.
+  Live mappings may exceed the budget because their frames cannot be taken
+  until they unmap. VFS writes, create/unlink, rename and replace drop the
+  entry so the next `mmap` reads fresh contents; mappings that already hold
+  the object keep their snapshot. Nothing persists across boot. Object-page
+  charges are tracked per region: a mapping that reuses a page already cached
+  by another task charges it on first fault, and both `munmap` and
+  `prune_shadowed_base` release only charges the region actually holds.
+  `prune_shadowed_base` treats a region plus the cache as the last mapping.
+  `fork` seeds the child with every visible object offset because the child
+  pays for all of them, and region splits shift the set with the pages.
 - **evdev input**: a polled kernel virtio-input driver (PCI `1af4:1052`) serves
   up to two devices in PCI order: `event0` (keyboard) and `event1` (absolute
   pointer/tablet). `read(2)` returns 24-byte `struct input_event` records

@@ -8827,3 +8827,51 @@ Night session results, in order:
   by per-page frame refcounts; the weak cache has no eviction policy beyond
   dropping the oldest of 64 live entries; live mappings keep their cached
   file snapshot after a VFS write.
+
+### 2026-11-28 (strong file cache) - bounded persistence across mappings
+
+- The 64-entry file cache was weak, so unmapping the last file-backed region
+  freed every faulted page and a later mapping had to read the file again.
+  It is now strong (`Arc`, not `Weak`) and owns its pages between mappings.
+  `FileObjectEntry` also records `last_used`, advanced on a cache hit, so
+  eviction is least-recently-used rather than insertion order.
+- Two limits bound retention: at most 64 objects and roughly 8192 pages
+  (32 MiB). `evict_file_cache_with` removes the oldest entry until both fit.
+  A page fault that inserts a new file page calls `note_file_cache_page`;
+  every 64 such insertions it applies the page budget without taking the
+  cache lock on every fault. The budget is soft for live mappings: their
+  frames cannot be reclaimed until the mapping goes away, so a single large
+  mapping can exceed 8192 pages while it runs.
+- The strong reference changes lifetime reasoning. `prune_shadowed_base`
+  used to require `Arc::strong_count(base) == 1`; that is now also true when
+  one region plus the cache hold the object. A region is the last mapping
+  when the count is one, or two and `file_cache_holds` finds the cache entry.
+  `free_pages_range` still removes pages only when the region is the sole
+  owner; with the cache present the pages stay cached, and the task's
+  `charged_base` entries are released without freeing the frames.
+- `invalidate_file_cache` still runs from every VFS mutation that can change
+  file contents or identity. It removes the strong entry, so a future `mmap`
+  reads a fresh object; a live mapping keeps its snapshot. The next cache
+  insertion may evict an older object even while that object still has live
+  mappings; those mappings keep their pages through their own `Arc`.
+- `tests/linux/mmapcache.c` no longer expects the weak cache to release 256
+  frames after unmapping. It checks that the strong cache retains 200..400
+  pages, maps the same file again and verifies the cached contents are
+  reused without another 256-frame allocation, then checks that `pwrite`
+  still invalidates the entry for a fresh mapping while the old mapping keeps
+  `A`.
+- New boot selftest `run_file_cache_eviction_selftest` constructs local cache
+  entries so it does not disturb the global cache. Three two-page objects
+  under a four-page budget must evict the oldest (`f0`); five entries under a
+  three-entry limit must evict `e0` and `e1`. Boot prints
+  `FILE CACHE EVICT PASS (pages=4 entries=3)`.
+- Evidence (QEMU virt, release kernel): boot prints `TASK LEDGER PASS`,
+  `MMAP SPLIT PASS`, `VM CACHE LEDGER PASS` and
+  `FILE CACHE EVICT PASS (pages=4 entries=3)`; `linux-mmapcache` prints
+  `mmap cache ok`; `linux-mmapfile`, `linux-cowfork`, `linux-reclaim`,
+  `linux-threads` and `linux-fork` still pass. `cargo test --lib` remains 272
+  passed and the `no_std` feature matrix builds.
+- Remaining limitations: no persistence across boot; the cache key is the
+  path only; no writeback or dirty-page tracking; a live mapping can exceed
+  the soft page budget; eviction can split live readers of the same path
+  into separate snapshots.

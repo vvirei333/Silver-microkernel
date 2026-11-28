@@ -17,7 +17,7 @@
 #   linuxrun /sfs/linux-pie     # ET_DYN + PT_INTERP, prints 'pie main', exit 7
 #   linuxrun /sfs/linux-bigfile # 64 MiB rootfs + 12 MiB file, prints 'rootfs ok'
 #   linuxrun /sfs/linux-mmapfile # file mmap + mprotect + MAP_FIXED, prints 'mmap ok'
-#   linuxrun /sfs/linux-mmapcache # shared file page cache + COW, prints 'mmap cache ok'
+#   linuxrun /sfs/linux-mmapcache # strong file page cache + COW, prints 'mmap cache ok'
 #   linuxrun /sfs/linux-sighandler # user handler + rt_sigframe/rt_sigreturn, prints 'sigframe ok'
 #   linuxrun /sfs/linux-asyncsig  # IRQ-delivered signal + sigaltstack, prints 'async sig ok'
 #   linuxrun /sfs/linux-cowfork   # COW fork isolation, prints 'cow fork ok'

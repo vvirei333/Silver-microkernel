@@ -729,6 +729,9 @@ fn finish_init(first_id: u64) {
     if !run_cached_ledger_selftest() {
         panic!("cached ledger selftest failed");
     }
+    if !run_file_cache_eviction_selftest() {
+        panic!("file cache eviction selftest failed");
+    }
     // From here on `schedule` may run: the current index names a real task.
     SCHEDULER_READY.store(true, Ordering::Release);
 }

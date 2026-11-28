@@ -1,4 +1,4 @@
-/* File-backed page cache sharing and COW isolation.
+/* File-backed page cache persistence, sharing and COW isolation.
  *
  *   linuxrun /sfs/linux-mmapcache
  *
@@ -8,6 +8,9 @@
  * The second mapping must reuse the cached file pages instead of allocating
  * another 256 frames. Writing every page of the second mapping must create
  * private COW pages without changing the first mapping or the cached bytes.
+ * After both mappings are gone the strong cache must retain the pages, and a
+ * third mapping must reuse them. A VFS write must still invalidate the cache
+ * for future mappings while a live mapping keeps its old snapshot.
  */
 static long sys6(long n, long a, long b, long c, long d, long e, long f) {
     register long x8 __asm__("x8") = n;
@@ -59,6 +62,7 @@ void _start(void) {
     unsigned long after_c[14];
     unsigned long after_write[14];
     unsigned long end[14];
+    unsigned long reuse[14];
 
     long fd = sys4(56, AT_FDCWD, (long)"/sfs/big.bin", 0, 0);
     if (fd < 0) {
@@ -148,10 +152,37 @@ void _start(void) {
         fail("munmap first failed\n", 21);
     }
     snapshot(end);
-    /* The weak cache entry must not pin the object once both mappings are
-      gone. Allow page tables and unrelated allocator noise. */
-    if (end[5] + 64 * PAGE < before[5]) {
-        fail("file cache leaked\n", 19);
+    /* The strong cache retains the 256 file pages after both mappings are
+      gone. Page tables and unrelated allocator noise stay within 200..400
+      pages; a weaker cache would return close to `before`. */
+    if (end[5] > before[5]) {
+        fail("file cache not retained\n", 25);
+    }
+    if (before[5] - end[5] < 200 * PAGE) {
+        fail("file cache retained too little\n", 31);
+    }
+    if (before[5] - end[5] > 400 * PAGE) {
+        fail("file cache retained too much\n", 29);
+    }
+    /* A later mapping reuses the retained pages instead of allocating.
+      Allow allocator noise, but the second full fault must not cost 256
+      fresh frames. */
+    unsigned char *e = (unsigned char *)sys6(
+        222, 0, SIZE, PROT_READ, MAP_PRIVATE, fd, 0);
+    if ((long)e < 0) {
+        fail("reuse mmap failed\n", 17);
+    }
+    for (long i = 0; i < SIZE; i += PAGE) {
+        if (e[i] != (unsigned char)(i & 0xff)) {
+            fail("reuse content wrong\n", 18);
+        }
+    }
+    snapshot(reuse);
+    if (reuse[5] + 32 * PAGE < end[5]) {
+        fail("file cache evicted early\n", 24);
+    }
+    if (sys2(215, (long)e, SIZE) != 0) {
+        fail("munmap reuse failed\n", 19);
     }
     sys1(57, fd);
 
