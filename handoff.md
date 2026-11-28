@@ -8788,3 +8788,42 @@ Night session results, in order:
   entries can split a file into two objects, and the per-task ledger still
   charges a mapping for cached pages it never faulted. Per-page frame
   refcounts and a real eviction/persistence policy remain future work.
+
+### 2026-11-28 (cached ledger) - charge only object pages this region paid for
+
+- The shared file cache made the old teardown rule wrong: `free_pages_range`
+  released every object page visible in the removed range, even if another
+  task had loaded that cached page and this task never charged it. The
+  ledger could then drift below reality and let a task overrun its frame
+  quota. `MmapRegion` now carries `charged_base: BTreeSet<u32>` with the
+  region-relative object offsets whose frame charge it holds.
+- A file read fault that maps an already-cached page still charges one
+  frame and now records the offset. A fresh file page loaded into the object
+  also records its offset. A write-first COW from a cached page charges only
+  the private frame; the object page stays uncharged for this region unless
+  this region had mapped it before. Anonymous pre-fork object insertions are
+  recorded the same way.
+- `free_pages_range` removes only charged offsets in the removed range and
+  returns that count plus private-frame releases. Last-user teardown still
+  frees every object frame in range, but an uncharged cached frame returns no
+  ledger credit. `prune_shadowed_base` now returns the number of shadowed
+  pages whose charge was actually held, not the number of frames removed.
+- `fork` seeds the child's `charged_base` from every object page visible in
+  the region because the existing fork accounting charges the child for
+  `resident_pages()` (private overrides plus all visible object pages).
+  Region prefix/middle `munmap`, right-hand splits and `mprotect` splits shift
+  or split the charged set together with `pages` and `base_bias`.
+- New boot selftest `run_cached_ledger_selftest` builds two one-page
+  `MmapRegion`s over allocated object frames. The first has an object page
+  but no entry in `charged_base` and must release zero charges; the second
+  holds the entry and must release exactly one. Both frames are still freed.
+  Boot prints `VM CACHE LEDGER PASS (uncharged=0 charged=1)`.
+- Evidence (QEMU virt, release kernel): boot prints the cached-ledger pass
+  alongside `TASK LEDGER PASS` and `MMAP SPLIT PASS`; `linux-mmapcache`
+  prints `mmap cache ok`; `linux-cowfork`, `linux-reclaim`, `linux-threads`
+  and `linux-fork` still pass. `cargo test --lib` remains 272 passed and the
+  `no_std` feature matrix builds.
+- Remaining limitations: object pages are still owned by the shared Arc, not
+  by per-page frame refcounts; the weak cache has no eviction policy beyond
+  dropping the oldest of 64 live entries; live mappings keep their cached
+  file snapshot after a VFS write.

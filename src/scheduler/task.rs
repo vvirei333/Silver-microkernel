@@ -188,6 +188,12 @@ pub(super) struct MmapRegion {
     /// Bias from this region's offset to a key in `base`. A split region
     /// keeps the object's original offsets so both halves can share it.
     pub(super) base_bias: u32,
+    /// Object-page offsets whose frame this task has charged to its ledger.
+    /// A cached file page may already exist because another task faulted it
+    /// first; that page is visible here but not charged until this region maps
+    /// it. Teardown releases only these charges, never every visible object
+    /// page.
+    pub(super) charged_base: BTreeSet<u32>,
     /// Pages broken out of an anonymous contiguous run by copy-on-write,
     /// keyed by page offset. The base run stays owned as a whole; these are
     /// additional private frames, so one write never copies its neighbours.
@@ -217,6 +223,22 @@ impl MmapRegion {
         };
         let (first, last) = self.base_key_range(start, count);
         base.lock().page_count_range(first, last)
+    }
+
+    /// Region-relative offsets of every object page in this region's range.
+    /// `fork` charges the child for all of them, so the child's charged set
+    /// starts with the full visible set rather than the parent's subset.
+    pub(super) fn base_offsets(&self) -> BTreeSet<u32> {
+        let mut offsets = BTreeSet::new();
+        let Some(base) = &self.base else {
+            return offsets;
+        };
+        let (first, last) = self.base_key_range(0, self.page_count as u32);
+        let object = base.lock();
+        for key in object.pages.range(first..last).map(|(&key, _)| key) {
+            offsets.insert(key - first);
+        }
+        offsets
     }
 
     /// Pages resident in this region: shared object pages plus private
@@ -249,24 +271,30 @@ impl MmapRegion {
                 .collect();
             for key in keys {
                 if let Some(frame) = object.pages.remove(&key) {
-                    removed.push(frame);
+                    removed.push((key - first, frame));
                 }
             }
         }
-        for (page, generation) in &removed {
-            if !frame_allocator::free_page_tagged(*page, *generation) {
+        let mut released = 0;
+        for (offset, (page, generation)) in removed {
+            if self.charged_base.remove(&offset) {
+                released += 1;
+            }
+            if !frame_allocator::free_page_tagged(page, generation) {
                 console::write_str("VM: shadow release refused page 0x");
-                console::write_hex_u64(*page as u64);
+                console::write_hex_u64(page as u64);
                 console::write_str(" - leaked\r\n");
             }
         }
-        removed.len()
+        released
     }
 
     /// Frees the private pages with offsets in `[start, start + count)` and
     /// returns how many task charges were released. Shared object pages are
     /// freed only when this region is the last reference; otherwise the
-    /// frame stays alive for the other mappings and only the charge goes.
+    /// frame stays alive for the other mappings. Only offsets recorded in
+    /// `charged_base` return a ledger credit, because a cached page may have
+    /// been loaded by another task and never charged here.
     pub(super) fn free_pages_range(&mut self, start: u32, count: u32) -> usize {
         let end = start.saturating_add(count);
         let keys: Vec<u32> = self.pages.range(start..end).map(|(&key, _)| key).collect();
@@ -274,6 +302,12 @@ impl MmapRegion {
         for key in keys {
             if let Some((page, generation)) = self.pages.remove(&key) {
                 let _ = frame_allocator::free_page_tagged(page, generation);
+                released += 1;
+            }
+        }
+        let charged: Vec<u32> = self.charged_base.range(start..end).copied().collect();
+        for key in charged {
+            if self.charged_base.remove(&key) {
                 released += 1;
             }
         }
@@ -301,7 +335,7 @@ impl MmapRegion {
                 let _ = frame_allocator::free_page_tagged(page, generation);
             }
         }
-        released + base_pages
+        released
     }
 
     /// Splits off the pages at or above `at` into a new map keyed from zero.
@@ -311,6 +345,18 @@ impl MmapRegion {
         for key in keys {
             if let Some(value) = self.pages.remove(&key) {
                 tail.insert(key - at, value);
+            }
+        }
+        tail
+    }
+
+    /// Splits off charged object offsets at or above `at`, keyed from zero.
+    pub(super) fn take_charged_from(&mut self, at: u32) -> BTreeSet<u32> {
+        let keys: Vec<u32> = self.charged_base.range(at..).copied().collect();
+        let mut tail = BTreeSet::new();
+        for key in keys {
+            if self.charged_base.remove(&key) {
+                tail.insert(key - at);
             }
         }
         tail
@@ -1027,6 +1073,7 @@ impl Task {
                 pages: BTreeMap::new(),
                 base: Some(Arc::new(crate::smp::SpinLock::new(VmObject::new()))),
                 base_bias: 0,
+                charged_base: BTreeSet::new(),
                 cow_pages: BTreeMap::new(),
                 cow_shared: false,
                 file: None,
@@ -1126,6 +1173,7 @@ impl Task {
             pages: BTreeMap::new(),
             base: None,
             base_bias: 0,
+            charged_base: BTreeSet::new(),
             cow_pages: BTreeMap::new(),
             cow_shared: false,
             file: None,
@@ -1181,6 +1229,7 @@ impl Task {
             pages: BTreeMap::new(),
             base: Some(base),
             base_bias: file_page as u32,
+            charged_base: BTreeSet::new(),
             cow_pages: BTreeMap::new(),
             cow_shared: false,
             file: Some((path, file_offset)),
@@ -1273,6 +1322,7 @@ impl Task {
             pages: BTreeMap::new(),
             base: None,
             base_bias: 0,
+            charged_base: BTreeSet::new(),
             cow_pages: BTreeMap::new(),
             cow_shared: false,
             file: None,
@@ -1540,6 +1590,9 @@ impl Task {
                         }
                         lazy_fail!(b"map");
                     }
+                    if charged {
+                        self.mmap_regions[index].charged_base.insert(offset);
+                    }
                 }
                 return true;
             }
@@ -1660,6 +1713,7 @@ impl Task {
                 .insert(offset, (physical, generation));
         } else if let Some(base) = base {
             base.lock().pages.insert(key, (physical, generation));
+            self.mmap_regions[index].charged_base.insert(offset);
         }
         let index2 = LAZY_OK_INDEX.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         unsafe {
@@ -2174,6 +2228,10 @@ impl Task {
                         for (key, value) in pages {
                             region.pages.insert(key - shift, value);
                         }
+                        let charged = core::mem::take(&mut region.charged_base);
+                        for key in charged {
+                            region.charged_base.insert(key - shift);
+                        }
                         region.base_bias = region.base_bias.saturating_add(shift);
                         if let Some((_, file_offset)) = region.file.as_mut() {
                             *file_offset += shift as usize * PAGE_SIZE;
@@ -2196,6 +2254,8 @@ impl Task {
                     if lazy {
                         let tail_start = (start_page + count) as u32;
                         tail.pages = self.mmap_regions[index].take_pages_from(tail_start);
+                        tail.charged_base =
+                            self.mmap_regions[index].take_charged_from(tail_start);
                         tail.base_bias = tail.base_bias.saturating_add(tail_start);
                         if let Some((_, file_offset)) = tail.file.as_mut() {
                             *file_offset += tail_start as usize * PAGE_SIZE;
@@ -2415,6 +2475,7 @@ impl Task {
         tail.page_count = self.mmap_regions[index].page_count - offset_pages;
         if tail.lazy {
             tail.pages = self.mmap_regions[index].take_pages_from(offset_pages as u32);
+            tail.charged_base = self.mmap_regions[index].take_charged_from(offset_pages as u32);
             // The object keeps the original offsets; the tail's page 0 is
             // `offset_pages` further into it.
             tail.base_bias = tail.base_bias.saturating_add(offset_pages as u32);

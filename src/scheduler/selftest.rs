@@ -387,6 +387,80 @@ pub fn run_mmap_split_selftest() -> bool {
     ok
 }
 
+/// Boot proof that an object page visible through the shared file cache is
+/// released only if this region actually charged it. The first region frees
+/// a cached page without holding a charge (another task loaded it); the
+/// second holds the matching charge and must release exactly one frame.
+pub fn run_cached_ledger_selftest() -> bool {
+    let Some((page, generation)) = frame_allocator::alloc_user_page_tagged() else {
+        return false;
+    };
+    let mut object = VmObject {
+        pages: BTreeMap::new(),
+    };
+    object.pages.insert(0, (page, generation));
+    let mut uncharged = MmapRegion {
+        virtual_address: 0,
+        page_count: 1,
+        physical_start: 0,
+        generation: 0,
+        prot: mmu::PROT_WRITE,
+        shared: SharedMapping::default(),
+        frames: Vec::new(),
+        lazy: true,
+        pages: BTreeMap::new(),
+        base: Some(Arc::new(smp::SpinLock::new(object))),
+        base_bias: 0,
+        charged_base: BTreeSet::new(),
+        cow_pages: BTreeMap::new(),
+        cow_shared: false,
+        file: None,
+    };
+    let uncharged_released = uncharged.free_pages_range(0, 1);
+
+    let Some((page, generation)) = frame_allocator::alloc_user_page_tagged() else {
+        return false;
+    };
+    let mut object = VmObject {
+        pages: BTreeMap::new(),
+    };
+    object.pages.insert(0, (page, generation));
+    let mut charged = MmapRegion {
+        virtual_address: 0,
+        page_count: 1,
+        physical_start: 0,
+        generation: 0,
+        prot: mmu::PROT_WRITE,
+        shared: SharedMapping::default(),
+        frames: Vec::new(),
+        lazy: true,
+        pages: BTreeMap::new(),
+        base: Some(Arc::new(smp::SpinLock::new(object))),
+        base_bias: 0,
+        charged_base: BTreeSet::from([0]),
+        cow_pages: BTreeMap::new(),
+        cow_shared: false,
+        file: None,
+    };
+    let charged_released = charged.free_pages_range(0, 1);
+    let ok = uncharged_released == 0 && charged_released == 1;
+    #[cfg(not(feature = "tablet"))]
+    {
+        crate::console::write_str(if ok {
+            "VM CACHE LEDGER PASS (uncharged=0 charged=1)\r\n"
+        } else {
+            "VM CACHE LEDGER FAIL (uncharged="
+        });
+        if !ok {
+            crate::console::write_dec_u64(uncharged_released as u64);
+            crate::console::write_str(", charged=");
+            crate::console::write_dec_u64(charged_released as u64);
+            crate::console::write_str(")\r\n");
+        }
+    }
+    ok
+}
+
 /// Boot proof that the per-task ledger is wired: a two-frame charge fits a
 /// forced limit exactly, one more frame is refused without changing the
 /// counter, releasing restores the original value, and clearing the override

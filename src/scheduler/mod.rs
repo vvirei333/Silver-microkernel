@@ -1,7 +1,7 @@
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::sync::Arc;
 use alloc::{string::String, vec::Vec};
 
@@ -725,6 +725,9 @@ fn finish_init(first_id: u64) {
     }
     if !run_mmap_split_selftest() {
         panic!("mmap split selftest failed");
+    }
+    if !run_cached_ledger_selftest() {
+        panic!("cached ledger selftest failed");
     }
     // From here on `schedule` may run: the current index names a real task.
     SCHEDULER_READY.store(true, Ordering::Release);
@@ -2803,6 +2806,7 @@ pub fn fork_current_with_sp(
                 pages,
                 base: region.base.clone(),
                 base_bias: region.base_bias,
+                charged_base: region.base_offsets(),
                 cow_pages: BTreeMap::new(),
                 cow_shared: true,
                 file: region.file.clone(),
@@ -2838,6 +2842,7 @@ pub fn fork_current_with_sp(
                 pages: BTreeMap::new(),
                 base: None,
                 base_bias: 0,
+                charged_base: BTreeSet::new(),
                 cow_pages: BTreeMap::new(),
                 cow_shared: true,
                 file: None,
@@ -2879,6 +2884,7 @@ pub fn fork_current_with_sp(
             pages: BTreeMap::new(),
             base: None,
             base_bias: 0,
+            charged_base: BTreeSet::new(),
             cow_pages: shared_cow,
             cow_shared: true,
             file: None,

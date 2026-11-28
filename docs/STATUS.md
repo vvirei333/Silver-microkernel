@@ -176,8 +176,9 @@ Console-image fixes in the same pass:
   fault also drops object pages already shadowed by private overrides.
   While a child still shares the object those pages must stay, so reclaim is
   deferred, not per-page. Object pages are owned by the Arc rather than
-  per-page frame refcounts, and the per-task ledger counts shared object
-  pages in each task.
+  per-page frame refcounts; each region separately records which object
+  pages it charged, so a cached page loaded by another task is not released
+  from a ledger that never paid for it.
 - File-backed private mappings share a weak, path-keyed `VmObject` for as
   long as any mapping is alive. Object keys are absolute file page numbers,
   so mappings at different file offsets reuse the same cached pages. Cached
@@ -187,10 +188,11 @@ Console-image fixes in the same pass:
   contents; mappings that already hold the object keep their snapshot.
   Cache entries do not pin frames after the last mapping drops; a live entry
   is evicted only when the 64-entry table is full, and nothing persists across
-  boot. Ledger caveat: a mapping that maps a page already cached by another
-  task is charged when it first faults that page,
-  but an untouched cached page is still counted by `resident_pages()` at
-  teardown; `release_frames` saturates, so this remains an approximation.
+  boot. Object-page charges are tracked per region: a mapping that reuses a
+  page already cached by another task charges it on first fault, and both
+  `munmap` and `prune_shadowed_base` release only charges the region actually
+  holds. `fork` seeds the child with every visible object offset because the
+  child pays for all of them, and region splits shift the set with the pages.
 - **evdev input**: a polled kernel virtio-input driver (PCI `1af4:1052`) serves
   up to two devices in PCI order: `event0` (keyboard) and `event1` (absolute
   pointer/tablet). `read(2)` returns 24-byte `struct input_event` records
