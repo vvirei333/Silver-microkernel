@@ -2052,8 +2052,12 @@ pub fn mmap_file_lazy(
     fixed: Option<usize>,
     path: alloc::string::String,
     file_offset: usize,
+    shared: bool,
+    may_write: bool,
 ) -> Option<usize> {
-    with_group_owner(|task| task.mmap_file_lazy(length, prot, fixed, path, file_offset))?
+    with_group_owner(|task| {
+        task.mmap_file_lazy(length, prot, fixed, path, file_offset, shared, may_write)
+    })?
 }
 
 /// Maps a memfd `MAP_SHARED` window. The frames stay owned by the memfd, so
@@ -2353,6 +2357,12 @@ fn cow_copy_run(
 /// Unmaps an anonymous region previously returned by `mmap_anonymous`.
 pub fn munmap(address: usize, length: usize) -> bool {
     with_group_owner(|task| task.munmap(address, length)).unwrap_or(false)
+}
+
+/// Writes dirty shared-file pages in a mapped range back to the file.
+#[cfg(feature = "linux-abi")]
+pub fn msync(address: usize, length: usize) -> bool {
+    with_group_owner(|task| task.msync_range(address, length)).unwrap_or(false)
 }
 
 /// Result of a successful `execve`: the EL0 entry point and stack pointer the
@@ -2811,8 +2821,10 @@ pub fn fork_current_with_sp(
                 base_bias: region.base_bias,
                 charged_base: region.base_offsets(),
                 cow_pages: BTreeMap::new(),
-                cow_shared: true,
+                cow_shared: !region.file_shared,
                 file: region.file.clone(),
+                file_shared: region.file_shared,
+                file_may_write: region.file_may_write,
             });
             continue;
         }
@@ -2849,6 +2861,8 @@ pub fn fork_current_with_sp(
                 cow_pages: BTreeMap::new(),
                 cow_shared: true,
                 file: None,
+                file_shared: false,
+                file_may_write: false,
             });
             continue;
         }
@@ -2891,6 +2905,8 @@ pub fn fork_current_with_sp(
             cow_pages: shared_cow,
             cow_shared: true,
             file: None,
+            file_shared: false,
+            file_may_write: false,
         });
     }
 
@@ -2984,7 +3000,13 @@ pub fn fork_current_with_sp(
             // same rule as paged file mappings. Shared object pages are
             // mapped first, then the parent's private overrides replace the
             // object page at the same offset.
-            let child_prot = if region.prot & mmu::PROT_WRITE != 0 {
+            let child_prot = if region.file_shared {
+                // Both sides address the same object pages, but the child's
+                // PTE must start read-only: a writable PTE would take a store
+                // without a fault, bypassing the dirty bit. The first child
+                // store upgrades the page and marks it dirty.
+                region.prot & !mmu::PROT_WRITE
+            } else if region.prot & mmu::PROT_WRITE != 0 {
                 mmu::PROT_READ
             } else {
                 region.prot
@@ -3126,8 +3148,11 @@ pub fn fork_current_with_sp(
             kernel_stack::free(kernel_stack_start); return None;
         }
         for region in &parent_mmap {
-            if region.shared.is_some() {
-                // Shared windows stay writable on both sides.
+            if region.shared.is_some() || region.file_shared {
+                // Shared memfd windows keep their PTEs on both sides. A
+                // shared file mapping keeps its writable region protection,
+                // but its child PTEs were mapped read-only above so a store
+                // still sets the dirty bit.
                 continue;
             }
             if region.lazy {
@@ -3176,9 +3201,10 @@ pub fn fork_current_with_sp(
             }
         }
         for region in &mut parent.mmap_regions {
-            if region.shared.owner.is_none() {
+            if region.shared.owner.is_none() && !region.file_shared {
                 // Even a read-only region can gain write through a later
-                // mprotect; keep write faults going through COW.
+                // mprotect; keep write faults going through COW. A shared
+                // file window deliberately bypasses COW.
                 region.cow_shared = true;
             }
         }
@@ -4529,6 +4555,30 @@ fn release_space_resources(
     dma_revokes: &[(usize, usize, mmu::RevokeResult)],
 ) {
     for region in &resources.mmap_regions {
+        // A writable shared file mapping may still own dirty pages even when
+        // every PTE is gone; flush before the object loses its last mapping.
+        if region.file_shared {
+            let clear = region
+                .base
+                .as_ref()
+                .map(|base| Arc::strong_count(base) <= 2)
+                .unwrap_or(true);
+            let _ = region.flush_dirty_range(0, region.page_count as u32, clear);
+            // A cache entry must not keep sticky dirty pages alive after this
+            // address space is gone. Other mappings still hold the object and
+            // will flush it themselves; dropping only the cache reference is
+            // safe and keeps a dirty page from pinning the entry forever.
+            let still_dirty = region
+                .base
+                .as_ref()
+                .map(|base| !base.lock().dirty.is_empty())
+                .unwrap_or(false);
+            if still_dirty {
+                if let Some((path, _)) = &region.file {
+                    invalidate_file_cache(path);
+                }
+            }
+        }
         let unmapped = if region.lazy {
             mmu::unmap_user_pages_at_lenient(resources.ttbr0, region.virtual_address, region.page_count)
         } else {

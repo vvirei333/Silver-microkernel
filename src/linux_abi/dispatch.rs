@@ -90,6 +90,7 @@ const SYS_BRK: u64 = 214;
 const SYS_MUNMAP: u64 = 215;
 const SYS_MMAP: u64 = 222;
 const SYS_MPROTECT: u64 = 226;
+const SYS_MSYNC: u64 = 227;
 const SYS_MADVISE: u64 = 233;
 const SYS_PRLIMIT64: u64 = 261;
 const SYS_GETRANDOM: u64 = 278;
@@ -423,6 +424,7 @@ fn dispatch_inner(
         SYS_MUNMAP => linux_munmap(args[0], args[1]),
         SYS_MMAP => linux_mmap(args[0], args[1], args[2], args[3], args[4], args[5]),
         SYS_MPROTECT => linux_mprotect(args[0], args[1], args[2]),
+        SYS_MSYNC => linux_msync(args[0], args[1], args[2]),
         SYS_MADVISE => 0,
         SYS_PRLIMIT64 => {
             if args[3] != 0 {

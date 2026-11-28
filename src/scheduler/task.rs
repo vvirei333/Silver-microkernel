@@ -86,12 +86,17 @@ impl SharedMapping {
 /// drops it, so a child can outlive the parent that populated it.
 pub(super) struct VmObject {
     pub(super) pages: BTreeMap<u32, (usize, u32)>,
+    /// Absolute file pages written through a writable `MAP_SHARED` region
+    /// and not yet written back to SFS. `msync`, `munmap` and teardown clear
+    /// entries after a successful write.
+    pub(super) dirty: BTreeSet<u32>,
 }
 
 impl VmObject {
     fn new() -> Self {
         Self {
             pages: BTreeMap::new(),
+            dirty: BTreeSet::new(),
         }
     }
 
@@ -156,9 +161,13 @@ fn evict_file_cache_with(
 ) -> Vec<FileObjectEntry> {
     let mut evicted = Vec::new();
     while cache.len() > entries || file_cache_page_count(cache) > pages {
+        // Never drop unflushed shared-file data. A dirty entry with a live
+        // mapping will become clean on `msync` or teardown; until then the
+        // cache may exceed its soft budget.
         let Some(index) = cache
             .iter()
             .enumerate()
+            .filter(|(_, entry)| entry.object.lock().dirty.is_empty())
             .min_by_key(|(_, entry)| entry.last_used)
             .map(|(index, _)| index)
         else {
@@ -335,6 +344,14 @@ pub(super) struct MmapRegion {
     /// the client closes the descriptor; a file removed from a writable mount
     /// turns the fault into a task kill instead of a stale read.
     pub(super) file: Option<(alloc::string::String, usize)>,
+    /// `MAP_SHARED` file region. Stores write the cached object page and mark
+    /// it dirty instead of copying a private frame; `msync`, `munmap` and
+    /// teardown write dirty pages back to the file.
+    pub(super) file_shared: bool,
+    /// The shared file was opened writable, so a later `mprotect` may add
+    /// `PROT_WRITE`. Linux refuses to add write to a shared mapping of a
+    /// read-only file; recording it at `mmap` time enforces the same rule.
+    pub(super) file_may_write: bool,
 }
 
 impl MmapRegion {
@@ -420,6 +437,59 @@ impl MmapRegion {
         released
     }
 
+    /// Writes dirty shared-file pages in `[start, start + count)` back to
+    /// `file`. The dirty bit stays set unless `clear` is requested, because a
+    /// PTE that was already writable can take another store without a fault;
+    /// sticky bits make the next `msync` or teardown write it again. Page data
+    /// is copied under the object lock; the block-device write itself runs
+    /// without holding it.
+    pub(super) fn flush_dirty_range(&self, start: u32, count: u32, clear: bool) -> bool {
+        if !self.file_shared {
+            return true;
+        }
+        let (Some(base), Some((path, _))) = (&self.base, &self.file) else {
+            return true;
+        };
+        let (first, last) = self.base_key_range(start, count);
+        let keys: Vec<u32> = {
+            let object = base.lock();
+            object
+                .pages
+                .range(first..last)
+                .filter(|(&key, _)| object.dirty.contains(&key))
+                .map(|(&key, _)| key)
+                .collect()
+        };
+        let mut buffer = alloc::vec![0_u8; PAGE_SIZE];
+        for key in keys {
+            let mut object = base.lock();
+            let Some(&(page, _generation)) = object.pages.get(&key) else {
+                object.dirty.remove(&key);
+                continue;
+            };
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    phys_to_virt(page) as *const u8,
+                    buffer.as_mut_ptr(),
+                    PAGE_SIZE,
+                );
+            }
+            drop(object);
+            let offset = key as usize * PAGE_SIZE;
+            if crate::vfs::write_path_at(path, offset, &buffer) != Ok(PAGE_SIZE) {
+                let mut object = base.lock();
+                if object.pages.contains_key(&key) {
+                    object.dirty.insert(key);
+                }
+                return false;
+            }
+            if clear {
+                base.lock().dirty.remove(&key);
+            }
+        }
+        true
+    }
+
     /// Frees the private pages with offsets in `[start, start + count)` and
     /// returns how many task charges were released. Shared object pages are
     /// freed only when this region is the last reference; otherwise the
@@ -427,6 +497,17 @@ impl MmapRegion {
     /// `charged_base` return a ledger credit, because a cached page may have
     /// been loaded by another task and never charged here.
     pub(super) fn free_pages_range(&mut self, start: u32, count: u32) -> usize {
+        if self.file_shared {
+            // Sticky dirty bits keep a later store through an already-writable
+            // PTE covered. Only clear them when this is the last mapping of
+            // the object (cache Arc plus this region), so no writer remains.
+            let clear = self
+                .base
+                .as_ref()
+                .map(|base| Arc::strong_count(base) <= 2)
+                .unwrap_or(true);
+            let _ = self.flush_dirty_range(start, count, clear);
+        }
         let end = start.saturating_add(count);
         let keys: Vec<u32> = self.pages.range(start..end).map(|(&key, _)| key).collect();
         let mut released = 0;
@@ -1208,6 +1289,8 @@ impl Task {
                 cow_pages: BTreeMap::new(),
                 cow_shared: false,
                 file: None,
+                file_shared: false,
+                file_may_write: false,
             };
             let position = self
                 .mmap_regions
@@ -1308,6 +1391,8 @@ impl Task {
             cow_pages: BTreeMap::new(),
             cow_shared: false,
             file: None,
+            file_shared: false,
+            file_may_write: false,
         };
         let position = self
             .mmap_regions
@@ -1333,6 +1418,8 @@ impl Task {
         fixed: Option<usize>,
         path: alloc::string::String,
         file_offset: usize,
+        shared: bool,
+        may_write: bool,
     ) -> Option<usize> {
         if file_offset % PAGE_SIZE != 0 {
             return None;
@@ -1364,6 +1451,8 @@ impl Task {
             cow_pages: BTreeMap::new(),
             cow_shared: false,
             file: Some((path, file_offset)),
+            file_shared: shared,
+            file_may_write: may_write,
         };
         let position = self
             .mmap_regions
@@ -1457,6 +1546,8 @@ impl Task {
             cow_pages: BTreeMap::new(),
             cow_shared: false,
             file: None,
+            file_shared: false,
+            file_may_write: false,
         };
         let position = self
             .mmap_regions
@@ -1637,7 +1728,9 @@ impl Task {
         }
         let offset = ((page - self.mmap_regions[index].virtual_address) / PAGE_SIZE) as u32;
         if write
-            && (self.mmap_regions[index].cow_shared || self.mmap_regions[index].file.is_some())
+            && (self.mmap_regions[index].cow_shared
+                || (self.mmap_regions[index].file.is_some()
+                    && !self.mmap_regions[index].file_shared))
         {
             // A fork (or a shared file object) may have left object pages
             // that this region has already overridden. Once this region is
@@ -1651,9 +1744,12 @@ impl Task {
         let base = self.mmap_regions[index].base.clone();
         let key = self.mmap_regions[index].base_bias.saturating_add(offset);
         let file_backed = self.mmap_regions[index].file.is_some();
-        // A file object may be shared by another mapping or process, so its
-        // pages are cached read-only and a store always breaks one page out.
-        let cow = self.mmap_regions[index].cow_shared || file_backed;
+        let file_shared = self.mmap_regions[index].file_shared;
+        // A private file object may be shared by another mapping or process,
+        // so its pages are cached read-only and a store breaks one page out.
+        // A writable `MAP_SHARED` file instead updates the object page and
+        // marks it dirty for write-back.
+        let cow = self.mmap_regions[index].cow_shared || (file_backed && !file_shared);
         let object_page = base
             .as_ref()
             .and_then(|base| base.lock().pages.get(&key).copied());
@@ -1714,7 +1810,11 @@ impl Task {
                     if file_backed && !charged {
                         lazy_fail!(b"charge");
                     }
-                    let map_prot = if cow { prot & !mmu::PROT_WRITE } else { prot };
+                    let map_prot = if cow || file_shared {
+                        prot & !mmu::PROT_WRITE
+                    } else {
+                        prot
+                    };
                     if !mmu::map_user_page_at(self.ttbr0, page, old_physical, map_prot) {
                         if charged {
                             self.release_frames(1);
@@ -1724,6 +1824,38 @@ impl Task {
                     if charged {
                         self.mmap_regions[index].charged_base.insert(offset);
                     }
+                }
+                return true;
+            }
+            if file_shared {
+                // Writable `MAP_SHARED`: publish the object page instead of
+                // copying it, and remember that it needs write-back. The PTE
+                // is read-only after a read fault, so this branch upgrades
+                // it on the first store.
+                let was_mapped = mmu::user_page_is_mapped(self.ttbr0, page);
+                let charged = if was_mapped {
+                    false
+                } else if self.charge_frames(1) {
+                    true
+                } else {
+                    lazy_fail!(b"charge");
+                };
+                let mapped = if was_mapped {
+                    mmu::remap_user_pages_at(self.ttbr0, page, old_physical, 1, prot)
+                } else {
+                    mmu::map_user_page_at(self.ttbr0, page, old_physical, prot)
+                };
+                if !mapped {
+                    if charged {
+                        self.release_frames(1);
+                    }
+                    lazy_fail!(b"map");
+                }
+                if charged {
+                    self.mmap_regions[index].charged_base.insert(offset);
+                }
+                if let Some(base) = &base {
+                    base.lock().dirty.insert(key);
                 }
                 return true;
             }
@@ -1813,13 +1945,21 @@ impl Task {
         }
         // A file page read is cached in the shared object and mapped
         // read-only; only a private override becomes writable. Anonymous
-        // pages after fork keep their existing all-private behaviour.
-        let private_target = if file_backed {
+        // pages after fork keep their existing all-private behaviour. A
+        // writable shared file page is the one object page that is mapped
+        // writable without a copy and marked dirty.
+        let private_target = if file_backed && !file_shared {
             write
         } else {
             self.mmap_regions[index].cow_shared
         };
-        let map_prot = if !private_target && cow {
+        let map_prot = if file_shared {
+            if write {
+                prot
+            } else {
+                prot & !mmu::PROT_WRITE
+            }
+        } else if !private_target && cow {
             prot & !mmu::PROT_WRITE
         } else {
             prot
@@ -1843,7 +1983,13 @@ impl Task {
                 .pages
                 .insert(offset, (physical, generation));
         } else if let Some(base) = base {
-            base.lock().pages.insert(key, (physical, generation));
+            {
+                let mut object = base.lock();
+                if file_shared && write {
+                    object.dirty.insert(key);
+                }
+                object.pages.insert(key, (physical, generation));
+            }
             self.mmap_regions[index].charged_base.insert(offset);
             if file_backed {
                 note_file_cache_page();
@@ -2427,6 +2573,42 @@ impl Task {
         self.munmap_range(address, length)
     }
 
+    /// Flushes dirty pages of every writable shared file mapping that
+    /// intersects `[address, address + length)`. Returns false for a hole or
+    /// a failed write-back; `msync(2)` turns that into `EINVAL`.
+    pub(super) fn msync_range(&self, address: usize, length: usize) -> bool {
+        if address % PAGE_SIZE != 0 {
+            return false;
+        }
+        if length == 0 {
+            return true;
+        }
+        let Some(span) = length.checked_add(PAGE_SIZE - 1).map(|v| v & !(PAGE_SIZE - 1)) else {
+            return false;
+        };
+        let Some(end) = address.checked_add(span) else {
+            return false;
+        };
+        let mut cursor = address;
+        while cursor < end {
+            let Some(region) = self.mmap_regions.iter().find(|region| {
+                let region_end = region.virtual_address + region.page_count * PAGE_SIZE;
+                cursor >= region.virtual_address && cursor < region_end
+            }) else {
+                return false;
+            };
+            let region_end = region.virtual_address + region.page_count * PAGE_SIZE;
+            let inter_end = region_end.min(end);
+            let start_page = ((cursor - region.virtual_address) / PAGE_SIZE) as u32;
+            let count = ((inter_end - cursor) / PAGE_SIZE) as u32;
+            if region.file_shared && !region.flush_dirty_range(start_page, count, false) {
+                return false;
+            }
+            cursor = inter_end;
+        }
+        true
+    }
+
     /// Changes protections on an already-mapped range. `mprotect(2)` may cover
     /// several adjacent regions, so the range is split at its boundaries and
     /// every fully covered region records the new `prot` for `fork`.
@@ -2491,6 +2673,14 @@ impl Task {
                 let region_end = region.virtual_address + region.page_count * PAGE_SIZE;
                 if region.virtual_address < address || region_end > end {
                     continue;
+                }
+                if prot & mmu::PROT_WRITE != 0
+                    && region.file_shared
+                    && !region.file_may_write
+                {
+                    // A shared mapping of a file opened read-only cannot
+                    // gain write later, just as Linux refuses VM_MAYWRITE.
+                    return false;
                 }
                 // Once a region is shared with a child, granting write
                 // through mprotect must not bypass COW: record the writable

@@ -1098,6 +1098,18 @@ impl Vfs {
         self.mounts[mount].fs.read_at(&relative, offset, limit)
     }
 
+    /// Writes one page back from the file cache without touching an open
+    /// descriptor or invalidating the cache. `msync` and mapping teardown
+    /// use this path; a regular `write` still invalidates because it is a
+    /// new file mutation rather than a cache write-back.
+    fn write_path_at(&mut self, path: &str, offset: usize, bytes: &[u8]) -> Result<usize, ()> {
+        let (mount, relative) = self.resolve(path);
+        let (written, _) = self.mounts[mount]
+            .fs
+            .write_at(&relative, offset, bytes, false)?;
+        Ok(written)
+    }
+
     fn write(&mut self, owner: u64, fd: u64, bytes: &[u8]) -> Result<usize, ()> {
         let index = self.require_right(owner, fd, FD_WRITE)?;
         if !self.open_files[index].writable {
@@ -1549,6 +1561,11 @@ where
 
 pub fn read_path_at(path: &str, offset: usize, limit: usize) -> Result<Vec<u8>, ()> {
     with_vfs(|vfs| vfs.read_path_at(path, offset, limit))
+}
+
+/// Writes a file range by path without invalidating the page cache.
+pub fn write_path_at(path: &str, offset: usize, bytes: &[u8]) -> Result<usize, ()> {
+    with_vfs(|vfs| vfs.write_path_at(path, offset, bytes))
 }
 
 pub fn write(owner: u64, fd: u64, bytes: &[u8]) -> Result<usize, ()> {

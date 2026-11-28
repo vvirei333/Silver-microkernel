@@ -8872,6 +8872,60 @@ Night session results, in order:
   `linux-threads` and `linux-fork` still pass. `cargo test --lib` remains 272
   passed and the `no_std` feature matrix builds.
 - Remaining limitations: no persistence across boot; the cache key is the
-  path only; no writeback or dirty-page tracking; a live mapping can exceed
+  path only; no writeback or dirty-page tracking yet; a live mapping can exceed
   the soft page budget; eviction can split live readers of the same path
   into separate snapshots.
+
+### 2026-11-29 (shared writeback) - writable `MAP_SHARED` SFS mappings + `msync`
+
+- A writable `MAP_SHARED` mapping of an SFS file used to be rejected with
+  `EINVAL`; only memfd/DRM/prime windows were truly shared. `VmObject` now
+  carries a `dirty: BTreeSet<u32>` of absolute file pages, and `MmapRegion`
+  carries `file_shared`. `linux_mmap` validates `FD_WRITE` and routes a VFS
+  descriptor to `mmap_file_lazy(..., shared = true)`; synthetic descriptors
+  still reject writable shared mappings.
+- A shared read fault maps the cached object page read-only. A write fault on
+  a mapped page remaps that same object frame writable instead of copying it;
+  a write-first fault allocates/reads the page, inserts it into the object
+  and maps it writable. Both set the dirty bit. `mprotect` keeps shared file
+  PTEs read-only after a write grant, so the next store still records dirt;
+  adding write is refused when the file was opened read-only (`file_may_write`
+  is recorded at `mmap` time).
+- New syscall `msync` (227) accepts `MS_ASYNC`/`MS_SYNC`/`MS_INVALIDATE`
+  (write-back is synchronous either way) and calls
+  `Task::msync_range`. A range may span adjacent regions; a hole or failed
+  write returns `EINVAL`. Dirty pages are copied under the object lock and
+  written with `vfs::write_path_at`, which does not take an fd and does not
+  invalidate the cache. `munmap` flushes the removed range, and task
+  teardown flushes every shared region before releasing its address space.
+- Dirty bits are sticky while another writable PTE may still store: `msync`
+  writes them again rather than assuming the PTE will fault. They are cleared
+  only when the last non-cache mapping is gone (region + cache Arc count),
+  after a successful write-back. A forked child maps shared file pages
+  read-only first, so its first store upgrades the PTE and sets dirt.
+- Cache eviction skips entries with dirty pages. If teardown still finds dirt
+  after flushing (another mapping holds the object), it drops only the cache
+  reference: the other mapping flushes later, and a sticky dirty cache entry
+  cannot pin frames forever.
+- New regression `tests/linux/mmapshared.c` (`linux-mmapshared`, linked with
+  `tests/linux/mmapshared.ld`) seeds a three-page `/tmp` file with `pwrite`,
+  maps it writable shared, checks initial bytes, writes page 0/1, `msync`s
+  only the first two pages and checks `pread` sees them while page 2 is still
+  unchanged. It then stores through the already-writable PTEs after that
+  `msync`, syncs all three pages, makes one last store and `munmap`s without
+  another `msync` to prove unmap write-back, then remaps read-only shared to
+  verify every byte. A second file is forked: the child writes two pages and
+  exits without unmapping; the parent waits, sees the shared pages and reads
+  both flushed bytes from the file.
+- Evidence (QEMU virt, release kernel): `linux-mmapshared` prints
+  `mmap shared ok`; child exit flushes both pages and the parent sees them.
+  `linux-mmapcache`, `linux-mmapfile`, `linux-cowfork`, `linux-reclaim`,
+  `linux-threads` and `linux-fork` still pass; `cargo test --lib` remains 272
+  passed; the `no_std` feature matrix builds. The harness injects
+  `linux-mmapshared` and `tools/linux_matrix.py` expects `shared ok` (the
+  child `EXIT:` line can split the first character of the longer message).
+- Limitations: a normal `write`/`pwrite` racing a live shared mapping is not
+  coherent (it invalidates the cache entry, but the mapping's object survives
+  and a later flush can overwrite the newer bytes); write-back copies whole
+  4 KiB pages, so a non-page-aligned final page is extended with zeros; the
+  cache key is still the path, and no writeback survives boot.

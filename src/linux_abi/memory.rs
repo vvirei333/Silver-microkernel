@@ -208,9 +208,9 @@ pub(super) fn linux_mmap(
     }
     // A `MAP_SHARED` memfd is a true shared window: every process that maps
     // the same file (passed over SCM_RIGHTS) sees the same frames. This is
-    // what Wayland's `wl_shm` buffers use. Other files still copy into
-    // private frames, and a writable shared mapping of a read-only SFS file
-    // is refused rather than silently losing its write-back.
+    // what Wayland's `wl_shm` buffers use. An SFS file instead goes through
+    // the path-keyed page cache below: shared stores update the cached page
+    // and are written back by `msync`, `munmap` or teardown.
     if flags & MAP_SHARED != 0 && linux_fd::is_prime(scheduler::current_task_id(), fd) {
         let task = scheduler::current_task_id();
         let Some((pa, size)) = linux_fd::prime_info(task, fd) else {
@@ -270,7 +270,13 @@ pub(super) fn linux_mmap(
             return placed.map(|placed| placed as u64).unwrap_or(errno(ENOMEM));
         }
         if prot & PROT_WRITE != 0 {
-            return errno(EINVAL);
+            if let Err(code) = linux_fd::require_right(
+                scheduler::current_task_id(),
+                fd,
+                linux_fd::FD_WRITE,
+            ) {
+                return errno(code);
+            }
         }
     }
     // MAP_PRIVATE: copy the file range into fresh frames, one page at a time.
@@ -290,15 +296,26 @@ pub(super) fn linux_mmap(
     // block-device reads for pages the program never executes. memfd and other
     // synthetic descriptors keep the eager path below.
     if let Some(path) = linux_fd::vfs_path(task, fd) {
+        let shared = flags & MAP_SHARED != 0;
+        let may_write = shared
+            && linux_fd::require_right(task, fd, linux_fd::FD_WRITE).is_ok();
         let placed = scheduler::mmap_file_lazy(
             length as usize,
             prot,
             fixed,
             path,
             offset as usize,
+            shared,
+            may_write,
         );
         scheduler::mmap_ring_record(1, placed.unwrap_or(0), length as usize, prot | flags);
         return placed.map(|placed| placed as u64).unwrap_or(errno(ENOMEM));
+    }
+    if flags & MAP_SHARED != 0 && prot & PROT_WRITE != 0 {
+        // A writable shared window needs frames owned by the file; only
+        // memfd, DRM and SFS files have that. A read-only shared mapping of
+        // a synthetic descriptor still falls back to the paged snapshot path.
+        return errno(EINVAL);
     }
     let placed = scheduler::mmap_file_paged(length as usize, prot, fixed, |page_offset, buffer| {
         // The buffer arrives zeroed; a short read leaves the rest as the
@@ -327,6 +344,27 @@ pub(super) fn linux_mprotect(address: u64, length: u64, prot: u64) -> u64 {
         crate::console::write_hex_u64(prot);
         crate::console::write_str("\r\n");
         errno(ENOMEM)
+    }
+}
+
+pub(super) fn linux_msync(address: u64, length: u64, flags: u64) -> u64 {
+    const PAGE_SIZE: u64 = crate::memory::PAGE_SIZE as u64;
+    const MS_ASYNC: u64 = 1;
+    const MS_INVALIDATE: u64 = 2;
+    const MS_SYNC: u64 = 4;
+    if address % PAGE_SIZE != 0
+        || flags & !(MS_ASYNC | MS_INVALIDATE | MS_SYNC) != 0
+        || flags & MS_ASYNC != 0 && flags & MS_SYNC != 0
+    {
+        return errno(EINVAL);
+    }
+    if length == 0 {
+        return 0;
+    }
+    if scheduler::msync(address as usize, length as usize) {
+        0
+    } else {
+        errno(EINVAL)
     }
 }
 

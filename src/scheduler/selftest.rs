@@ -397,6 +397,7 @@ pub fn run_cached_ledger_selftest() -> bool {
     };
     let mut object = VmObject {
         pages: BTreeMap::new(),
+        dirty: BTreeSet::new(),
     };
     object.pages.insert(0, (page, generation));
     let mut uncharged = MmapRegion {
@@ -415,6 +416,8 @@ pub fn run_cached_ledger_selftest() -> bool {
         cow_pages: BTreeMap::new(),
         cow_shared: false,
         file: None,
+        file_shared: false,
+        file_may_write: false,
     };
     let uncharged_released = uncharged.free_pages_range(0, 1);
 
@@ -423,6 +426,7 @@ pub fn run_cached_ledger_selftest() -> bool {
     };
     let mut object = VmObject {
         pages: BTreeMap::new(),
+        dirty: BTreeSet::new(),
     };
     object.pages.insert(0, (page, generation));
     let mut charged = MmapRegion {
@@ -441,6 +445,8 @@ pub fn run_cached_ledger_selftest() -> bool {
         cow_pages: BTreeMap::new(),
         cow_shared: false,
         file: None,
+        file_shared: false,
+        file_may_write: false,
     };
     let charged_released = charged.free_pages_range(0, 1);
     let ok = uncharged_released == 0 && charged_released == 1;

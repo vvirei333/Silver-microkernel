@@ -145,7 +145,7 @@ Console-image fixes in the same pass:
 - Real **GLib 2.90 / GObject / GIO** dynamic programs and `GMainLoop`
   (vendored aarch64 libs); `linuxrun /sfs/glibtest` and
   `linuxrun /sfs/giotest`.
-- ~100 syscalls: files, `brk`, `mmap`/`mprotect`/`munmap`, `pread`/`pwrite`,
+- ~100 syscalls: files, `brk`, `mmap`/`mprotect`/`munmap`/`msync`, `pread`/`pwrite`,
   `clone`, `futex`, `rt_sigaction`/`rt_sigreturn`, `epoll`, `timerfd`,
   `eventfd`, `pipe2`, `memfd_create`, `ftruncate`/`fallocate`, `socketpair`,
   named `AF_UNIX`, `sendmsg`/`recvmsg` with `SCM_RIGHTS`, `getsockopt`
@@ -185,13 +185,25 @@ Console-image fixes in the same pass:
   reading the file again. Object keys are absolute file page numbers, so
   mappings at different file offsets reuse the same cached pages. Cached
   pages are mapped read-only and a store copies one page into a private
-  override, leaving the cached bytes untouched. The cache keeps at most 64
+  override, leaving the cached bytes untouched. A writable `MAP_SHARED` SFS
+  mapping instead maps the cached object page writable on the first store,
+  changes it in place and marks it dirty. `msync`, `munmap` and teardown copy
+  dirty pages and write them by path; the dirty bit stays sticky while a
+  writable PTE can still store, and is cleared only after the last mapping
+  flushes. A forked child maps these pages read-only first, so its first
+  store upgrades the PTE and sets the dirty bit. A shared mapping of an
+  `O_RDONLY` file cannot gain write through `mprotect`. The cache keeps at most 64
   objects and roughly 8192 pages (32 MiB): eviction drops the least recently
   used object, and a fault that adds a page checks the budget every 64 pages.
   Live mappings may exceed the budget because their frames cannot be taken
-  until they unmap. VFS writes, create/unlink, rename and replace drop the
-  entry so the next `mmap` reads fresh contents; mappings that already hold
-  the object keep their snapshot. Nothing persists across boot. Object-page
+  until they unmap; a dirty entry is never evicted, so a live shared
+  mapping may also exceed the budget. VFS writes, create/unlink, rename and
+  replace drop the entry so the next `mmap` reads fresh contents; mappings
+  that already hold the object keep their snapshot. A normal `write` or
+  `pwrite` racing a live shared mapping is not coherent: the cache entry is
+  dropped, but the mapping's object survives and a later flush can overwrite
+  the newer bytes. A full-page write-back also extends a file whose last
+  mapped page is shorter than 4 KiB. Nothing persists across boot. Object-page
   charges are tracked per region: a mapping that reuses a page already cached
   by another task charges it on first fault, and both `munmap` and
   `prune_shadowed_base` release only charges the region actually holds.
@@ -451,6 +463,7 @@ The same list can be run manually at `howl>`:
 | `linuxrun /sfs/linux-cowfork` | `cow fork ok` |
 | `linuxrun /sfs/linux-reclaim` | `reclaim ok` |
 | `linuxrun /sfs/linux-mmapcache` | `mmap cache ok` |
+| `linuxrun /sfs/linux-mmapshared` | `mmap shared ok` |
 | `linuxrun /sfs/linux-pipe` | `pipe: ping` |
 | `linuxrun /sfs/linux-ipc` | `ipc ok` |
 | `linuxrun /sfs/linux-signal` | `signal ok` |
