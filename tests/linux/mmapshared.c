@@ -7,7 +7,9 @@
  * A three-page /tmp file is mapped MAP_SHARED|PROT_WRITE. Stores update the
  * cached object page, msync writes dirty pages to SFS while keeping the dirty
  * bit sticky for stores through an already-writable PTE, and munmap flushes
- * the rest. Reopening the file must see every store.
+ * the rest. A normal pwrite must update the same cached pages in place so it
+ * is visible through the live mapping and a later write-back cannot restore
+ * the old bytes. Reopening the file must see every store.
  */
 static long sys6(long n, long a, long b, long c, long d, long e, long f) {
     register long x8 __asm__("x8") = n;
@@ -69,6 +71,18 @@ void _start(void) {
         fail("shared content wrong\n", 22);
     }
 
+    /* A shared cache is updated even when no page is dirty yet. */
+    if (sys4(68, fd, (long)"C", 1, 0) != 1 || map[0] != 'C') {
+        fail("pwrite clean shared invisible\n", 30);
+    }
+
+    /* One dirty page keeps the object alive for a pwrite to another, clean
+      cached page; the write must be visible through the live mapping. */
+    map[2 * PAGE + 3] = 'D';
+    if (sys4(68, fd, (long)"P", 1, 0) != 1 || map[0] != 'P') {
+        fail("pwrite mixed page invisible\n", 28);
+    }
+
     map[0] = 'X';
     map[PAGE + 5] = 'Y';
     if (sys3(227, (long)map, 2 * PAGE, MS_SYNC) != 0) {
@@ -84,6 +98,18 @@ void _start(void) {
         fail("msync flushed too much\n", 24);
     }
 
+    /* An ordinary pwrite must update the live cached page, otherwise the
+      next mapping write-back would put the old byte back. */
+    if (sys4(68, fd, (long)"W", 1, 0) != 1) {
+        fail("pwrite shared failed\n", 23);
+    }
+    if (map[0] != 'W') {
+        fail("pwrite shared invisible\n", 25);
+    }
+    if (sys4(67, fd, (long)probe, 1, 0) != 1 || probe[0] != 'W') {
+        fail("pwrite backend wrong\n", 22);
+    }
+
     /* A store through the still-writable PTE after msync must be covered by
       the next write-back. */
     map[0] = 'x';
@@ -96,6 +122,9 @@ void _start(void) {
     }
     if (sys4(67, fd, (long)probe, 1, 2 * PAGE + 7) != 1 || probe[0] != 'Z') {
         fail("second msync page2 wrong\n", 25);
+    }
+    if (sys4(67, fd, (long)probe, 1, 2 * PAGE + 3) != 1 || probe[0] != 'D') {
+        fail("mixed page write lost\n", 22);
     }
 
     /* No msync this time: munmap itself must write the last store back. */

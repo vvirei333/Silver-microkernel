@@ -1162,14 +1162,35 @@ impl Vfs {
 
     /// Writes one page back from the file cache without touching an open
     /// descriptor or invalidating the cache. `msync` and mapping teardown
-    /// use this path; a regular `write` still invalidates because it is a
-    /// new file mutation rather than a cache write-back.
+    /// use this path; a regular `write` instead updates cached pages through
+    /// `file_cache_write_through` so a live mapping stays coherent.
     fn write_path_at(&mut self, path: &str, offset: usize, bytes: &[u8]) -> Result<usize, ()> {
         let (mount, relative) = self.resolve(path);
         let (written, _) = self.mounts[mount]
             .fs
             .write_at(&relative, offset, bytes, false)?;
         Ok(written)
+    }
+
+    /// Write-back variant that first checks whether an ordinary write has
+    /// superseded this snapshot. The check and the backend write both run
+    /// under the VFS lock, so a newer `write`/`pwrite` either completes first
+    /// (and makes the snapshot stale) or waits until this write finishes.
+    fn write_path_at_checked(
+        &mut self,
+        path: &str,
+        offset: usize,
+        bytes: &[u8],
+        object_id: u64,
+        first_page: u32,
+        versions: &[u64],
+    ) -> Result<usize, ()> {
+        if !crate::scheduler::file_cache_writeback_allowed(
+            path, object_id, first_page, versions,
+        ) {
+            return Ok(bytes.len());
+        }
+        self.write_path_at(path, offset, bytes)
     }
 
     fn write(&mut self, owner: u64, fd: u64, bytes: &[u8]) -> Result<usize, ()> {
@@ -1185,7 +1206,19 @@ impl Vfs {
             .fs
             .write_at(&relative, offset, bytes, append)?;
         self.open_files[index].offset = new_offset;
-        crate::scheduler::invalidate_file_cache(&path);
+        let start = if append {
+            new_offset.saturating_sub(written)
+        } else {
+            offset
+        };
+        let coherent = crate::scheduler::file_cache_write_through(
+            &path,
+            start,
+            &bytes[..written.min(bytes.len())],
+        );
+        if !coherent {
+            crate::scheduler::invalidate_file_cache(&path);
+        }
         Ok(written)
     }
 
@@ -1224,10 +1257,22 @@ impl Vfs {
         let path = self.open_files[index].path.clone();
         let append = self.open_files[index].append;
         let (mount, relative) = self.resolve(&path);
-        let (written, _) = self.mounts[mount]
+        let (written, new_offset) = self.mounts[mount]
             .fs
             .write_at(&relative, offset as usize, bytes, append)?;
-        crate::scheduler::invalidate_file_cache(&path);
+        let start = if append {
+            new_offset.saturating_sub(written)
+        } else {
+            offset as usize
+        };
+        let coherent = crate::scheduler::file_cache_write_through(
+            &path,
+            start,
+            &bytes[..written.min(bytes.len())],
+        );
+        if !coherent {
+            crate::scheduler::invalidate_file_cache(&path);
+        }
         Ok(written)
     }
 
@@ -1635,8 +1680,20 @@ pub fn read_path_at(path: &str, offset: usize, limit: usize) -> Result<Vec<u8>, 
 }
 
 /// Writes a file range by path without invalidating the page cache.
-pub fn write_path_at(path: &str, offset: usize, bytes: &[u8]) -> Result<usize, ()> {
-    with_vfs(|vfs| vfs.write_path_at(path, offset, bytes))
+/// Write-back that is abandoned when an ordinary write has already updated
+/// the cached page. The caller holds no cache lock while the VFS lock is
+/// taken, so this cannot invert the cache-to-VFS order used by `write`.
+pub fn write_path_at_checked(
+    path: &str,
+    offset: usize,
+    bytes: &[u8],
+    object_id: u64,
+    first_page: u32,
+    versions: &[u64],
+) -> Result<usize, ()> {
+    with_vfs(|vfs| {
+        vfs.write_path_at_checked(path, offset, bytes, object_id, first_page, versions)
+    })
 }
 
 pub fn write(owner: u64, fd: u64, bytes: &[u8]) -> Result<usize, ()> {

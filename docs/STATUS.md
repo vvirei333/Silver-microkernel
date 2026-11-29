@@ -197,13 +197,18 @@ Console-image fixes in the same pass:
   used object, and a fault that adds a page checks the budget every 64 pages.
   Live mappings may exceed the budget because their frames cannot be taken
   until they unmap; a dirty entry is never evicted, so a live shared
-  mapping may also exceed the budget. VFS writes, create/unlink, rename and
-  replace drop the entry so the next `mmap` reads fresh contents; mappings
-  that already hold the object keep their snapshot. A normal `write` or
-  `pwrite` racing a live shared mapping is not coherent: the cache entry is
-  dropped, but the mapping's object survives and a later flush can overwrite
-  the newer bytes. A full-page write-back also extends a file whose last
-  mapped page is shorter than 4 KiB. Nothing persists across boot. Object-page
+  mapping may also exceed the budget. A normal `write` or `pwrite` to a file
+  with a cached shared object updates the touched pages in place and bumps a
+  per-page version, so a live `MAP_SHARED` mapping sees the new bytes and an
+  older write-back snapshot is abandoned before it can overwrite them. A
+  purely private cache entry is still dropped, preserving the private
+  snapshot while the next mapping reads fresh contents; create/unlink, rename
+  and replace also drop the entry. The shared bit is sticky once an object
+  has served a shared mapping, so a private mapping of that same object can
+  observe a later write. `ftruncate` still drops the entry, which leaves a
+  live shared mapping stale until it is remapped. A full-page write-back also
+  extends a file whose last mapped page is shorter than 4 KiB. Nothing
+  persists across boot. Object-page
   charges are tracked per region: a mapping that reuses a page already cached
   by another task charges it on first fault, and both `munmap` and
   `prune_shadowed_base` release only charges the region actually holds.
@@ -476,7 +481,7 @@ The same list can be run manually at `howl>`:
 | `linuxrun /sfs/linux-cowfork` | `cow fork ok` |
 | `linuxrun /sfs/linux-reclaim` | `reclaim ok` |
 | `linuxrun /sfs/linux-mmapcache` | `mmap cache ok` |
-| `linuxrun /sfs/linux-mmapshared` | `mmap shared ok` |
+| `linuxrun /sfs/linux-mmapshared` | `mmap shared ok` (store, msync, live `pwrite` coherence) |
 | `linuxrun /sfs/linux-mmapsharedanon` | `mmap shared anon ok` |
 | `linuxrun /sfs/linux-ftruncate` | `ftruncate ok` (RamFs + SFS) |
 | `linuxrun /sfs/linux-pipe` | `pipe: ping` |

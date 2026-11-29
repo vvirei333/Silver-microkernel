@@ -395,10 +395,7 @@ pub fn run_cached_ledger_selftest() -> bool {
     let Some((page, generation)) = frame_allocator::alloc_user_page_tagged() else {
         return false;
     };
-    let mut object = VmObject {
-        pages: BTreeMap::new(),
-        dirty: BTreeSet::new(),
-    };
+    let mut object = VmObject::new();
     object.pages.insert(0, (page, generation));
     let mut uncharged = MmapRegion {
         virtual_address: 0,
@@ -424,10 +421,7 @@ pub fn run_cached_ledger_selftest() -> bool {
     let Some((page, generation)) = frame_allocator::alloc_user_page_tagged() else {
         return false;
     };
-    let mut object = VmObject {
-        pages: BTreeMap::new(),
-        dirty: BTreeSet::new(),
-    };
+    let mut object = VmObject::new();
     object.pages.insert(0, (page, generation));
     let mut charged = MmapRegion {
         virtual_address: 0,

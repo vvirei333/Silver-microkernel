@@ -9049,3 +9049,48 @@ Night session results, in order:
   `ftruncate` racing a live shared mapping is not coordinated: write-back can
   later extend or rewrite the resized file, matching the existing
   normal-write-versus-mapping limitation.
+
+### 2026-11-29 (shared-write coherence) - ordinary writes reach live `MAP_SHARED` pages
+
+- A normal `write`/`pwrite` used to invalidate the whole strong file-cache
+  entry after the backend write. A live `MAP_SHARED` mapping kept the old
+  `VmObject`; its later `msync`/`munmap` write-back then overwrote the newer
+  bytes. `pwrite` and a live shared mapping were therefore last-writer-wins
+  in the wrong order.
+- `VmObject` now carries a unique id and a per-page version map. A normal
+  write to a file with a cached shared object copies the new bytes into the
+  touched cached frames in place and bumps their versions. The cache entry
+  stays, so the live mapping sees the write and a later fault reuses the
+  updated page. If the object has no shared mapping and no dirty page, the
+  entry is still invalidated, preserving `MAP_PRIVATE` snapshot semantics and
+  the existing `linux-mmapcache` behaviour.
+- Write-back snapshots `(object_id, page, version)` before copying frames.
+  `vfs::write_path_at_checked` runs `file_cache_writeback_allowed` under the
+  global VFS lock and skips the backend write when a normal write has already
+  superseded the snapshot; a skipped stale snapshot counts as success, not
+  an I/O error. Normal writes take the same VFS lock, so the check and the
+  backend write cannot be reordered by a racing `write`/`pwrite`.
+- A batched flush re-checks the group versions after the checked write. If
+  a normal write raced the batch, the group is finished page by page instead
+  of clearing the whole group's dirty bits; this keeps an unrelated dirty
+  peer from being dropped when one snapshot went stale.
+- `tests/linux/mmapshared.c` adds three checks: `pwrite` into a still-clean
+  shared cache is visible through the live mapping; `pwrite` into one clean
+  page while another page is dirty is visible and does not discard the dirty
+  peer; and a `pwrite` after `msync` is not overwritten by the next
+  write-back. The cache selftest now also proves that an in-place update
+  bumps the version and invalidates the old snapshot.
+- Evidence (QEMU virt, release kernel): `linux-mmapshared` prints
+  `mmap shared ok` on 1 and 4 vCPUs; `linux-mmapcache` still prints
+  `mmap cache ok`; `linux-ftruncate`, `linux-mmapsharedanon` and
+  `linux-cowfork` remain green; boot prints `VFS SELFTEST: PASS`,
+  `TASK LEDGER PASS`, `MMAP SPLIT PASS`, `VM CACHE LEDGER PASS` and
+  `FILE CACHE EVICT PASS`; `scripts/sfs_fsck.py` reports no cross-links and
+  a consistent bitmap; `cargo test --lib` is 272 passed.
+- Limitations: the shared marker is sticky once an object has served a shared
+  mapping, so a later private mapping of that same object can observe a
+  normal write. `ftruncate` still invalidates the cache entry and leaves a
+  live shared mapping stale until remap. Only already-cached pages are
+  updated; a page not yet faulted reads the backend on first touch. The
+  write itself is a kernel copy racing user stores, so a concurrent store to
+  the same byte has no atomicity guarantee beyond the version check.

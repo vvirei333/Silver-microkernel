@@ -85,19 +85,43 @@ impl SharedMapping {
 /// `pages` map.  The object frees its frames only when the last mapping
 /// drops it, so a child can outlive the parent that populated it.
 pub(super) struct VmObject {
+    /// Unique per object, so a write-back snapshot cannot be mistaken for a
+    /// later object created for the same path.
+    pub(super) id: u64,
     pub(super) pages: BTreeMap<u32, (usize, u32)>,
     /// Absolute file pages written through a writable `MAP_SHARED` region
     /// and not yet written back to SFS. `msync`, `munmap` and teardown clear
     /// entries after a successful write.
     pub(super) dirty: BTreeSet<u32>,
+    /// Sticky once any shared mapping references this object. A normal write
+    /// may then update a clean cached page in place instead of dropping the
+    /// cache, while a purely private cache is invalidated to preserve its
+    /// snapshot.
+    pub(super) shared: bool,
+    /// Per-page mutation counter. A normal `write` that updates a cached page
+    /// bumps it, so an older write-back snapshot cannot overwrite newer data.
+    pub(super) versions: BTreeMap<u32, u64>,
+    next_version: u64,
 }
 
+static NEXT_VM_OBJECT_ID: AtomicU64 = AtomicU64::new(1);
+
 impl VmObject {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
+            id: NEXT_VM_OBJECT_ID.fetch_add(1, Ordering::Relaxed).max(1),
             pages: BTreeMap::new(),
             dirty: BTreeSet::new(),
+            shared: false,
+            versions: BTreeMap::new(),
+            next_version: 1,
         }
+    }
+
+    fn next_page_version(&mut self) -> u64 {
+        let version = self.next_version;
+        self.next_version = self.next_version.wrapping_add(1).max(1);
+        version
     }
 
     fn page_count_range(&self, start: u32, end: u32) -> usize {
@@ -218,6 +242,80 @@ fn file_vm_object(path: &str) -> Arc<crate::smp::SpinLock<VmObject>> {
     object
 }
 
+/// Applies an ordinary `write`/`pwrite` to every cached page of `path`.
+/// Without this, a live `MAP_SHARED` mapping keeps stale bytes and its later
+/// write-back can overwrite the newer file contents. Pages are updated in
+/// place; bytes that fall outside an already cached page are left to the
+/// backend and are read on the next fault.
+pub(crate) fn file_cache_write_through(path: &str, offset: usize, bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    let mut cache = FILE_OBJECTS.lock();
+    let tick = cache
+        .iter()
+        .map(|entry| entry.last_used)
+        .max()
+        .unwrap_or(0)
+        .wrapping_add(1);
+    let mut updated = false;
+    for entry in cache.iter_mut().filter(|entry| entry.path == path) {
+        entry.last_used = tick;
+        let mut object = entry.object.lock();
+        // A purely private cache may be a MAP_PRIVATE snapshot and has to be
+        // dropped so the next mapping reads the new file contents. A shared
+        // object stays cached: update every page the write touches in place
+        // so live mappings see it, and keep any dirty write-back pending.
+        if !object.shared && object.dirty.is_empty() {
+            continue;
+        }
+        let mut position = 0usize;
+        while position < bytes.len() {
+            let absolute = offset.saturating_add(position);
+            let key = (absolute / PAGE_SIZE) as u32;
+            let within = absolute % PAGE_SIZE;
+            let take = (PAGE_SIZE - within).min(bytes.len() - position);
+            if let Some(&(page, _generation)) = object.pages.get(&key) {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        bytes.as_ptr().add(position),
+                        (phys_to_virt(page) as *mut u8).add(within),
+                        take,
+                    );
+                }
+                let version = object.next_page_version();
+                object.versions.insert(key, version);
+            }
+            position += take;
+        }
+        updated = true;
+    }
+    updated
+}
+
+/// Whether a write-back snapshot still describes the live cached page.
+/// The caller holds the VFS lock, so a normal write cannot update the page
+/// between this check and the backend write it guards.
+pub(crate) fn file_cache_writeback_allowed(
+    path: &str,
+    object_id: u64,
+    first_page: u32,
+    versions: &[u64],
+) -> bool {
+    let cache = FILE_OBJECTS.lock();
+    let Some(entry) = cache.iter().find(|entry| entry.path == path) else {
+        return false;
+    };
+    let object = entry.object.lock();
+    if object.id != object_id {
+        return false;
+    }
+    versions.iter().enumerate().all(|(slot, expected)| {
+        let key = first_page.wrapping_add(slot as u32);
+        object.versions.get(&key).copied().unwrap_or(0) == *expected
+    })
+}
+
 /// Drops the cache entry for `path` after a VFS mutation. Mappings that
 /// already hold the object keep their snapshot; the next `mmap` reads the new
 /// file contents into a fresh object instead of reusing stale pages.
@@ -311,7 +409,37 @@ pub(super) fn run_file_cache_eviction_selftest() -> bool {
         && file_cache_page_count(&dirty) == 4;
     drop(evicted);
     drop(dirty);
-    let ok = pages_ok && entries_ok && dirty_ok;
+
+    // A normal write updates a cached page in place and invalidates only the
+    // older write-back snapshot, not the whole cache entry.
+    let coherent_ok = {
+        let object = file_vm_object("cache-coherence");
+        let Some((page, generation)) = frame_allocator::alloc_user_page_tagged() else {
+            return false;
+        };
+        unsafe {
+            core::ptr::write_bytes(phys_to_virt(page) as *mut u8, 0, PAGE_SIZE);
+        }
+        let (id, version) = {
+            let mut state = object.lock();
+            state.pages.insert(0, (page, generation));
+            state.dirty.insert(0);
+            let version = state.next_page_version();
+            state.versions.insert(0, version);
+            (state.id, version)
+        };
+        let before = file_cache_writeback_allowed("cache-coherence", id, 0, &[version]);
+        file_cache_write_through("cache-coherence", 1, b"AB");
+        let content_ok = unsafe {
+            let data = core::slice::from_raw_parts(phys_to_virt(page) as *const u8, 3);
+            data[0] == 0 && data[1] == b'A' && data[2] == b'B'
+        };
+        let after = file_cache_writeback_allowed("cache-coherence", id, 0, &[version]);
+        invalidate_file_cache("cache-coherence");
+        drop(object);
+        before && !after && content_ok
+    };
+    let ok = pages_ok && entries_ok && dirty_ok && coherent_ok;
     #[cfg(not(feature = "tablet"))]
     {
         crate::console::write_str(if ok {
@@ -483,14 +611,19 @@ impl MmapRegion {
             return true;
         };
         let (first, last) = self.base_key_range(start, count);
-        let keys: Vec<u32> = {
+        let (object_id, keys): (u64, Vec<(u32, u64)>) = {
             let object = base.lock();
-            object
-                .pages
-                .range(first..last)
-                .filter(|(&key, _)| object.dirty.contains(&key))
-                .map(|(&key, _)| key)
-                .collect()
+            (
+                object.id,
+                object
+                    .pages
+                    .range(first..last)
+                    .filter(|(&key, _)| object.dirty.contains(&key))
+                    .map(|(&key, _)| {
+                        (key, object.versions.get(&key).copied().unwrap_or(0))
+                    })
+                    .collect(),
+            )
         };
         // Batch adjacent pages into one `write_path_at`, up to 64 KiB. A
         // single shared mapping often dirties a long run, and one block-layer
@@ -499,20 +632,21 @@ impl MmapRegion {
         const MAX_WRITE_BACK_PAGES: usize = 16;
         let mut index = 0;
         while index < keys.len() {
-            let first = keys[index];
+            let first = keys[index].0;
             let mut end = index + 1;
             while end < keys.len()
-                && keys[end] == keys[end - 1] + 1
+                && keys[end].0 == keys[end - 1].0 + 1
                 && end - index < MAX_WRITE_BACK_PAGES
             {
                 end += 1;
             }
             let group = &keys[index..end];
+            let group_versions: Vec<u64> = group.iter().map(|&(_, version)| version).collect();
             let mut buffer = alloc::vec![0_u8; group.len() * PAGE_SIZE];
             let mut present = true;
             {
                 let object = base.lock();
-                for (slot, key) in group.iter().enumerate() {
+                for (slot, (key, _version)) in group.iter().enumerate() {
                     let Some(&(page, _generation)) = object.pages.get(key) else {
                         present = false;
                         break;
@@ -536,18 +670,45 @@ impl MmapRegion {
                 continue;
             }
             let offset = first as usize * PAGE_SIZE;
-            if crate::vfs::write_path_at(path, offset, &buffer) != Ok(buffer.len()) {
+            if crate::vfs::write_path_at_checked(
+                path,
+                offset,
+                &buffer,
+                object_id,
+                first,
+                &group_versions,
+            ) != Ok(buffer.len())
+            {
                 let mut object = base.lock();
-                for key in group {
+                for (key, _version) in group {
                     if object.pages.contains_key(key) {
                         object.dirty.insert(*key);
                     }
                 }
                 return false;
             }
+            let unchanged = {
+                let object = base.lock();
+                group.iter().all(|&(key, version)| {
+                    object.versions.get(&key).copied().unwrap_or(0) == version
+                })
+            };
+            if !unchanged {
+                // A normal write raced this batch and made at least one
+                // snapshot stale. The checked VFS call may have skipped the
+                // whole group, so finish every page individually; pages the
+                // batch already wrote are simply written again.
+                for &(key, _version) in group {
+                    if !flush_dirty_page(base, path, key, clear) {
+                        return false;
+                    }
+                }
+                index = end;
+                continue;
+            }
             if clear {
                 let mut object = base.lock();
-                for key in group {
+                for (key, _version) in group {
                     if object.pages.contains_key(key) {
                         object.dirty.remove(key);
                     }
@@ -863,6 +1024,8 @@ fn flush_dirty_page(
         object.dirty.remove(&key);
         return true;
     };
+    let object_id = object.id;
+    let version = object.versions.get(&key).copied().unwrap_or(0);
     let mut buffer = alloc::vec![0_u8; PAGE_SIZE];
     unsafe {
         core::ptr::copy_nonoverlapping(
@@ -873,7 +1036,9 @@ fn flush_dirty_page(
     }
     drop(object);
     let offset = key as usize * PAGE_SIZE;
-    if crate::vfs::write_path_at(path, offset, &buffer) != Ok(PAGE_SIZE) {
+    if crate::vfs::write_path_at_checked(path, offset, &buffer, object_id, key, &[version])
+        != Ok(PAGE_SIZE)
+    {
         let mut object = base.lock();
         if object.pages.contains_key(&key) {
             object.dirty.insert(key);
@@ -1556,6 +1721,9 @@ impl Task {
         // the cached pages they overlap. `base_bias` shifts a region offset
         // into that file-page space and already survives `munmap` splits.
         let base = file_vm_object(&path);
+        if shared {
+            base.lock().shared = true;
+        }
         let region = MmapRegion {
             virtual_address,
             page_count,
@@ -2111,6 +2279,8 @@ impl Task {
                     object.dirty.insert(key);
                 }
                 object.pages.insert(key, (physical, generation));
+                let version = object.next_page_version();
+                object.versions.insert(key, version);
             }
             self.mmap_regions[index].charged_base.insert(offset);
             if file_backed {
