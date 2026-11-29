@@ -20,6 +20,7 @@
 #   linuxrun /sfs/linux-mmapcache # strong file page cache + COW, prints 'mmap cache ok'
 #   linuxrun /sfs/linux-mmapshared # writable shared SFS mapping + msync, prints 'mmap shared ok'
 #   linuxrun /sfs/linux-mmapsharedanon # MAP_SHARED anonymous across fork, prints 'mmap shared anon ok'
+#   linuxrun /sfs/linux-ftruncate # grow/shrink SFS+RamFs files, prints 'ftruncate ok'
 #   linuxrun /sfs/linux-sighandler # user handler + rt_sigframe/rt_sigreturn, prints 'sigframe ok'
 #   linuxrun /sfs/linux-asyncsig  # IRQ-delivered signal + sigaltstack, prints 'async sig ok'
 #   linuxrun /sfs/linux-cowfork   # COW fork isolation, prints 'cow fork ok'
@@ -98,6 +99,7 @@ build mmapfile
 build mmapcache
 build mmapshared
 build mmapsharedanon
+build ftruncate
 build sighandler
 build asyncsig
 build cowfork
@@ -191,6 +193,7 @@ python3 scripts/sfs_inject.py "$IMAGE" build/mmapfile.elf linux-mmapfile
 python3 scripts/sfs_inject.py "$IMAGE" build/mmapcache.elf linux-mmapcache
 python3 scripts/sfs_inject.py "$IMAGE" build/mmapshared.elf linux-mmapshared
 python3 scripts/sfs_inject.py "$IMAGE" build/mmapsharedanon.elf linux-mmapsharedanon
+python3 scripts/sfs_inject.py "$IMAGE" build/ftruncate.elf linux-ftruncate
 python3 scripts/sfs_inject.py "$IMAGE" build/sighandler.elf linux-sighandler
 python3 scripts/sfs_inject.py "$IMAGE" build/asyncsig.elf linux-asyncsig
 python3 scripts/sfs_inject.py "$IMAGE" build/cowfork.elf linux-cowfork

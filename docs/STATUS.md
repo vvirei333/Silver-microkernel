@@ -451,10 +451,16 @@ SFS writes allocate blocks through the streaming cache (bitmap, inode table
 and directory blocks are read-modify-written in place). Same-parent and
 cross-directory rename (files and directories), rollback on a failed move,
 and replace-over-destination are implemented. The block tree now has direct,
-single, double and triple indirect levels. The Linux main executable is
-streamed from the VFS into its frames, so `exec` reaches 32 MiB; whole-file
-reads and the interpreter path stay capped at 8 MiB so they cannot allocate
-an unbounded buffer.
+single, double and triple indirect levels. Ordinary `ftruncate` resizes SFS
+and RamFs files: growth allocates zeroed blocks and zeroes a partial old
+tail; shrink builds a fresh tree with the retained blocks, publishes the
+inode, then frees the old tail and indirect tables. A shrink never rewrites
+retained data, so a failed publish leaves the old file intact. A failed
+metadata write leaves the old inode reachable and can leak
+newly allocated blocks to fsck instead of freeing a live block. The Linux
+main executable is streamed from the VFS into its frames, so `exec` reaches
+32 MiB; whole-file reads and the interpreter path stay capped at 8 MiB so
+they cannot allocate an unbounded buffer.
 
 ## Test matrix
 
@@ -472,6 +478,7 @@ The same list can be run manually at `howl>`:
 | `linuxrun /sfs/linux-mmapcache` | `mmap cache ok` |
 | `linuxrun /sfs/linux-mmapshared` | `mmap shared ok` |
 | `linuxrun /sfs/linux-mmapsharedanon` | `mmap shared anon ok` |
+| `linuxrun /sfs/linux-ftruncate` | `ftruncate ok` (RamFs + SFS) |
 | `linuxrun /sfs/linux-pipe` | `pipe: ping` |
 | `linuxrun /sfs/linux-ipc` | `ipc ok` |
 | `linuxrun /sfs/linux-signal` | `signal ok` |

@@ -1077,6 +1077,162 @@ impl Reader {
         true
     }
 
+    /// Every indirect-table block owned by `inode`, excluding data blocks.
+    /// A shrink rebuilds the tree, so the old tables are released after the
+    /// replacement inode is on disk.
+    fn metadata_blocks(&self, inode: &Inode) -> Option<Vec<u32>> {
+        let mut blocks = Vec::new();
+        if inode.indirect != 0 {
+            blocks.push(inode.indirect);
+        }
+        if inode.double != 0 {
+            let mut node = [0_u8; BLOCK_SIZE];
+            if !read_block(inode.double, &mut node) {
+                return None;
+            }
+            blocks.push(inode.double);
+            for table_index in 0..INDIRECT_POINTERS {
+                let table = u32_at(&node, table_index * 4);
+                if table != 0 {
+                    blocks.push(table);
+                }
+            }
+        }
+        if inode.triple != 0 {
+            let mut root = [0_u8; BLOCK_SIZE];
+            if !read_block(inode.triple, &mut root) {
+                return None;
+            }
+            blocks.push(inode.triple);
+            for outer in 0..INDIRECT_POINTERS {
+                let double_block = u32_at(&root, outer * 4);
+                if double_block == 0 {
+                    continue;
+                }
+                blocks.push(double_block);
+                let mut node = [0_u8; BLOCK_SIZE];
+                if !read_block(double_block, &mut node) {
+                    return None;
+                }
+                for middle in 0..INDIRECT_POINTERS {
+                    let table = u32_at(&node, middle * 4);
+                    if table != 0 {
+                        blocks.push(table);
+                    }
+                }
+            }
+        }
+        Some(blocks)
+    }
+
+    /// Zeroes a byte range that is already backed by blocks. Used on growth,
+    /// because Linux exposes zeros past the old EOF. A shrink does not touch
+    /// the live data: the next growth zeroes the gap before publishing the
+    /// larger size, so a failed shrink cannot corrupt the old file.
+    fn zero_inode_range(&self, inode: &Inode, start: usize, end: usize) -> bool {
+        let mut position = start;
+        while position < end {
+            let slot = position / BLOCK_SIZE;
+            let within = position % BLOCK_SIZE;
+            let take = (BLOCK_SIZE - within).min(end - position);
+            let block = match self.block_at_checked(inode, slot) {
+                Ok(Some(block)) => block,
+                Ok(None) => return false,
+                Err(()) => return false,
+            };
+            let mut bytes = [0_u8; BLOCK_SIZE];
+            if !read_block(block, &mut bytes) {
+                return false;
+            }
+            bytes[within..within + take].fill(0);
+            if !write_block(block, &bytes) {
+                return false;
+            }
+            position += take;
+        }
+        true
+    }
+
+    /// Resizes an ordinary SFS file. Growth installs zeroed blocks and zeroes
+    /// any partial old tail; shrink builds a fresh tree containing only the
+    /// retained blocks, publishes it, then frees the old tail and old indirect
+    /// tables. A shrink never writes data inside the retained file, so a
+    /// failed publish leaves the old inode intact; a failed growth can leak
+    /// newly allocated blocks to fsck instead of freeing a live block.
+    fn truncate_inode_to(&self, index: u32, inode: Inode, length: usize) -> bool {
+        let old_len = inode.size as usize;
+        if length > u32::MAX as usize || length > MAX_FILE_BLOCKS * BLOCK_SIZE {
+            return false;
+        }
+        if length == old_len {
+            return true;
+        }
+        if length == 0 {
+            return self.truncate_inode(index, inode);
+        }
+        if length > old_len {
+            let old_slots = old_len.div_ceil(BLOCK_SIZE);
+            let new_slots = length.div_ceil(BLOCK_SIZE);
+            let mut grown = inode;
+            for slot in old_slots..new_slots {
+                let Some(block) = self.allocate_block() else {
+                    return false;
+                };
+                if !zero_block(block) || !self.install_block(&mut grown, slot, block) {
+                    // Do not free `block`: install_block may already have
+                    // linked it into an existing table reachable from the
+                    // on-disk inode. Leaking it is safer than a double free.
+                    return false;
+                }
+            }
+            if !self.zero_inode_range(&grown, old_len, length) {
+                return false;
+            }
+            grown.size = length as u32;
+            return self.write_inode(index, grown);
+        }
+
+        let old_slots = old_len.div_ceil(BLOCK_SIZE);
+        let keep_slots = length.div_ceil(BLOCK_SIZE);
+        let Some(old_metadata) = self.metadata_blocks(&inode) else {
+            return false;
+        };
+        let mut fresh = Inode {
+            kind: inode.kind,
+            size: length as u32,
+            blocks: [0; DIRECT_BLOCKS],
+            indirect: 0,
+            double: 0,
+            triple: 0,
+        };
+        let mut discarded = Vec::new();
+        for slot in 0..keep_slots {
+            match self.block_at_checked(&inode, slot) {
+                Ok(Some(block)) => {
+                    if !self.install_block(&mut fresh, slot, block) {
+                        return false;
+                    }
+                }
+                // A hole inside the retained range cannot be represented by
+                // this backend's read path, so fail without publishing.
+                Ok(None) | Err(()) => return false,
+            }
+        }
+        for slot in keep_slots..old_slots {
+            match self.block_at_checked(&inode, slot) {
+                Ok(Some(block)) => discarded.push(block),
+                Ok(None) => {}
+                Err(()) => return false,
+            }
+        }
+        if !self.write_inode(index, fresh) {
+            return false;
+        }
+        discarded.extend(old_metadata);
+        let _ = self.free_many(&discarded);
+        true
+    }
+
     fn dir_add(&self, parent: u32, name: &str, child: u32) -> bool {
         if name.is_empty() || name.len() > NAME_LIMIT {
             return false;
@@ -1483,6 +1639,13 @@ impl Reader {
                 }
             }
         }
+        // A write past EOF must zero the gap, including the tail of an
+        // existing partial block. The block loop above already allocated the
+        // blocks covering `[old_size, start)`.
+        let old_size = inode.size as usize;
+        if start > old_size && !self.zero_inode_range(&inode, old_size, start) {
+            return None;
+        }
         let mut position = 0usize;
         while position < bytes.len() {
             let absolute = start + position;
@@ -1861,6 +2024,19 @@ impl FileSystem for Sfs {
         let index = reader.resolve(path).ok_or(())?;
         reader
             .write_file(index, offset, bytes, append)
+            .ok_or(())
+    }
+
+    fn truncate(&mut self, path: &str, length: usize) -> Result<(), ()> {
+        let reader = reader().ok_or(())?;
+        let index = reader.resolve(path).ok_or(())?;
+        let inode = reader.inode(index).ok_or(())?;
+        if !inode.is_file() {
+            return Err(());
+        }
+        reader
+            .truncate_inode_to(index, inode, length)
+            .then_some(())
             .ok_or(())
     }
 

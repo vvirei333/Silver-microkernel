@@ -9001,3 +9001,51 @@ Night session results, in order:
   categories; dead-code warnings for feature-gated helpers remain intentional.
 - Verified with `no_std,linux-abi` (tablet, fog and smp-selftest variants)
   and `cargo test --lib` 272 passed.
+
+### 2026-11-29 (ordinary ftruncate) - grow, shrink and free on SFS/RamFs
+
+- `FileSystem` gained `truncate(path, length)` with a fail-closed default.
+  RamFs grows in place when the existing capacity is enough, otherwise
+  allocates through `capacity_target`/`payload_resize` so the shared payload
+  budget is checked before the file changes; a non-zero shrink keeps the
+  allocation and truncates the logical length, while zero returns all
+  capacity to the budget.
+- SFS growth installs zeroed blocks for the new slots, zeroes a partial old
+  tail, sets `inode.size` and writes the inode. Growth inside the last
+  existing block only zeroes the new bytes, so a small `ftruncate` does not
+  rewrite the tree. `write_file` now also zeroes `[old_size, start)` when a
+  `pwrite` starts past EOF, so a gap in an existing partial block cannot
+  expose bytes left behind by an earlier shrink.
+- SFS shrink builds a fresh inode containing the retained direct/indirect
+  pointers, publishes that inode, then frees the old tail blocks and the old
+  indirect/double/triple tables. It never rewrites retained data, so a failed
+  publish leaves the old file intact. Frees happen after publication, so a
+  failure can leak blocks but cannot free a block still reachable from the
+  live inode. Shrink-to-zero reuses `truncate_inode`, which already had that
+  ordering. A later growth zeroes the gap from the shrunk EOF before
+  publishing the larger size, so stale tail bytes never become visible.
+- `vfs::truncate_zero` now delegates to the new `truncate_to`, so
+  `O_TRUNC` and `ftruncate(fd, 0)` share the backend resize path and still
+  invalidate the strong file-cache entry. Non-zero `ftruncate` no longer
+  returns `EINVAL` from `linux_fd`.
+- New regression `tests/linux/ftruncate.c` (`linux-ftruncate`, linked with
+  `ftruncate.ld`) runs the same sequence on `/tmp` (RamFs) and
+  `/sfs/tmp` (SFS): write `ABCD`, grow to 8 and verify zero fill, shrink to
+  2, write `Q` at offset 5 and verify the gap is zero, shrink to 2 and regrow
+  to 6, grow to 5 pages + 7 (crossing the single-indirect table), write `Z`
+  at the last byte, shrink to 2 pages, regrow and prove the freed
+  tail reads back as zero, then truncate to zero. It creates `/sfs/tmp`
+  first; the test unlinks its file.
+- Evidence (QEMU virt, release kernel): `linux-ftruncate` prints
+  `ftruncate ok`; `scripts/sfs_fsck.py build/sharedtest.img` reports no
+  cross-links and a consistent bitmap after the SFS shrink/free/regrow;
+  boot selftests still print `VFS SELFTEST: PASS` and the cache/mmap
+  ledgers pass; `cargo test --lib` is 272 passed.
+- Limitations: SFS shrink rebuilds the retained tree slot by slot, so a
+  shrink of a very large file is O(retained blocks) with one metadata
+  read/write per indirect slot; it is correct but not yet batched. SFS is
+  still not crash-consistent, and a failed growth between `install_block`
+  and `write_inode` can leak newly allocated blocks (fsck-visible). A
+  `ftruncate` racing a live shared mapping is not coordinated: write-back can
+  later extend or rewrite the resized file, matching the existing
+  normal-write-versus-mapping limitation.

@@ -2514,8 +2514,9 @@ fn memfd_write(
     Ok(total as u64)
 }
 
-/// `ftruncate(2)` on a memfd or an ordinary writable file. Ordinary files
-/// currently support only truncation to zero; other lengths fail explicitly.
+/// `ftruncate(2)` on a memfd or an ordinary writable file. Ordinary SFS and
+/// RamFs files resize through the backend; a backend that cannot resize
+/// returns `EINVAL` without changing the file.
 pub fn truncate(task: u64, fd: u64, length: u64) -> Result<(), u64> {
     let task = crate::scheduler::fd_table_owner(task);
     require_right(task, fd, FD_WRITE | FD_TRUNCATE)?;
@@ -2525,8 +2526,7 @@ pub fn truncate(task: u64, fd: u64, length: u64) -> Result<(), u64> {
         Target::MemFd(_) => memfd_truncate(task, fd, length as usize),
         Target::Vfs(vfs_fd) => {
             if with_table(task, |table| access_at(table, fd)) == 0 { return Err(EINVAL); }
-            if length != 0 { return Err(EINVAL); }
-            vfs::truncate_zero(task, vfs_fd).map_err(|_| EINVAL)
+            vfs::truncate_to(task, vfs_fd, length).map_err(|_| EINVAL)
         }
         _ => Err(EINVAL),
     }

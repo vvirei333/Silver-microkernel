@@ -42,6 +42,7 @@ CASES = [
     ("linuxrun /sfs/linux-mmapcache", b"mmap cache ok"),
     ("linuxrun /sfs/linux-mmapshared", b"shared ok"),
     ("linuxrun /sfs/linux-mmapsharedanon", b"shared anon ok"),
+    ("linuxrun /sfs/linux-ftruncate", b"ftruncate ok"),
     ("linuxrun /sfs/linux-reclaim", b"reclaim ok"),
     ("linuxrun /sfs/linux-pipe", b"pipe: ping"),
     ("linuxrun /sfs/linux-ipc", b"ipc ok"),

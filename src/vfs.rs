@@ -218,6 +218,13 @@ pub trait FileSystem {
         bytes: &[u8],
         append: bool,
     ) -> Result<(usize, usize), ()>;
+    /// Resizes `path` to `length` bytes, zero-filling a growth and freeing
+    /// storage on a shrink. Backends that cannot resize return `Err` without
+    /// changing the file.
+    fn truncate(&mut self, path: &str, length: usize) -> Result<(), ()> {
+        let _ = (path, length);
+        Err(())
+    }
     fn len(&self, path: &str) -> Result<usize, ()>;
     /// Reads a symlink's target without following the final component.
     fn read_link(&self, path: &str) -> Result<String, ()> {
@@ -617,6 +624,61 @@ impl FileSystem for RamFs {
                 .saturating_add(new_capacity);
         }
         Ok((bytes.len(), offset + bytes.len()))
+    }
+
+    fn truncate(&mut self, path: &str, length: usize) -> Result<(), ()> {
+        if length > MAX_FILE_BYTES {
+            return Err(());
+        }
+        let components = rel_components(path)?;
+        let data = match &mut find_node_mut(&mut self.root, &components).ok_or(())?.kind {
+            NodeKind::File(data) => data,
+            NodeKind::Directory(_) => return Err(()),
+        };
+        let old_len = data.len();
+        if length == old_len {
+            return Ok(());
+        }
+        if length < old_len {
+            if length == 0 {
+                // O_TRUNC/`ftruncate(fd, 0)` must return the payload budget,
+                // not just the logical bytes: a repeated truncate of a large
+                // scratch file would otherwise keep its whole capacity.
+                let old_capacity = data.capacity();
+                *data = Vec::new();
+                payload_resize(old_capacity, 0);
+                self.bytes = self.bytes.saturating_sub(old_capacity);
+                return Ok(());
+            }
+            // Keep the existing allocation: it is already accounted for and
+            // a later grow can reuse it without touching the shared budget.
+            data.truncate(length);
+            return Ok(());
+        }
+        let old_capacity = data.capacity();
+        if old_capacity >= length {
+            data.resize(length, 0);
+            return Ok(());
+        }
+        let Some(target) = capacity_target(length) else {
+            return Err(());
+        };
+        let mut grown = Vec::new();
+        if grown.try_reserve_exact(target).is_err() {
+            return Err(());
+        }
+        let new_capacity = grown.capacity();
+        if !payload_resize(old_capacity, new_capacity) {
+            return Err(());
+        }
+        grown.extend_from_slice(data);
+        grown.resize(length, 0);
+        *data = grown;
+        self.bytes = self
+            .bytes
+            .saturating_sub(old_capacity)
+            .saturating_add(new_capacity);
+        Ok(())
     }
 
     fn len(&self, path: &str) -> Result<usize, ()> {
@@ -1129,13 +1191,22 @@ impl Vfs {
 
     /// Truncate an existing writable file without changing its open offset.
     fn truncate_zero(&mut self, owner: u64, fd: u64) -> Result<(), ()> {
+        self.truncate_to(owner, fd, 0)
+    }
+
+    /// Resize an open writable file without changing its offset. The backend
+    /// zero-fills growth and frees storage on a shrink; the file cache entry
+    /// is dropped afterwards so a later mapping reads the new contents.
+    fn truncate_to(&mut self, owner: u64, fd: u64, length: u64) -> Result<(), ()> {
         let index = self.require_right(owner, fd, FD_WRITE | FD_TRUNCATE)?;
         if !self.open_files[index].writable || self.open_files[index].directory {
             return Err(());
         }
         let path = self.open_files[index].path.clone();
         let (mount, relative) = self.resolve(&path);
-        let result = self.mounts[mount].fs.create_file(&relative);
+        let result = self.mounts[mount]
+            .fs
+            .truncate(&relative, length as usize);
         if result.is_ok() {
             crate::scheduler::invalidate_file_cache(&path);
         }
@@ -1575,6 +1646,11 @@ pub fn write(owner: u64, fd: u64, bytes: &[u8]) -> Result<usize, ()> {
 /// Truncate a writable open file to zero without changing its offset.
 pub fn truncate_zero(owner: u64, fd: u64) -> Result<(), ()> {
     with_vfs(|vfs| vfs.truncate_zero(owner, fd))
+}
+
+/// Resizes an open writable file to `length` bytes (Linux `ftruncate`).
+pub fn truncate_to(owner: u64, fd: u64, length: u64) -> Result<(), ()> {
+    with_vfs(|vfs| vfs.truncate_to(owner, fd, length))
 }
 
 /// Positional write that does not move the descriptor offset.

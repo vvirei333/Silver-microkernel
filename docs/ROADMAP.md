@@ -17,9 +17,9 @@ Done and verified by boot self-tests (fail closed):
 - GICv3/v2, timers, watchdog, UART consoles (PL011, GENI).
 - Boot metrics, relocatable image, gdb stub (optional feature).
 
-Open hardening items: ordinary-file `ftruncate` beyond zero (memfd truncation
-works), and the driver-process split for gpu/blk. The 2026-11-22 lazy-fill
-map failure was root-caused and fixed in `6846e49`.
+Open hardening items: crash-consistent SFS writes, and the driver-process
+split for gpu/blk. The 2026-11-22 lazy-fill map failure was root-caused and
+fixed in `6846e49`.
 
 ## Phase 2 — Native Console / IoT — IMPLEMENTED (core), gaps open
 
@@ -59,9 +59,9 @@ file-backed fills, fd tables + poll/epoll/timerfd/eventfd/signalfd, futex,
 signals, AF_UNIX + SCM_RIGHTS, memfd/seals, procfs/sysfs subsets, DRM
 atomic/syncobj/udmabuf UAPI, glibc + GLib + Mesa stacks verified.
 
-Open: evdev input, ftruncate/errno sweeps, ioctl coverage gaps as they
-surface, io_uring (not started). The MMU lazy-fill bug is fixed; no open MMU
-issue is known.
+Open: evdev input, errno sweeps, ioctl coverage gaps as they surface,
+io_uring (not started). The MMU lazy-fill bug is fixed; no open MMU issue is
+known.
 
 ## Phase 4 — Mobile Environment (Denial WM) — PARTIALLY IMPLEMENTED (current focus)
 
