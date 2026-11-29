@@ -901,7 +901,7 @@ unsafe fn apply_property(prop_id: u32, value: u64) {
 unsafe fn atomic_commit(argument: u64) -> u64 {
     const EINVAL: u64 = 22;
     const ENOENT: u64 = 2;
-    let Some(mut atomic) = load::<ModeAtomic>(argument) else {
+    let Some(atomic) = load::<ModeAtomic>(argument) else {
         return u64::MAX;
     };
     if atomic.count_objs == 0 {
@@ -1693,13 +1693,13 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
                 // connector's (same id 1 here) but passes an uninitialized
                 // obj_type (0xcccccccc seen in the ring dump). Resolve by id
                 // when the type is unknown: id 1 is the CRTC on this card.
-                let mut entries =
-                    match (unsafe { object_properties(props.obj_id, props.obj_type) }) {
+                let entries =
+                    match unsafe { object_properties(props.obj_id, props.obj_type) } {
                         Some(entries) => entries,
                         None if props.obj_id == CRTC_ID => {
-                            match (unsafe {
+                            match unsafe {
                                 object_properties(CRTC_ID, DRM_MODE_OBJECT_CRTC)
-                            }) {
+                            } {
                                 Some(entries) => entries,
                                 None => return Some(u64::MAX),
                             }
@@ -2402,7 +2402,7 @@ pub fn render_ioctl(request: u64, argument: u64) -> Option<u64> {
                 0
             }
             DRM_IOCTL_VIRTGPU_GETPARAM => {
-                let Some(mut getparam) = load::<VirtgpuGetparam>(argument) else {
+                let Some(getparam) = load::<VirtgpuGetparam>(argument) else {
                     return Some(u64::MAX);
                 };
                 let virgl = crate::virtio_gpu::virgl_available();
@@ -2579,7 +2579,7 @@ pub fn render_ioctl(request: u64, argument: u64) -> Option<u64> {
                 0
             }
             DRM_IOCTL_VIRTGPU_EXECBUFFER => {
-                let Some(mut exec) = load::<VirtgpuExecbuffer>(argument) else {
+                let Some(exec) = load::<VirtgpuExecbuffer>(argument) else {
                     return Some(u64::MAX);
                 };
                 // Mesa's virgl winsys submits up to 64K dwords (256 KiB) in

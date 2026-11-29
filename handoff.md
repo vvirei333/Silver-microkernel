@@ -8987,3 +8987,16 @@ Night session results, in order:
   `linux-cowfork` pass in the same boot; boot selftests remain green.
 - Limitation: the batch is bounded at 64 KiB so one `msync` of a huge
   mapping still issues several requests, but no longer one per page.
+
+### 2026-11-29 (warning cleanup) - remove actionable compiler warnings
+
+- Cleared the remaining non-dead-code warnings from the release build: the
+  `push`/`report` closures in `scheduler::dump_current_task_map` and the
+  alias report, the `ModeAtomic`/`VirtgpuGetparam`/`VirtgpuExecbuffer`
+  load bindings in DRM, the `entries` binding and two redundant parentheses
+  in `ObjGetProps`, plus unused `cwd`/`path` parameters in `stat_resolved`
+  and the unused `superblock` parameter in `rename_entry_in_place`.
+- No behavior or ABI change. `cargo build` now reports no warnings in these
+  categories; dead-code warnings for feature-gated helpers remain intentional.
+- Verified with `no_std,linux-abi` (tablet, fog and smp-selftest variants)
+  and `cargo test --lib` 272 passed.

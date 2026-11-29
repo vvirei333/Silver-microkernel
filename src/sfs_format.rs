@@ -1227,7 +1227,7 @@ pub fn replace_entry(
 /// Overwrites the name of an entry in place (same-parent rename).
 pub fn rename_entry_in_place(
     image: &mut [u8],
-    superblock: &Superblock,
+    _superblock: &Superblock,
     disk: &mut dyn SfsDisk,
     block: usize,
     slot: usize,

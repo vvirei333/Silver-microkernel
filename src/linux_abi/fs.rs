@@ -764,8 +764,8 @@ pub(super) fn linux_newfstatat(dirfd: u64, path_ptr: u64, buffer: u64, flags: u6
 
 /// Shared path stat for `newfstatat` and `statx`.
 pub(super) fn stat_resolved(
-    cwd: &str,
-    path: &str,
+    _cwd: &str,
+    _path: &str,
     resolved: &str,
     follow: bool,
 ) -> Result<(u32, u64, u64, Option<u64>), u64> {

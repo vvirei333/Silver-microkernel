@@ -1553,7 +1553,7 @@ pub fn current_task_argv_prefix(buffer: &mut [u8]) -> usize {
 /// overlap between two of these lines is the smoking gun for a VA collision.
 pub fn dump_current_task_map() {
     let mut line = [0_u8; 160];
-    let mut push = |line: &mut [u8], length: &mut usize, text: &[u8]| {
+    let push = |line: &mut [u8], length: &mut usize, text: &[u8]| {
         let take = text.len().min(line.len() - *length);
         line[*length..*length + take].copy_from_slice(&text[..take]);
         *length += take;
@@ -1772,7 +1772,7 @@ pub fn dump_physical_alias_report() {
     }
     crate::console::write_str("\r\n");
     let mut aliases = 0;
-    let mut report = |aliases: &mut usize, first: &PhysSpan, second: &PhysSpan| {
+    let report = |aliases: &mut usize, first: &PhysSpan, second: &PhysSpan| {
         *aliases += 1;
         crate::console::write_str("ALIAS phys=0x");
         crate::console::write_hex_u64(second.start as u64);
