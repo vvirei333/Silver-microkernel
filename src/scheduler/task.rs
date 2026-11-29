@@ -492,32 +492,68 @@ impl MmapRegion {
                 .map(|(&key, _)| key)
                 .collect()
         };
-        let mut buffer = alloc::vec![0_u8; PAGE_SIZE];
-        for key in keys {
-            let mut object = base.lock();
-            let Some(&(page, _generation)) = object.pages.get(&key) else {
-                object.dirty.remove(&key);
-                continue;
-            };
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    phys_to_virt(page) as *const u8,
-                    buffer.as_mut_ptr(),
-                    PAGE_SIZE,
-                );
+        // Batch adjacent pages into one `write_path_at`, up to 64 KiB. A
+        // single shared mapping often dirties a long run, and one block-layer
+        // request per page made `msync` needlessly chatty. A hole or a
+        // disappeared page falls back to the per-page path.
+        const MAX_WRITE_BACK_PAGES: usize = 16;
+        let mut index = 0;
+        while index < keys.len() {
+            let first = keys[index];
+            let mut end = index + 1;
+            while end < keys.len()
+                && keys[end] == keys[end - 1] + 1
+                && end - index < MAX_WRITE_BACK_PAGES
+            {
+                end += 1;
             }
-            drop(object);
-            let offset = key as usize * PAGE_SIZE;
-            if crate::vfs::write_path_at(path, offset, &buffer) != Ok(PAGE_SIZE) {
+            let group = &keys[index..end];
+            let mut buffer = alloc::vec![0_u8; group.len() * PAGE_SIZE];
+            let mut present = true;
+            {
+                let object = base.lock();
+                for (slot, key) in group.iter().enumerate() {
+                    let Some(&(page, _generation)) = object.pages.get(key) else {
+                        present = false;
+                        break;
+                    };
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            phys_to_virt(page) as *const u8,
+                            buffer.as_mut_ptr().add(slot * PAGE_SIZE),
+                            PAGE_SIZE,
+                        );
+                    }
+                }
+            }
+            if !present {
+                // Rare: keep the old one-page semantics rather than writing
+                // zeros for the missing slot.
+                if !flush_dirty_page(base, path, first, clear) {
+                    return false;
+                }
+                index += 1;
+                continue;
+            }
+            let offset = first as usize * PAGE_SIZE;
+            if crate::vfs::write_path_at(path, offset, &buffer) != Ok(buffer.len()) {
                 let mut object = base.lock();
-                if object.pages.contains_key(&key) {
-                    object.dirty.insert(key);
+                for key in group {
+                    if object.pages.contains_key(key) {
+                        object.dirty.insert(*key);
+                    }
                 }
                 return false;
             }
             if clear {
-                base.lock().dirty.remove(&key);
+                let mut object = base.lock();
+                for key in group {
+                    if object.pages.contains_key(key) {
+                        object.dirty.remove(key);
+                    }
+                }
             }
+            index = end;
         }
         true
     }
@@ -811,6 +847,43 @@ pub struct Task {
     /// CPU currently executing this task; `Some` exactly while the task is
     /// in `Running` state. Guarded by the kernel lock.
     pub(super) running_on: Option<usize>,
+}
+
+/// Writes one dirty page back to its file. Used when a batch run has a hole
+/// (a page disappeared between the dirty snapshot and the copy), so the
+/// caller must not write a zero-filled slot over a live page.
+fn flush_dirty_page(
+    base: &Arc<crate::smp::SpinLock<VmObject>>,
+    path: &str,
+    key: u32,
+    clear: bool,
+) -> bool {
+    let mut object = base.lock();
+    let Some(&(page, _generation)) = object.pages.get(&key) else {
+        object.dirty.remove(&key);
+        return true;
+    };
+    let mut buffer = alloc::vec![0_u8; PAGE_SIZE];
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            phys_to_virt(page) as *const u8,
+            buffer.as_mut_ptr(),
+            PAGE_SIZE,
+        );
+    }
+    drop(object);
+    let offset = key as usize * PAGE_SIZE;
+    if crate::vfs::write_path_at(path, offset, &buffer) != Ok(PAGE_SIZE) {
+        let mut object = base.lock();
+        if object.pages.contains_key(&key) {
+            object.dirty.insert(key);
+        }
+        return false;
+    }
+    if clear {
+        base.lock().dirty.remove(&key);
+    }
+    true
 }
 
 impl Task {

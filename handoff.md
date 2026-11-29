@@ -8964,3 +8964,26 @@ Night session results, in order:
 - Limitations: shared anonymous memory has no file identity, so it is not
   persistent and `msync` has nothing to write; it is still charged per
   region and freed only when the last mapping drops.
+
+### 2026-11-29 (write-back batching) - contiguous dirty pages in one I/O
+
+- `flush_dirty_range` used to copy and write one 4 KiB page per
+  `vfs::write_path_at`, so `msync` of a long shared run issued one block
+  request per page. It now snapshots the dirty keys, groups adjacent page
+  numbers into runs of at most 16 pages, copies each run under the object
+  lock and writes it with one call. The dirty-bit semantics are unchanged:
+  runs are cleared only after a successful write when `clear` is set, and a
+  failed write re-inserts every key in the run.
+- A hole in a run (a page removed between the snapshot and the copy) falls
+  back to `flush_dirty_page` for that key instead of writing zeros for the
+  missing slot; the rest of the run is retried on the next pass.
+- `tests/linux/mmapshared.c` now also creates a 40-page file with `pwrite`,
+  maps it writable shared, writes the first and second byte of every page,
+  `msync`s the whole span and checks pages 0, 13, 26 and 39 through `pread`.
+  That exercises three batches (16 + 16 + 8).
+- Evidence (QEMU virt, release kernel): `linux-mmapshared` still prints
+  `mmap shared ok`, including the 40-page batch and the child-exit flush;
+  `linux-mmapsharedanon`, `linux-mmapcache`, `linux-mmapfile` and
+  `linux-cowfork` pass in the same boot; boot selftests remain green.
+- Limitation: the batch is bounded at 64 KiB so one `msync` of a huge
+  mapping still issues several requests, but no longer one per page.

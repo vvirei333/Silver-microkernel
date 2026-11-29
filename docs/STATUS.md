@@ -187,10 +187,10 @@ Console-image fixes in the same pass:
   pages are mapped read-only and a store copies one page into a private
   override, leaving the cached bytes untouched. A writable `MAP_SHARED` SFS
   mapping instead maps the cached object page writable on the first store,
-  changes it in place and marks it dirty. `msync`, `munmap` and teardown copy
-  dirty pages and write them by path; the dirty bit stays sticky while a
-  writable PTE can still store, and is cleared only after the last mapping
-  flushes. A forked child maps these pages read-only first, so its first
+  changes it in place and marks it dirty. `msync`, `munmap` and teardown
+  batch adjacent dirty pages into one write of up to 16 pages (64 KiB) and
+  write them by path; the dirty bit stays sticky while a writable PTE can
+  still store, and is cleared only after the last mapping flushes. A forked child maps these pages read-only first, so its first
   store upgrades the PTE and sets the dirty bit. A shared mapping of an
   `O_RDONLY` file cannot gain write through `mprotect`. The cache keeps at most 64
   objects and roughly 8192 pages (32 MiB): eviction drops the least recently

@@ -174,6 +174,40 @@ void _start(void) {
     sys1(57, fd);
     sys3(35, AT_FDCWD, (long)"/tmp/mmapsharedfork.dat", 0);
 
+    /* A long dirty run must be written back in batches, not one block
+      request per page; check the first and last bytes of each end. */
+    const long BATCH_PAGES = 40;
+    const long BATCH_SIZE = BATCH_PAGES * PAGE;
+    fd = sys4(56, AT_FDCWD, (long)"/tmp/mmapsharedbatch.dat", 0x242, 0600);
+    if (fd < 0 || sys4(68, fd, (long)"x", 1, BATCH_SIZE - 1) != 1) {
+        fail("batch file create failed\n", 25);
+    }
+    map = (unsigned char *)sys6(222, 0, BATCH_SIZE,
+                                PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if ((long)map < 0) {
+        fail("batch mmap failed\n", 20);
+    }
+    for (long i = 0; i < BATCH_PAGES; i++) {
+        map[i * PAGE] = (unsigned char)('a' + i % 26);
+        map[i * PAGE + 1] = (unsigned char)i;
+    }
+    if (sys3(227, (long)map, BATCH_SIZE, MS_SYNC) != 0) {
+        fail("batch msync failed\n", 21);
+    }
+    for (long i = 0; i < BATCH_PAGES; i += 13) {
+        if (sys4(67, fd, (long)probe, 1, i * PAGE) != 1 ||
+            probe[0] != (unsigned char)('a' + i % 26)) {
+            fail("batch first byte wrong\n", 25);
+        }
+        if (sys4(67, fd, (long)probe, 1, i * PAGE + 1) != 1 ||
+            probe[0] != (unsigned char)i) {
+            fail("batch second byte wrong\n", 26);
+        }
+    }
+    sys2(215, (long)map, BATCH_SIZE);
+    sys1(57, fd);
+    sys3(35, AT_FDCWD, (long)"/tmp/mmapsharedbatch.dat", 0);
+
     sys3(64, 1, (long)"mmap shared ok\n", 15);
     sys3(93, 0, 0, 0);
     for (;;) {
