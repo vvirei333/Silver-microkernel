@@ -8947,9 +8947,10 @@ Night session results, in order:
 - `MAP_FIXED_NOREPLACE` was treated exactly like `MAP_FIXED` and replaced
   the target range. `linux_mmap` now probes `Task::range_is_free` first and
   returns `EEXIST` on any overlap with an existing `mmap` region.
-- `tests/linux/mmapsharedanon.c` (linked with `mmapsharedanon.ld`) maps two
+- `tests/linux/mmapsharedanon.c` (linked with `mmapsharedanon.ld`) maps three
   shared anonymous pages, checks zero fill, forks, has the child verify the
-  parent's bytes and write page 0, waits, and checks the parent sees `C`.
+  parent's bytes, write page 0 and insert page 2 (which the parent had not
+  touched), waits, and checks the parent sees `C` and `Z`.
   It then re-grants write through `mprotect`, confirms a store, maps a
   read-only shared page and upgrades it to writable, and finally asks
   `MAP_FIXED_NOREPLACE` to replace a live page and expects `-EEXIST`.

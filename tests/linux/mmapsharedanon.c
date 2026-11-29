@@ -41,7 +41,7 @@ void _start(void) {
     const long MAP_SHARED = 0x01;
     const long MAP_ANONYMOUS = 0x20;
     const long PAGE = 4096;
-    const long SIZE = 2 * PAGE;
+    const long SIZE = 3 * PAGE;
     const long MS_SYNC = 4;
     unsigned char *map;
 
@@ -50,7 +50,7 @@ void _start(void) {
     if ((long)map < 0) {
         fail("shared anon mmap failed\n", 25);
     }
-    if (map[0] != 0 || map[PAGE] != 0) {
+    if (map[0] != 0 || map[PAGE] != 0 || map[2 * PAGE] != 0) {
         fail("shared anon not zeroed\n", 24);
     }
     map[0] = 'A';
@@ -61,10 +61,11 @@ void _start(void) {
 
     long pid = sys6(220, 17, 0, 0, 0, 0, 0);
     if (pid == 0) {
-        if (map[0] != 'A' || map[PAGE] != 'B') {
+        if (map[0] != 'A' || map[PAGE] != 'B' || map[2 * PAGE] != 0) {
             fail("child lost shared anon\n", 23);
         }
         map[0] = 'C';
+        map[2 * PAGE] = 'Z';
         sys1(93, 0);
         for (;;) {
         }
@@ -76,7 +77,7 @@ void _start(void) {
     if (sys4(260, pid, (long)&status, 0, 0) != pid || status != 0) {
         fail("shared anon child exit\n", 23);
     }
-    if (map[0] != 'C' || map[PAGE] != 'B') {
+    if (map[0] != 'C' || map[PAGE] != 'B' || map[2 * PAGE] != 'Z') {
         fail("shared anon child invisible\n", 27);
     }
 
