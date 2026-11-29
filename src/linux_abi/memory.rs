@@ -165,6 +165,11 @@ pub(super) fn linux_mmap(
         if address == 0 || address % PAGE_SIZE != 0 {
             return errno(EINVAL);
         }
+        if flags & MAP_FIXED_NOREPLACE != 0
+            && !scheduler::mmap_range_is_free(address as usize, length as usize)
+        {
+            return errno(EEXIST);
+        }
         Some(address as usize)
     } else {
         // A hint without MAP_FIXED is advisory; first-fit ignores it.
@@ -180,15 +185,21 @@ pub(super) fn linux_mmap(
         // process (most of its budget already spent on library mappings) then
         // failed the charge and thread creation returned EAGAIN. A pure
         // `PROT_NONE` reservation was already handled this way (glibc's
-        // 128 MiB `new_heap` probe, ld.so's library spans).
-        let lazy = true;
-        let placed = match fixed {
-            Some(address) if lazy => {
+        // 128 MiB `new_heap` probe, ld.so's library spans). `MAP_SHARED`
+        // anonymous pages live in one object, so a child sees the parent's
+        // stores instead of taking them COW.
+        let shared = flags & MAP_SHARED != 0;
+        let placed = match (fixed, shared) {
+            (Some(address), true) => scheduler::mmap_anonymous_at_lazy_shared(
+                length as usize,
+                prot,
+                address,
+            ),
+            (Some(address), false) => {
                 scheduler::mmap_anonymous_at_lazy(length as usize, prot, address)
             }
-            Some(address) => scheduler::mmap_anonymous_at(length as usize, prot, address),
-            None if lazy => scheduler::mmap_anonymous_lazy(length as usize, prot),
-            None => scheduler::mmap_anonymous(length as usize, prot),
+            (None, true) => scheduler::mmap_anonymous_lazy_shared(length as usize, prot),
+            (None, false) => scheduler::mmap_anonymous_lazy(length as usize, prot),
         };
         scheduler::mmap_ring_record(0, placed.unwrap_or(0), length as usize, prot | flags);
         return placed.map(|placed| placed as u64).unwrap_or(errno(ENOMEM));

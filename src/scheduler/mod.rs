@@ -1987,6 +1987,13 @@ pub fn change_program_break(requested: usize) -> Option<usize> {
     with_group_owner(|task| task.change_program_break(requested))?
 }
 
+/// True when an `mmap` range does not overlap a region already held by the
+/// current task. `MAP_FIXED_NOREPLACE` checks this before mapping.
+#[cfg(feature = "linux-abi")]
+pub fn mmap_range_is_free(address: usize, length: usize) -> bool {
+    with_group_owner(|task| task.range_is_free(address, length)).unwrap_or(false)
+}
+
 /// Allocates `length` bytes of anonymous memory for the current task and maps
 /// them into a kernel-chosen free virtual range with `prot` permissions.
 pub fn mmap_anonymous(length: usize, prot: u64) -> Option<usize> {
@@ -1996,14 +2003,14 @@ pub fn mmap_anonymous(length: usize, prot: u64) -> Option<usize> {
 /// Anonymous `MAP_FIXED`: place the mapping at an exact virtual address,
 /// replacing any existing mapping in the range.
 pub fn mmap_anonymous_at(length: usize, prot: u64, address: usize) -> Option<usize> {
-    with_group_owner(|task| task.mmap_region(length, prot, Some(address), None, None, false))?
+    with_group_owner(|task| task.mmap_region(length, prot, Some(address), None, None, false, false))?
 }
 
 /// Lazily-backed anonymous mapping for the Linux personality: the range is
 /// reserved now and each page is allocated on first access.
 #[cfg(feature = "linux-abi")]
 pub fn mmap_anonymous_lazy(length: usize, prot: u64) -> Option<usize> {
-    with_group_owner(|task| task.mmap_region(length, prot, None, None, None, true))?
+    with_group_owner(|task| task.mmap_region(length, prot, None, None, None, true, false))?
 }
 
 /// `MAP_FIXED` form of [`mmap_anonymous_lazy`].
@@ -2013,7 +2020,24 @@ pub fn mmap_anonymous_at_lazy(
     prot: u64,
     address: usize,
 ) -> Option<usize> {
-    with_group_owner(|task| task.mmap_region(length, prot, Some(address), None, None, true))?
+    with_group_owner(|task| task.mmap_region(length, prot, Some(address), None, None, true, false))?
+}
+
+/// Anonymous `MAP_SHARED`: the pages live in one object shared by `fork`
+/// instead of becoming private on the first write.
+#[cfg(feature = "linux-abi")]
+pub fn mmap_anonymous_lazy_shared(length: usize, prot: u64) -> Option<usize> {
+    with_group_owner(|task| task.mmap_region(length, prot, None, None, None, true, true))?
+}
+
+/// `MAP_FIXED` form of [`mmap_anonymous_lazy_shared`].
+#[cfg(feature = "linux-abi")]
+pub fn mmap_anonymous_at_lazy_shared(
+    length: usize,
+    prot: u64,
+    address: usize,
+) -> Option<usize> {
+    with_group_owner(|task| task.mmap_region(length, prot, Some(address), None, None, true, true))?
 }
 
 /// Maps a file-backed region for the current task. `fixed` implements Linux

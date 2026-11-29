@@ -8929,3 +8929,38 @@ Night session results, in order:
   and a later flush can overwrite the newer bytes); write-back copies whole
   4 KiB pages, so a non-page-aligned final page is extended with zeros; the
   cache key is still the path, and no writeback survives boot.
+
+### 2026-11-29 (anonymous shared) - `MAP_SHARED|MAP_ANONYMOUS` and `MAP_FIXED_NOREPLACE`
+
+- Anonymous mappings now distinguish `MAP_PRIVATE` from `MAP_SHARED`.
+  `mmap_anonymous_lazy_shared` / `mmap_anonymous_at_lazy_shared` create a
+  lazy region whose pages live in one `VmObject`; `fork` shares that object
+  instead of forcing private COW, so a child's stores are visible to the
+  parent after `wait4`. Private anonymous mappings keep the old lazy COW
+  path.
+- `Task::mmap_region` takes a `shared_object` flag and stores it in
+  `file_shared` / `file_may_write`. The file field stays `None`, which means
+  `msync` and unmap write-back are success no-ops and no SFS path is needed.
+  `mprotect` keeps a shared anon PTE read-only after granting write too, so
+  the next store still records dirt; unlike a read-only file shared mapping,
+  an anon mapping may always gain write.
+- `MAP_FIXED_NOREPLACE` was treated exactly like `MAP_FIXED` and replaced
+  the target range. `linux_mmap` now probes `Task::range_is_free` first and
+  returns `EEXIST` on any overlap with an existing `mmap` region.
+- `tests/linux/mmapsharedanon.c` (linked with `mmapsharedanon.ld`) maps two
+  shared anonymous pages, checks zero fill, forks, has the child verify the
+  parent's bytes and write page 0, waits, and checks the parent sees `C`.
+  It then re-grants write through `mprotect`, confirms a store, maps a
+  read-only shared page and upgrades it to writable, and finally asks
+  `MAP_FIXED_NOREPLACE` to replace a live page and expects `-EEXIST`.
+- The file-cache eviction selftest now also builds three two-page objects,
+  marks the oldest dirty, and checks eviction skips it and removes the next
+  clean object. Boot still prints `FILE CACHE EVICT PASS (pages=4
+  entries=3)`.
+- Evidence (QEMU virt, release kernel): `linux-mmapsharedanon` prints
+  `mmap shared anon ok` on one and four vCPUs; boot prints `TASK LEDGER
+  PASS`, `MMAP SPLIT PASS`, `VM CACHE LEDGER PASS` and `FILE CACHE EVICT
+  PASS`; `cargo test --lib` remains 272 passed.
+- Limitations: shared anonymous memory has no file identity, so it is not
+  persistent and `msync` has nothing to write; it is still charged per
+  region and freed only when the last mapping drops.

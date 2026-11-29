@@ -279,7 +279,39 @@ pub(super) fn run_file_cache_eviction_selftest() -> bool {
         && evicted[1].path == "e1";
     drop(evicted);
     drop(entries);
-    let ok = pages_ok && entries_ok;
+
+    // A dirty entry is never evicted: the oldest clean object goes first,
+    // and the dirty pages stay available for a later write-back.
+    let mut dirty = Vec::new();
+    for (index, name) in ["d0", "d1", "d2"].iter().enumerate() {
+        let mut object = VmObject::new();
+        for page_index in 0..2 {
+            let Some(frame) = frame_allocator::alloc_user_page_tagged() else {
+                drop(dirty);
+                return false;
+            };
+            let key = (index * 2 + page_index) as u32;
+            object.pages.insert(key, frame);
+            if index == 0 {
+                object.dirty.insert(key);
+            }
+        }
+        dirty.push(FileObjectEntry {
+            path: String::from(*name),
+            object: Arc::new(crate::smp::SpinLock::new(object)),
+            last_used: index as u64,
+        });
+    }
+    let evicted = evict_file_cache_with(&mut dirty, 8, 4);
+    let dirty_ok = dirty.len() == 2
+        && evicted.len() == 1
+        && evicted[0].path == "d1"
+        && dirty[0].path == "d0"
+        && !dirty[0].object.lock().dirty.is_empty()
+        && file_cache_page_count(&dirty) == 4;
+    drop(evicted);
+    drop(dirty);
+    let ok = pages_ok && entries_ok && dirty_ok;
     #[cfg(not(feature = "tablet"))]
     {
         crate::console::write_str(if ok {
@@ -1183,6 +1215,21 @@ impl Task {
         self.release_frames(before.saturating_sub(self.heap_pages.len()));
     }
 
+    /// True when no existing `mmap` region overlaps `[address, address+length)`.
+    /// `MAP_FIXED_NOREPLACE` uses this before `mmap_prepare` would replace the
+    /// range like `MAP_FIXED`.
+    pub(super) fn range_is_free(&self, address: usize, length: usize) -> bool {
+        let Some(end) = address.checked_add(length) else {
+            return false;
+        };
+        self.mmap_regions.iter().all(|region| {
+            let region_end = region
+                .virtual_address
+                .saturating_add(region.page_count.saturating_mul(PAGE_SIZE));
+            region_end <= address || region.virtual_address >= end
+        })
+    }
+
     /// Validates a mapping request and reserves its virtual span, frame
     /// budget and bookkeeping slot. Shared by the contiguous (anonymous /
     /// memfd) path and the per-page file path.
@@ -1269,6 +1316,7 @@ impl Task {
         contents: Option<&[u8]>,
         shared: Option<(usize, SharedMapping)>,
         lazy: bool,
+        shared_object: bool,
     ) -> Option<usize> {
         let (virtual_address, page_count, span) =
             self.mmap_prepare(length, prot, fixed, lazy)?;
@@ -1289,8 +1337,8 @@ impl Task {
                 cow_pages: BTreeMap::new(),
                 cow_shared: false,
                 file: None,
-                file_shared: false,
-                file_may_write: false,
+                file_shared: shared_object,
+                file_may_write: shared_object,
             };
             let position = self
                 .mmap_regions
@@ -1580,7 +1628,7 @@ impl Task {
     }
 
     pub(super) fn mmap_anonymous(&mut self, length: usize, prot: u64) -> Option<usize> {
-        self.mmap_region(length, prot, None, None, None, false)
+        self.mmap_region(length, prot, None, None, None, false, false)
     }
 
     pub(super) fn mmap_file(
@@ -1590,7 +1638,7 @@ impl Task {
         fixed: Option<usize>,
         contents: &[u8],
     ) -> Option<usize> {
-        self.mmap_region(length, prot, fixed, Some(contents), None, false)
+        self.mmap_region(length, prot, fixed, Some(contents), None, false, false)
     }
 
     /// Maps a memfd `MAP_SHARED` window over frames owned by the memfd.
@@ -1615,6 +1663,7 @@ impl Task {
                 },
             )),
             false,
+            false,
         )
     }
 
@@ -1632,7 +1681,7 @@ impl Task {
             0x68, 0x11, 0x80, 0xd2, 0x01, 0x00, 0x00, 0xd4, 0x00, 0x00, 0x20, 0xd4,
         ];
         let address =
-            self.mmap_region(PAGE_SIZE, mmu::PROT_EXEC, None, Some(&CODE), None, false)?;
+            self.mmap_region(PAGE_SIZE, mmu::PROT_EXEC, None, Some(&CODE), None, false, false)?;
         self.signal_trampoline = Some(address);
         Some(address)
     }
@@ -2689,7 +2738,7 @@ impl Task {
                 // Other regions in the same call (notably a shared memfd)
                 // keep the protection the caller asked for.
                 let pte_prot = if prot & mmu::PROT_WRITE != 0
-                    && (region.cow_shared || region.file.is_some())
+                    && (region.cow_shared || region.file.is_some() || region.file_shared)
                 {
                     prot & !mmu::PROT_WRITE
                 } else {

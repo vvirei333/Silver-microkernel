@@ -210,6 +210,13 @@ Console-image fixes in the same pass:
   `prune_shadowed_base` treats a region plus the cache as the last mapping.
   `fork` seeds the child with every visible object offset because the child
   pays for all of them, and region splits shift the set with the pages.
+- **shared anonymous pages**: `MAP_SHARED|MAP_ANONYMOUS` lazily builds one
+  `VmObject` shared by `fork`, so a child's stores are visible to the parent
+  after `wait4` instead of being private COW copies. It has no file path and
+  no write-back; `msync` is a success no-op, and `mprotect` may grant write
+  because there is no file mode to check. `MAP_FIXED_NOREPLACE` now rejects
+  an overlapping range with `EEXIST` instead of replacing it like
+  `MAP_FIXED`.
 - **evdev input**: a polled kernel virtio-input driver (PCI `1af4:1052`) serves
   up to two devices in PCI order: `event0` (keyboard) and `event1` (absolute
   pointer/tablet). `read(2)` returns 24-byte `struct input_event` records
@@ -464,6 +471,7 @@ The same list can be run manually at `howl>`:
 | `linuxrun /sfs/linux-reclaim` | `reclaim ok` |
 | `linuxrun /sfs/linux-mmapcache` | `mmap cache ok` |
 | `linuxrun /sfs/linux-mmapshared` | `mmap shared ok` |
+| `linuxrun /sfs/linux-mmapsharedanon` | `mmap shared anon ok` |
 | `linuxrun /sfs/linux-pipe` | `pipe: ping` |
 | `linuxrun /sfs/linux-ipc` | `ipc ok` |
 | `linuxrun /sfs/linux-signal` | `signal ok` |
