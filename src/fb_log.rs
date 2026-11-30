@@ -47,6 +47,10 @@ static STEP: AtomicUsize = AtomicUsize::new(0);
 /// Last value a diagnostic step read, shown next to the step number.
 /// `usize::MAX` means "no value".
 static VALUE: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// When set, `VALUE` is a count of seconds and is drawn in decimal. A photo of
+/// the band then dates the boot, which is what separates "the SoC reset two
+/// seconds after this step" from "it hung here".
+static VALUE_IS_SECONDS: AtomicBool = AtomicBool::new(false);
 /// Last second the liveness beacon was drawn for, so the timer tick only
 /// repaints when the value visible in a photo actually changes.
 static BEAT: AtomicUsize = AtomicUsize::new(usize::MAX);
@@ -358,6 +362,7 @@ pub fn heartbeat(seconds: u64) {
 pub fn set_step(step: usize) {
     STEP.store(step, Ordering::Relaxed);
     VALUE.store(usize::MAX, Ordering::Relaxed);
+    VALUE_IS_SECONDS.store(false, Ordering::Relaxed);
     paint_step_band();
 }
 
@@ -365,6 +370,16 @@ pub fn set_step(step: usize) {
 /// `usize::MAX` means "no value".
 pub fn set_value(value: usize) {
     VALUE.store(value, Ordering::Relaxed);
+    VALUE_IS_SECONDS.store(false, Ordering::Relaxed);
+    paint_step_band();
+}
+
+/// Shows a second count next to the step number, in decimal. Repainting is the
+/// caller's business: the band is a large fill, so it is only redrawn when the
+/// number a photo would show actually changes.
+pub fn set_clock(seconds: u64) {
+    VALUE.store(seconds as usize, Ordering::Relaxed);
+    VALUE_IS_SECONDS.store(true, Ordering::Relaxed);
     paint_step_band();
 }
 
@@ -423,11 +438,17 @@ fn paint_step_band() {
     used = push_dec(&mut text, used, step as u64);
     let value = VALUE.load(Ordering::Relaxed);
     if value != usize::MAX {
-        used = push_str(&mut text, used, "   0x");
-        used = push_hex(&mut text, used, value as u64);
+        if VALUE_IS_SECONDS.load(Ordering::Relaxed) {
+            used = push_str(&mut text, used, "   t=");
+            used = push_dec(&mut text, used, value as u64);
+            used = push_str(&mut text, used, "s");
+        } else {
+            used = push_str(&mut text, used, "   0x");
+            used = push_hex(&mut text, used, value as u64);
+        }
     }
     if let Ok(label) = core::str::from_utf8(&text[..used]) {
-        draw_line(&mut canvas, MARGIN_X, top + 16, label, BG);
+        draw_text(&mut canvas, MARGIN_X, top + 9, label, BG, 6);
     }
     crate::mmu::clean_range_to_poc(base + top * stride * 4, band_h * stride * 4);
 }
@@ -456,8 +477,8 @@ fn paint_top_band(prefix: &str, value: u64, colour: u32) {
     let mut used = push_str(&mut text, 0, prefix);
     used = push_dec(&mut text, used, value);
     if let Ok(label) = core::str::from_utf8(&text[..used]) {
-        let y = band_h.saturating_sub(21) / 2;
-        draw_line(&mut canvas, MARGIN_X, y, label, BG);
+        let y = band_h.saturating_sub(42) / 2;
+        draw_text(&mut canvas, MARGIN_X, y, label, BG, 6);
     }
     crate::mmu::clean_range_to_poc(base, band_h * stride * 4);
 }
@@ -593,17 +614,31 @@ fn scroll(canvas: &mut Canvas<'_>) {
 }
 
 fn draw_line(canvas: &mut Canvas<'_>, x: usize, y: usize, text: &str, color: u32) -> usize {
+    draw_text(canvas, x, y, text, color, SCALE)
+}
+
+/// Same glyph table at an arbitrary scale. The step band uses a 6x scale so the
+/// number is readable in a photo taken mid-boot, when the screen is small in the
+/// frame and moving.
+fn draw_text(
+    canvas: &mut Canvas<'_>,
+    x: usize,
+    y: usize,
+    text: &str,
+    colour: u32,
+    scale: usize,
+) -> usize {
     let mut column = x;
     for character in text.chars() {
         let glyph = font5x7::glyph(character);
         for (index, bits) in glyph.iter().enumerate() {
             for row in 0..font5x7::GLYPH_HEIGHT as usize {
                 if bits & (1 << row) != 0 {
-                    canvas.fill_rect(column + index * SCALE, y + row * SCALE, SCALE, SCALE, color);
+                    canvas.fill_rect(column + index * scale, y + row * scale, scale, scale, colour);
                 }
             }
         }
-        column += CELL_W;
+        column += (font5x7::GLYPH_WIDTH as usize + 1) * scale;
     }
     column
 }

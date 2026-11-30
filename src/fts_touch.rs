@@ -23,6 +23,18 @@ const GCC_BASE: usize = 0x0140_0000;
 /// peripheral on this SoC and the first read there never completes (the CPU
 /// stalls on the bus, so even the timer interrupt stops).
 const TLMM_BASE: usize = 0x0040_0000;
+/// AP watchdog block (`f017000.qcom,wdt`). The bootloader may leave it armed
+/// with a short bite time; a kernel that never pokes it gets reset within
+/// seconds — which is indistinguishable from a bus stall unless it is measured.
+/// Read `WDT_EN` here, then clear it so a diagnostic boot outlives its own hang.
+const WDT_BASE: usize = 0x0F01_7000;
+/// Pet register: any write reloads the countdown. Only the parked diagnostic
+/// wait uses it; the bring-up path does not touch the watchdog again.
+#[allow(dead_code)]
+const WDT_RST: usize = 0x4;
+const WDT_EN: usize = 0x8;
+const WDT_STATUS: usize = 0xC;
+const WDT_BITE_TIME: usize = 0x10;
 
 const GPIO_IRQ: usize = 80;
 const GPIO_RESET: usize = 86;
@@ -116,6 +128,14 @@ fn tlmm_read(offset: usize) -> u32 {
     unsafe { ptr::read_volatile(phys_to_virt(TLMM_BASE + offset) as *const u32) }
 }
 
+fn wdt_read(offset: usize) -> u32 {
+    unsafe { ptr::read_volatile(phys_to_virt(WDT_BASE + offset) as *const u32) }
+}
+
+fn wdt_write(offset: usize, value: u32) {
+    unsafe { ptr::write_volatile(phys_to_virt(WDT_BASE + offset) as *mut u32, value) }
+}
+
 fn barrier() {
     unsafe { asm!("dsb sy", options(nomem, nostack)) };
 }
@@ -149,6 +169,7 @@ fn delay_us(microseconds: u64) {
 }
 
 /// Qualcomm TLMM: pull in bits 0:1, function in 2:5, drive in 6:8, OE bit 9.
+#[allow(dead_code)]
 fn gpio_config(pin: usize, function: u32, pull: u32, drive: u32, output: bool) {
     let value = (pull & 0x3) | ((function & 0xF) << 2) | ((drive & 0x7) << 6) | ((output as u32) << 9);
     tlmm_write(pin * 0x1000, value);
@@ -392,83 +413,113 @@ fn report(result: Option<(u8, u8)>) -> bool {
     }
 }
 
+/// Publishes a step and holds it long enough for the panel to show it. Without
+/// the pause the whole bring-up repaints the band within a millisecond, which is
+/// why a photo of an earlier run could not name a single step.
+fn step(number: usize) {
+    crate::fb_log::set_step(number);
+    delay_ms(150);
+}
+
+/// Waits without touching any new register. Retained because a diagnostic boot
+/// needs a place to sit still while a photo is taken; the bring-up path no
+/// longer uses it.
+#[allow(dead_code)]
+fn wait(seconds: u64) {
+    let until = counter().saturating_add(counter_frequency().saturating_mul(seconds));
+    while counter() < until {
+        wdt_write(WDT_RST, 1);
+        delay_ms(100);
+    }
+}
+
 /// Initialises the panel and proves that the FTS transport answers.
+///
+/// Warm-boot rule: `fastboot boot` leaves Android's pinctrl and regulators in
+/// place, so the SE0 pins are already muxed to `qup0` and the controller is
+/// already powered. Writing a TLMM config register from here resets the SoC a
+/// second or two later — the step band caught it at "writing pin0" — and a
+/// first probe needs none of it, so this build only *reads* TLMM and reports
+/// what Android left behind.
 ///
 /// The step number is painted into the bottom band by `fb_log::set_step`, which
 /// takes no lock and cleans its pixels immediately. If a step wedges the memory
-/// bus, a photo still reads the last value it reached, and the read-back value
-/// shown next to it (`fb_log::set_value`) proves whether stores land.
+/// bus, a photo still reads the last value it reached.
 pub fn init() -> bool {
-    crate::fb_log::set_step(1);
-    console::write_str("TOUCH: begin B5\r\n");
+    let start = counter();
+    step(1);
+    console::write_str("TOUCH: begin B8\r\n");
 
-    // Step 2: read TLMM before any store. A dead address here stalls the whole
-    // memory bus (and the timer with it), which is exactly what the band above
-    // is for: the text log cannot report a read that never returns.
-    crate::fb_log::set_step(2);
-    line("TOUCH: reading pin0 ctl");
-    let before = tlmm_read(0);
-    crate::fb_log::set_value(before as usize);
-    hex_line("TOUCH: pin0 ctl=", before);
+    // Step 2: is the AP watchdog armed? A bootloader-armed watchdog with a short
+    // bite time resets the SoC seconds after a hang, which until now looked
+    // exactly like a stalled memory bus.
+    step(2);
+    line("TOUCH: reading watchdog");
+    let wdt_en = wdt_read(WDT_EN);
+    let wdt_bite = wdt_read(WDT_BITE_TIME);
+    let wdt_status = wdt_read(WDT_STATUS);
+    crate::fb_log::set_value(wdt_en as usize);
+    hex_line("TOUCH: wdt en=", wdt_en);
+    hex_line("TOUCH: wdt bite=", wdt_bite);
+    hex_line("TOUCH: wdt status=", wdt_status);
 
-    // Step 3: prove a store lands by reading the same register back.
-    crate::fb_log::set_step(3);
-    line("TOUCH: writing pin0");
-    gpio_config(0, 1, 0, 3, false);
-    let after = tlmm_read(0);
-    crate::fb_log::set_value(after as usize);
-    hex_line("TOUCH: pin0 after=", after);
+    // Step 3: clear it, then never rely on it again.
+    step(3);
+    line("TOUCH: clearing watchdog");
+    wdt_write(WDT_EN, 0);
+    hex_line("TOUCH: wdt en after=", wdt_read(WDT_EN));
 
-    crate::fb_log::set_step(4);
-    line("TOUCH: writing spi pins 1..3");
-    for pin in 1..4 {
-        gpio_config(pin, 1, 0, 3, false);
+    // Step 4: what did Android leave on the SPI pins? Reads only. A pin already
+    // at function 1 with drive 6 needs nothing from us; a pin at function 0
+    // means the mux must be rewritten, which is where the reset came from.
+    step(4);
+    line("TOUCH: reading spi pin cfgs");
+    for pin in 0..4 {
+        let cfg = tlmm_read(pin * 0x1000);
+        if pin == 0 {
+            crate::fb_log::set_value(cfg as usize);
+        }
+        hex_line("TOUCH: pin cfg=", cfg);
     }
-    hex_line("TOUCH: pin1=", tlmm_read(0x1000));
-    hex_line("TOUCH: pin2=", tlmm_read(0x2000));
-    hex_line("TOUCH: pin3=", tlmm_read(0x3000));
 
-    crate::fb_log::set_step(5);
-    line("TOUCH: writing irq pin 80");
-    gpio_config(GPIO_IRQ, 0, 3, 3, false);
-    let irq = tlmm_read(GPIO_IRQ * 0x1000);
-    crate::fb_log::set_value(irq as usize);
-    hex_line("TOUCH: irq ctl=", irq);
+    // Step 5: the same for IRQ 80 and RESET 86.
+    step(5);
+    line("TOUCH: reading irq rst cfgs");
+    let irq_cfg = tlmm_read(GPIO_IRQ * 0x1000);
+    crate::fb_log::set_value(irq_cfg as usize);
+    hex_line("TOUCH: irq cfg=", irq_cfg);
+    hex_line("TOUCH: rst cfg=", tlmm_read(GPIO_RESET * 0x1000));
 
-    crate::fb_log::set_step(6);
-    line("TOUCH: writing reset pin 86");
-    gpio_config(GPIO_RESET, 0, 3, 3, true);
-    gpio_set(GPIO_RESET, true);
-    let rst = tlmm_read(GPIO_RESET * 0x1000);
-    crate::fb_log::set_value(rst as usize);
-    hex_line("TOUCH: rst ctl=", rst);
-
-    crate::fb_log::set_step(7);
+    // Step 6: SE0 branch and root clock. Android left them running, but a warm
+    // boot from a suspended Android can hand them over gated.
+    step(6);
     line("TOUCH: enabling qupv3 clocks");
     clocks_on();
     line("TOUCH: clocks ok");
 
-    crate::fb_log::set_step(8);
+    // Step 7: GENI SPI in FIFO mode.
+    step(7);
     line("TOUCH: se init");
     delay_ms(5);
     se_init();
     line("TOUCH: se ok");
 
-    crate::fb_log::set_step(9);
+    // Step 8: does the controller answer with no pin work at all?
+    step(8);
     line("TOUCH: probing chip id");
     let mut result = probe();
     if result.is_none() {
-        // The controller keeps its firmware across the warm reset into this
-        // kernel, but a transfer that started mid-reset can leave the
-        // sequencer in a bad state. One real reset cycle, then one more probe.
-        crate::fb_log::set_step(10);
-        line("TOUCH: no answer, reset panel");
+        // Step 9 is the only TLMM store in this driver, and the step band names
+        // it so a reset here cannot be blamed on anything else. Android had the
+        // pad as an output already, so the reset needs only the data register.
+        step(9);
+        line("TOUCH: pulsing reset pin 86");
         reset_panel();
         delay_ms(20);
         se_init();
         result = probe();
     }
-    crate::fb_log::set_step(if result.is_some() { 11 } else { 12 });
+    step(if result.is_some() { 10 } else { 11 });
     if let Some((chip, _)) = result {
         crate::fb_log::set_value(chip as usize);
     }
@@ -481,8 +532,9 @@ pub fn init() -> bool {
     let _ = write_register(0x00, 0x00);
     delay_ms(20);
     READY.store(true, Ordering::Release);
-    crate::fb_log::set_step(13);
+    step(12);
     line("TOUCH: FocalTech ready");
+    crate::fb_log::set_clock(counter().saturating_sub(start) / counter_frequency());
     true
 }
 

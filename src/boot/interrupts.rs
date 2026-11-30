@@ -31,7 +31,7 @@ pub fn init() {
     #[cfg(all(feature = "fog-auto-reset", feature = "fog-drm-test"))]
     fog::arm_auto_reset(300);
     #[cfg(all(feature = "fog-auto-reset", not(feature = "fog-drm-test")))]
-    fog::arm_auto_reset(30);
+    fog::arm_auto_reset(150);
     // BISECT: isolated timer test — unmask IRQs in kernel context, wait for
     // ticks only when a redistributor was confirmed. Without one, spinning
     // for an interrupt that cannot be delivered would just hide the failure.

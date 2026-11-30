@@ -233,3 +233,38 @@ The `fog-auto-reset` image was also measured on hardware: a 30 s arm returned
 to Android after about 89 s wall-clock time including the normal Android boot.
 A panic in an auto-reset image now waits five seconds and tries the same PSCI
 reset, so a failed diagnostic boot no longer needs a power-key hold.
+## The touch pins, from the real device tree (2026-11-30)
+
+`device_xiaomi_fog-kernel` publishes the phone's `dtb.img`/`dtbo.img`, and the
+`FOG KHAJE IDP nopmi` entry in the overlay confirms the wiring the driver had
+guessed only from `/proc/interrupts`:
+
+```text
+qupv3_se0_spi: spi@4a80000          reg = <0x4a80000 0x4000>
+  novatek@0                         compatible novatek,NVT-ts-spi, focaltech,fts
+    reset-gpio  <&tlmm 86 0>        irq-gpio    <&tlmm 80 0x2001>
+    spi-max-frequency 9600000       display-coords 0 0 719 1649
+qupv3_se0_spi_active  pins gpio0..gpio3, function "qup0", drive 6, bias-disable
+tlmm: pinctrl@400000              reg = <0x400000 0xc00000>
+```
+
+So `TLMM_BASE = 0x0040_0000`, `GPIO_IRQ = 80` and `GPIO_RESET = 86` are right,
+and the SE0 window is `0x4a80000+0x4000`. The numbering that matters is that
+the driver's own pin work is what kills the board:
+
+```text
+STEP 4  baseline wait 6s                survived
+STEP 5  reading pin0 ctl = 0x3          survived
+STEP 6  writing pin0                    reset within seconds
+```
+
+Reads from TLMM are fine, a single `GPIO_CFG(0)` store is fatal, and the
+watchdog is not involved (`WDT_EN=0`, `WDT_BITE=0x7fff`, `WDT_STATUS=0`).
+The reset is not this kernel's panic path either: `PANIC` would stay painted on
+the top band, and the band never showed it.
+
+Because `fastboot boot` is a *warm* boot out of Android, the pads are already
+muxed to `qup0` and the controller is already powered, so the bring-up no
+longer writes TLMM at all: it reads the pin configuration for the log, then
+votes the SE0 clocks, re-inits GENI in FIFO mode and probes. The only remaining
+store is a reset pulse on GPIO 86, and that one has its own step number.
