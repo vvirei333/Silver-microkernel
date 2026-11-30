@@ -9,7 +9,6 @@ pub extern "C" fn silver_handle_task_fault(esr: u64, elr: u64, far: u64) -> ! {
     // context; nothing here may allocate or take a lock (the dying task may
     // still hold one). Format matches the other kernel dumps: fixed-width
     // uppercase hex, \r\n line ends.
-    #[cfg(not(feature = "tablet"))]
     {
         let task_id = scheduler::current_task_id();
         console::write_str("Task ");
@@ -29,16 +28,6 @@ pub extern "C" fn silver_handle_task_fault(esr: u64, elr: u64, far: u64) -> ! {
         scheduler::debug_task_trace(task_id, 10);
         scheduler::debug_lazy_fail(task_id, 6);
         scheduler::dump_switch_trace();
-    }
-    #[cfg(feature = "tablet")]
-    {
-        crate::ram_log::log("TASK FAULT FAR");
-        crate::ram_log::log_hex(far);
-        crate::ram_log::log_raw(" ESR ");
-        crate::ram_log::log_hex(esr);
-        crate::ram_log::log_raw(" ELR ");
-        crate::ram_log::log_hex(elr);
-        crate::ram_log::log_raw("\n");
     }
     // The task touched something it must not (unmapped VA, privileged MSR,
     // EL1-only MMIO...). The kernel survives; the guilty task does not.
@@ -61,15 +50,13 @@ pub static DUMP_RING_INDEX: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
 pub static mut DUMP_RING_LENGTHS: [u32; DUMP_RING_LEN] = [0; DUMP_RING_LEN];
 #[no_mangle]
-pub static mut DUMP_RING: [u8; DUMP_RING_LEN * DUMP_LINE_MAX] =
-    [0; DUMP_RING_LEN * DUMP_LINE_MAX];
+pub static mut DUMP_RING: [u8; DUMP_RING_LEN * DUMP_LINE_MAX] = [0; DUMP_RING_LEN * DUMP_LINE_MAX];
 
 pub const FAULT_RING_LEN: usize = 32;
 pub static FAULT_RING_INDEX: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
 #[no_mangle]
-pub static mut FAULT_RING: [[u64; 6]; FAULT_RING_LEN] =
-    [[0, 0, 0, 0, 0, 0]; FAULT_RING_LEN];
+pub static mut FAULT_RING: [[u64; 6]; FAULT_RING_LEN] = [[0, 0, 0, 0, 0, 0]; FAULT_RING_LEN];
 
 fn fault_ring_record(esr: u64, elr: u64, far: u64) {
     let index = FAULT_RING_INDEX.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
@@ -86,12 +73,7 @@ fn fault_ring_record(esr: u64, elr: u64, far: u64) {
 
 #[cfg(feature = "linux-abi")]
 #[no_mangle]
-pub extern "C" fn silver_handle_user_fault(
-    _frame: *mut u64,
-    esr: u64,
-    elr: u64,
-    far: u64,
-) -> u64 {
+pub extern "C" fn silver_handle_user_fault(_frame: *mut u64, esr: u64, elr: u64, far: u64) -> u64 {
     fault_ring_record(esr, elr, far);
     #[cfg(feature = "gdb-stub")]
     if crate::debug::is_watchpoint(esr) {
@@ -146,12 +128,7 @@ pub extern "C" fn silver_handle_user_fault(
 /// the vector still references this symbol.
 #[cfg(not(feature = "linux-abi"))]
 #[no_mangle]
-pub extern "C" fn silver_handle_user_fault(
-    _frame: *mut u64,
-    esr: u64,
-    elr: u64,
-    far: u64,
-) -> u64 {
+pub extern "C" fn silver_handle_user_fault(_frame: *mut u64, esr: u64, elr: u64, far: u64) -> u64 {
     silver_handle_task_fault(esr, elr, far)
 }
 
@@ -168,7 +145,11 @@ fn push_hex(line: &mut [u8], length: &mut usize, value: u64) {
     let mut digits = [b'0'; 16];
     for (digit, shift) in digits.iter_mut().zip((0..16).rev()) {
         let nibble = ((value >> (shift * 4)) & 0xF) as u8;
-        *digit = if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 };
+        *digit = if nibble < 10 {
+            b'0' + nibble
+        } else {
+            b'a' + nibble - 10
+        };
     }
     push_bytes(line, length, &digits);
 }
@@ -205,9 +186,9 @@ fn dump_user_frame(frame: *mut u64, esr: u64, elr: u64, far: u64) {
         return;
     }
     let names = [
-        "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10",
-        "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x18", "x19", "x20",
-        "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x29", "x30",
+        "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13",
+        "x14", "x15", "x16", "x17", "x18", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26",
+        "x27", "x28", "x29", "x30",
     ];
     let mut line = [0_u8; 4096];
     let mut length = 0_usize;
@@ -261,13 +242,15 @@ fn dump_user_frame(frame: *mut u64, esr: u64, elr: u64, far: u64) {
         let mut dump = [0_u8; 2 * DUMP_RANGE as usize];
         // Only probe plausibly-user pointers: a kernel VA here (a wild
         // register at fault time) must not drive any page-table walk.
-        if start < (1_u64 << 48)
-            && crate::user_memory::copy_from_user(start, &mut dump).is_ok()
-        {
+        if start < (1_u64 << 48) && crate::user_memory::copy_from_user(start, &mut dump).is_ok() {
             push_bytes(&mut line, &mut length, b"MEM x19-96:\r\n");
             for word in dump.chunks_exact(8) {
                 push_bytes(&mut line, &mut length, b"  0x");
-                push_hex(&mut line, &mut length, start + (word.as_ptr() as usize - dump.as_ptr() as usize) as u64);
+                push_hex(
+                    &mut line,
+                    &mut length,
+                    start + (word.as_ptr() as usize - dump.as_ptr() as usize) as u64,
+                );
                 push_bytes(&mut line, &mut length, b"=0x");
                 push_hex(
                     &mut line,
@@ -294,7 +277,11 @@ fn dump_user_frame(frame: *mut u64, esr: u64, elr: u64, far: u64) {
                 let mut digits = [0_u8; 8];
                 for (index, byte) in digits.iter_mut().enumerate() {
                     let nibble = ((insn >> (28 - 4 * index)) & 0xF) as u8;
-                    *byte = if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 };
+                    *byte = if nibble < 10 {
+                        b'0' + nibble
+                    } else {
+                        b'a' + nibble - 10
+                    };
                 }
                 push_bytes(&mut line, &mut length, &digits);
             }
@@ -306,8 +293,7 @@ fn dump_user_frame(frame: *mut u64, esr: u64, elr: u64, far: u64) {
     // line together nail the corruption down.
     let ttbr0 = crate::scheduler::current_task_ttbr0();
     for (label, address) in [("far", far), ("x19", unsafe { *frame.add(19) })] {
-        if let Some(physical) =
-            crate::mmu::user_physical_address(ttbr0, address as usize & !0xFFF)
+        if let Some(physical) = crate::mmu::user_physical_address(ttbr0, address as usize & !0xFFF)
         {
             push_bytes(&mut line, &mut length, b"PHYS ");
             push_bytes(&mut line, &mut length, label.as_bytes());
@@ -322,7 +308,8 @@ fn dump_user_frame(frame: *mut u64, esr: u64, elr: u64, far: u64) {
     // slots, each holding one complete dump line.
     DUMP_RING_INDEX.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     {
-        let slot = (DUMP_RING_INDEX.load(core::sync::atomic::Ordering::Relaxed) - 1) % DUMP_RING_LEN;
+        let slot =
+            (DUMP_RING_INDEX.load(core::sync::atomic::Ordering::Relaxed) - 1) % DUMP_RING_LEN;
         let take = length.min(DUMP_LINE_MAX);
         unsafe {
             let base = core::ptr::addr_of_mut!(DUMP_RING) as *mut u8;

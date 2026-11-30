@@ -1,15 +1,15 @@
 //! Platform-agnostic console: routes every UART call to the right driver.
 //!
-//! QEMU `virt` uses a PL011; SM8650 and SM6225 use a Qualcomm GENI SE UART.
+//! QEMU `virt` uses a PL011; the SM6225 Redmi uses a Qualcomm GENI SE UART.
 //! The rest of the kernel only talks to `console::`, so the boot path never
 //! has to know which physical device is behind it. The platform is detected
 //! once (`platform::detect()`) and the GENI base comes either from the live
-//! FDT (`fog::probe`) or from the SM8650 board constant.
+//! FDT (`fog::probe`).
 //!
 //! `Kind::Unknown` deliberately has no output path: writing to an unproven
 //! MMIO address is a bus abort, so silence is the only safe behaviour.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
 use crate::fdt::UartKind;
 use crate::platform::{self, Kind};
@@ -26,6 +26,36 @@ use crate::platform::{self, Kind};
 /// beat a silent hang (this path is also used by the panic dumper).
 static WRITER_BUSY: AtomicBool = AtomicBool::new(false);
 const WRITER_SPIN_LIMIT: u32 = 100_000;
+
+// Software input queue. The on-screen keyboard injects bytes here; the shell
+// drains them through SYS_READ exactly as it would drain the UART. Keeping it
+// in the console means no driver or syscall contract changes are needed.
+const INPUT_CAPACITY: usize = 128;
+static INPUT_BYTES: [AtomicU8; INPUT_CAPACITY] = [const { AtomicU8::new(0) }; INPUT_CAPACITY];
+static INPUT_HEAD: AtomicUsize = AtomicUsize::new(0);
+static INPUT_TAIL: AtomicUsize = AtomicUsize::new(0);
+
+/// Injects one byte into the console input stream (used by the touch keyboard).
+/// A full queue drops the newest byte rather than blocking the UI.
+pub fn inject_byte(byte: u8) {
+    let tail = INPUT_TAIL.load(Ordering::Relaxed);
+    let next = (tail + 1) % INPUT_CAPACITY;
+    if next == INPUT_HEAD.load(Ordering::Acquire) {
+        return;
+    }
+    INPUT_BYTES[tail].store(byte, Ordering::Relaxed);
+    INPUT_TAIL.store(next, Ordering::Release);
+}
+
+fn injected_byte() -> Option<u8> {
+    let head = INPUT_HEAD.load(Ordering::Relaxed);
+    if head == INPUT_TAIL.load(Ordering::Acquire) {
+        return None;
+    }
+    let byte = INPUT_BYTES[head].load(Ordering::Relaxed);
+    INPUT_HEAD.store((head + 1) % INPUT_CAPACITY, Ordering::Release);
+    Some(byte)
+}
 
 struct WriterGuard {
     owned: bool,
@@ -96,7 +126,6 @@ fn builtin_uart_kind() -> Option<crate::devices::DriverKind> {
     use crate::devices::DriverKind;
     match platform::detect() {
         Kind::Qemu => Some(DriverKind::Pl011),
-        Kind::Sm8650 => Some(DriverKind::GeniUart),
         Kind::Fog => match crate::fog::info().uart_kind {
             UartKind::Pl011 => Some(DriverKind::Pl011),
             UartKind::Geni => Some(DriverKind::GeniUart),
@@ -246,6 +275,7 @@ impl Line {
 }
 
 pub fn write_byte(byte: u8) {
+    crate::fb_log::write_byte(byte);
     crate::log::capture(&[byte]);
     let _writer = WriterGuard::acquire();
     match active() {
@@ -256,6 +286,7 @@ pub fn write_byte(byte: u8) {
 }
 
 pub fn write_str(message: &str) {
+    crate::fb_log::write_bytes(message.as_bytes());
     crate::log::capture(message.as_bytes());
     let _writer = WriterGuard::acquire();
     match active() {
@@ -277,6 +308,7 @@ pub fn write_bytes_unlogged(bytes: &[u8]) {
 }
 
 fn write_bytes_inner(bytes: &[u8], log: bool) {
+    crate::fb_log::write_bytes(bytes);
     if log {
         crate::log::capture(bytes);
     }
@@ -317,6 +349,9 @@ pub fn write_dec_u64(value: u64) {
 }
 
 pub fn read_byte() -> Option<u8> {
+    if let Some(byte) = injected_byte() {
+        return Some(byte);
+    }
     match active() {
         Active::Geni => crate::geni_uart::read_byte(),
         Active::Pl011 => crate::pl011::read_byte(),

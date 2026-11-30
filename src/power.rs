@@ -107,6 +107,12 @@ pub fn system_off() -> ! {
 
 /// Resets the machine through PSCI.
 pub fn system_reset() -> ! {
-    let _ = call(PSCI_SYSTEM_RESET, 0, 0, 0);
+    let result = call(PSCI_SYSTEM_RESET, 0, 0, 0);
+    // A successful SYSTEM_RESET never returns. If firmware refuses it, say so
+    // instead of silently falling into the exception banner: the diagnostic
+    // auto-reset path is useless without the actual PSCI status.
+    crate::console::write_str("POWER: PSCI SYSTEM_RESET returned 0x");
+    crate::console::write_hex_u64(result);
+    crate::console::write_str("\r\n");
     crate::exceptions::silver_handle_exception(10, 0, 0, 0)
 }

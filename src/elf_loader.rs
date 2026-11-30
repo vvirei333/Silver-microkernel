@@ -7,7 +7,7 @@
 //! `run <path>` path reads bytes from the VFS and calls [`crate::elf::load_elf`]
 //! directly so it can surface the structured [`crate::elf::ElfError`].
 
-use crate::{elf, console};
+use crate::{console, elf};
 
 /// Loads an embedded userspace image from `user_program::image`.
 ///

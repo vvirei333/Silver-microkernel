@@ -209,7 +209,10 @@ pub fn remove_task(owner: u64) {
 }
 
 fn queued_from(queue: &VecDeque<Message>, sender: u64) -> usize {
-    queue.iter().filter(|message| message.sender == sender).count()
+    queue
+        .iter()
+        .filter(|message| message.sender == sender)
+        .count()
 }
 
 fn mailbox_index(state: &mut IpcState, owner: u64) -> usize {

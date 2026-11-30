@@ -128,17 +128,14 @@ impl Device {
             props: [0; 32],
             ev: [[0; EV_BITS_BYTES]; EV_TYPE_COUNT],
             ev_size: [0; EV_TYPE_COUNT],
-            abs: [
-                AbsInfo {
-                    value: 0,
-                    min: 0,
-                    max: 0,
-                    fuzz: 0,
-                    flat: 0,
-                    resolution: 0,
-                };
-                ABS_COUNT
-            ],
+            abs: [AbsInfo {
+                value: 0,
+                min: 0,
+                max: 0,
+                fuzz: 0,
+                flat: 0,
+                resolution: 0,
+            }; ABS_COUNT],
             keys: [0; KEY_BITS_BYTES],
             sysfs_name: [0; 66],
             sysfs_name_len: 0,
@@ -319,7 +316,11 @@ unsafe fn load_caps(device: &mut Device, index: usize) {
     );
     push_bytes(&mut device.uevent, &mut length, b"\nDEVNAME=input/event");
     push_decimal(&mut device.uevent, &mut length, index as u64);
-    push_bytes(&mut device.uevent, &mut length, b"\nPRODUCT=6/1af4/1052/1\nNAME=\"");
+    push_bytes(
+        &mut device.uevent,
+        &mut length,
+        b"\nPRODUCT=6/1af4/1052/1\nNAME=\"",
+    );
     push_bytes(&mut device.uevent, &mut length, &device.name[..name_len]);
     push_bytes(&mut device.uevent, &mut length, b"\"\n");
     device.uevent_len = length as u16;
@@ -519,9 +520,7 @@ pub fn init() -> bool {
                 let Some(id) = pci_read32(bus, device_number, function, 0x00) else {
                     continue;
                 };
-                if id as u16 != PCI_VENDOR_VIRTIO
-                    || (id >> 16) as u16 != PCI_DEVICE_INPUT_MODERN
-                {
+                if id as u16 != PCI_VENDOR_VIRTIO || (id >> 16) as u16 != PCI_DEVICE_INPUT_MODERN {
                     continue;
                 }
                 let bar = BAR4_BASE + found * BAR4_STRIDE;
@@ -733,10 +732,7 @@ pub fn pump() {
                     (descriptors + (id as usize) * 16 + 12) as *mut u16,
                     VIRTQ_DESC_F_WRITE,
                 );
-                core::ptr::write_volatile(
-                    (descriptors + (id as usize) * 16 + 14) as *mut u16,
-                    0,
-                );
+                core::ptr::write_volatile((descriptors + (id as usize) * 16 + 14) as *mut u16, 0);
                 // Repost: push the descriptor id into the available ring.
                 let avail_index = core::ptr::read_volatile((available + 2) as *const u16);
                 core::ptr::write_volatile(

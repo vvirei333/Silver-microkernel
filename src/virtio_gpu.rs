@@ -199,8 +199,7 @@ fn find_device() -> Option<(u8, u8, u8)> {
             let vendor = id as u16;
             let product = (id >> 16) as u16;
             if vendor == PCI_VENDOR_VIRTIO
-                && (product == PCI_DEVICE_GPU_MODERN
-                    || product == PCI_DEVICE_GPU_TRANSITIONAL)
+                && (product == PCI_DEVICE_GPU_MODERN || product == PCI_DEVICE_GPU_TRANSITIONAL)
             {
                 return Some((0, device as u8, function as u8));
             }
@@ -243,7 +242,13 @@ fn assign_bar(bus: u8, device: u8, function: u8, bar: usize, base: usize) -> Opt
     if base % size != 0 {
         return None;
     }
-    if !pci_write32(bus, device, function, offset, base as u32 | (original & 0xF)) {
+    if !pci_write32(
+        bus,
+        device,
+        function,
+        offset,
+        base as u32 | (original & 0xF),
+    ) {
         return None;
     }
     if is_64 && !pci_write32(bus, device, function, offset + 4, 0) {
@@ -302,8 +307,8 @@ fn claim_device(bus: u8, device: u8, function: u8) -> bool {
             let Some(length) = pci_read32_bytes(bus, device, function, base + 12) else {
                 return false;
             };
-            let multiplier = pci_read32_bytes(bus, device, function, base + 16)
-                .unwrap_or(4) as usize;
+            let multiplier =
+                pci_read32_bytes(bus, device, function, base + 16).unwrap_or(4) as usize;
             let cap = VirtioCap {
                 bar: bar as usize,
                 offset: offset as usize,
@@ -662,12 +667,7 @@ unsafe fn create_resource(
 }
 
 /// Points scanout 0 at `resource_id`.
-unsafe fn set_scanout(
-    queue: &mut Queue,
-    resource_id: u32,
-    width: u32,
-    height: u32,
-) -> bool {
+unsafe fn set_scanout(queue: &mut Queue, resource_id: u32, width: u32, height: u32) -> bool {
     // struct virtio_gpu_set_scanout { rect r; u32 scanout_id; u32 resource_id; }
     let mut command = [0u8; CTRL_HDR_LEN + 24];
     header(&mut command, VIRTIO_GPU_CMD_SET_SCANOUT);
@@ -958,11 +958,7 @@ unsafe fn submit_3d_queue(queue: &mut Queue, data: &[u8]) -> bool {
     // commands are silently ignored.
     put32_bytes(buffer, 16, VIRGL_CONTEXT_ID);
     put32_bytes(buffer, 24, data.len() as u32);
-    core::ptr::copy_nonoverlapping(
-        data.as_ptr(),
-        (buffer + 32) as *mut u8,
-        data.len(),
-    );
+    core::ptr::copy_nonoverlapping(data.as_ptr(), (buffer + 32) as *mut u8, data.len());
 
     let descriptor = queue.descriptors;
     // [header][command buffer][response]
@@ -976,7 +972,10 @@ unsafe fn submit_3d_queue(queue: &mut Queue, data: &[u8]) -> bool {
     core::ptr::write_volatile((descriptor + 28) as *mut u16, VIRTQ_DESC_F_NEXT);
     core::ptr::write_volatile((descriptor + 30) as *mut u16, 2);
 
-    core::ptr::write_volatile((descriptor + 32) as *mut u64, (queue.command_pa + 4096) as u64);
+    core::ptr::write_volatile(
+        (descriptor + 32) as *mut u64,
+        (queue.command_pa + 4096) as u64,
+    );
     core::ptr::write_volatile((descriptor + 40) as *mut u32, 4096);
     core::ptr::write_volatile((descriptor + 44) as *mut u16, VIRTQ_DESC_F_WRITE);
     core::ptr::write_volatile((descriptor + 46) as *mut u16, 0);

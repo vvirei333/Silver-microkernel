@@ -347,7 +347,9 @@ fn syncobj_slot(handle: u32) -> Option<usize> {
 }
 
 fn syncobj_signalled(handle: u32) -> bool {
-    syncobj_slot(handle).map(|slot| unsafe { (*core::ptr::addr_of!(SYNCOBJS))[slot].1 }).unwrap_or(false)
+    syncobj_slot(handle)
+        .map(|slot| unsafe { (*core::ptr::addr_of!(SYNCOBJS))[slot].1 })
+        .unwrap_or(false)
 }
 
 fn syncobj_set(handle: u32, signalled: bool) {
@@ -385,10 +387,8 @@ unsafe fn load<T: Copy>(address: u64) -> Option<T> {
         return None;
     }
     let mut value = core::mem::MaybeUninit::<T>::uninit();
-    let bytes = core::slice::from_raw_parts_mut(
-        value.as_mut_ptr() as *mut u8,
-        core::mem::size_of::<T>(),
-    );
+    let bytes =
+        core::slice::from_raw_parts_mut(value.as_mut_ptr() as *mut u8, core::mem::size_of::<T>());
     user_memory::copy_from_user(address, bytes).ok()?;
     Some(value.assume_init())
 }
@@ -397,10 +397,8 @@ unsafe fn store<T: Copy>(address: u64, value: &T) -> bool {
     if address == 0 {
         return false;
     }
-    let bytes = core::slice::from_raw_parts(
-        value as *const T as *const u8,
-        core::mem::size_of::<T>(),
-    );
+    let bytes =
+        core::slice::from_raw_parts(value as *const T as *const u8, core::mem::size_of::<T>());
     user_memory::copy_to_user(bytes, address).is_ok()
 }
 
@@ -412,11 +410,17 @@ unsafe fn store_mode(address: u64, mode: &ModeInfo) -> bool {
     store(address, mode)
 }
 
+fn write_mode_name(name: &mut [u8; 32], width: u32, height: u32) {
+    let label = alloc::format!("{}x{}", width, height);
+    let bytes = label.as_bytes();
+    let take = bytes.len().min(name.len());
+    name[..take].copy_from_slice(&bytes[..take]);
+}
+
 fn display_mode() -> ModeInfo {
-    let (width, height) = crate::virtio_gpu::size().unwrap_or((1024, 768));
+    let (width, height) = crate::display::size().unwrap_or((1024, 768));
     let mut name = [0u8; 32];
-    let label = b"1024x768";
-    name[..label.len()].copy_from_slice(label);
+    write_mode_name(&mut name, width, height);
     ModeInfo {
         clock: 65_000,
         hdisplay: width as u16,
@@ -445,7 +449,9 @@ unsafe fn buffer(handle: u32) -> Option<&'static mut Dumb> {
 
 unsafe fn buffer_for_fb(fb: u32) -> Option<&'static mut Dumb> {
     let table = &mut *core::ptr::addr_of_mut!(BUFFERS);
-    table.iter_mut().find(|entry| entry.in_use && entry.fb == fb)
+    table
+        .iter_mut()
+        .find(|entry| entry.in_use && entry.fb == fb)
 }
 
 unsafe fn buffer_for_offset(offset: usize) -> Option<&'static mut Dumb> {
@@ -458,6 +464,9 @@ unsafe fn buffer_for_offset(offset: usize) -> Option<&'static mut Dumb> {
 /// Presents `entry` on scanout 0 and reports completion.
 unsafe fn present(entry: &mut Dumb) -> bool {
     let length = entry.pitch as usize * entry.height as usize;
+    if crate::display::is_fog() {
+        return crate::display::present(entry.pa, length, entry.width, entry.height, entry.pitch);
+    }
     if entry.resource == 0 {
         // DRM `XRGB8888`/`ARGB8888` are 0x00RRGGBB / 0xAARRGGBB values, which
         // is B8G8R8A8 in memory.
@@ -472,13 +481,7 @@ unsafe fn present(entry: &mut Dumb) -> bool {
         };
         entry.resource = created;
     }
-    crate::virtio_gpu::present_resource(
-        entry.resource,
-        entry.pa,
-        length,
-        entry.width,
-        entry.height,
-    )
+    crate::virtio_gpu::present_resource(entry.resource, entry.pa, length, entry.width, entry.height)
 }
 
 unsafe fn queue_vblank(user_data: u64) {
@@ -555,11 +558,7 @@ pub fn dumb_handle_for_pa(pa: usize) -> Option<u32> {
         let table = &*core::ptr::addr_of!(BUFFERS);
         table
             .iter()
-            .find(|entry| {
-                entry.in_use
-                    && pa >= entry.pa
-                    && pa < entry.pa + entry.pages * 4096
-            })
+            .find(|entry| entry.in_use && pa >= entry.pa && pa < entry.pa + entry.pages * 4096)
             .map(|entry| entry.handle)
     }
 }
@@ -610,10 +609,11 @@ fn property_meta(prop_id: u32) -> Option<(&'static str, u32, &'static [u64])> {
         // Explicit scanout fencing: deniald requires both. The in-fence fd
         // is a signed range (a -1 fd means "no fence"); the out-fence slot
         // is a user pointer carrying the fence fd the kernel writes back.
-        PROP_PLANE_IN_FENCE_FD => Some(("IN_FENCE_FD", PROP_KIND_SIGNED_RANGE, &[
-            (-1i64 as u64),
-            0x7FFF_FFFF,
-        ])),
+        PROP_PLANE_IN_FENCE_FD => Some((
+            "IN_FENCE_FD",
+            PROP_KIND_SIGNED_RANGE,
+            &[(-1i64 as u64), 0x7FFF_FFFF],
+        )),
         PROP_CRTC_OUT_FENCE_PTR => Some(("OUT_FENCE_PTR", PROP_KIND_RANGE, &[0, u64::MAX])),
         // A caller holding a zero handle (a "not found" sentinel from its
         // own bookkeeping) gets a benign generic property instead of the
@@ -803,17 +803,12 @@ static mut NEXT_BLOB: u32 = 1;
 
 unsafe fn blob_for_id(id: u32) -> Option<&'static mut Blob> {
     let table = &mut *core::ptr::addr_of_mut!(BLOBS);
-    table
-        .iter_mut()
-        .find(|blob| blob.in_use && blob.id == id)
+    table.iter_mut().find(|blob| blob.in_use && blob.id == id)
 }
 
 /// The current property set of one object. Atomic clients discover the
 /// hardware through these lists; ids are stable across the session.
-unsafe fn object_properties(
-    obj_id: u32,
-    obj_type: u32,
-) -> Option<alloc::vec::Vec<(u32, u64)>> {
+unsafe fn object_properties(obj_id: u32, obj_type: u32) -> Option<alloc::vec::Vec<(u32, u64)>> {
     match (obj_id, obj_type) {
         (CRTC_ID, DRM_MODE_OBJECT_CRTC) => Some(Vec::from([
             (PROP_CRTC_ACTIVE, CRTC_ACTIVE as u64),
@@ -821,7 +816,7 @@ unsafe fn object_properties(
             (PROP_CRTC_OUT_FENCE_PTR, 0),
         ])),
         (PLANE_ID, DRM_MODE_OBJECT_PLANE) => {
-            let (width, height) = crate::virtio_gpu::size().unwrap_or((1024, 768));
+            let (width, height) = crate::display::size().unwrap_or((1024, 768));
             Some(Vec::from([
                 (PROP_PLANE_TYPE, DRM_PLANE_TYPE_PRIMARY),
                 (PROP_PLANE_FB_ID, PLANE_FB as u64),
@@ -837,10 +832,9 @@ unsafe fn object_properties(
                 (PROP_PLANE_IN_FENCE_FD, -1i64 as u64),
             ]))
         }
-        (CONNECTOR_ID, DRM_MODE_OBJECT_CONNECTOR) => Some(Vec::from([(
-            PROP_CONN_CRTC_ID,
-            PLANE_CRTC as u64,
-        )])),
+        (CONNECTOR_ID, DRM_MODE_OBJECT_CONNECTOR) => {
+            Some(Vec::from([(PROP_CONN_CRTC_ID, PLANE_CRTC as u64)]))
+        }
         // Encoders and framebuffers carry no properties on this virtual
         // card, but the atomic client still queries them: an unhandled
         // object fails the whole discovery with a stale errno.
@@ -860,19 +854,24 @@ unsafe fn validate_property(prop_id: u32, value: u64) -> bool {
         PROP_PLANE_FB_ID => value == 0 || buffer_for_fb(value as u32).is_some(),
         PROP_PLANE_CRTC_ID | PROP_CONN_CRTC_ID => value == 0 || value == CRTC_ID as u64,
         PROP_PLANE_SRC_W | PROP_PLANE_SRC_H => {
-            let (width, height) = crate::virtio_gpu::size().unwrap_or((1024, 768));
+            let (width, height) = crate::display::size().unwrap_or((1024, 768));
             let span = (value >> 16) as u32;
-            span <= if prop_id == PROP_PLANE_SRC_W { width } else { height }
-                && (value & 0xFFFF) == 0
+            span <= if prop_id == PROP_PLANE_SRC_W {
+                width
+            } else {
+                height
+            } && (value & 0xFFFF) == 0
         }
         PROP_PLANE_CRTC_W | PROP_PLANE_CRTC_H => {
-            let (width, height) = crate::virtio_gpu::size().unwrap_or((1024, 768));
+            let (width, height) = crate::display::size().unwrap_or((1024, 768));
             let span = value as u32;
-            span <= if prop_id == PROP_PLANE_CRTC_W { width } else { height }
+            span <= if prop_id == PROP_PLANE_CRTC_W {
+                width
+            } else {
+                height
+            }
         }
-        PROP_PLANE_SRC_X | PROP_PLANE_SRC_Y | PROP_PLANE_CRTC_X | PROP_PLANE_CRTC_Y => {
-            value == 0
-        }
+        PROP_PLANE_SRC_X | PROP_PLANE_SRC_Y | PROP_PLANE_CRTC_X | PROP_PLANE_CRTC_Y => value == 0,
         // Explicit fencing: the CPU pipeline completes fences before the
         // commit lands, so any in-fence fd is accepted and the out-fence
         // pointer is a userspace address (validated as nonzero).
@@ -934,8 +933,7 @@ unsafe fn atomic_commit(argument: u64) -> u64 {
             return ENOENT;
         }
         let mut count_raw = [0_u8; 4];
-        if user_memory::copy_from_user(atomic.count_props_ptr + index * 4, &mut count_raw)
-            .is_err()
+        if user_memory::copy_from_user(atomic.count_props_ptr + index * 4, &mut count_raw).is_err()
         {
             return EFAULT_CODE;
         }
@@ -1001,8 +999,7 @@ unsafe fn atomic_commit(argument: u64) -> u64 {
             return EFAULT_CODE;
         }
         let mut count_raw = [0_u8; 4];
-        if user_memory::copy_from_user(atomic.count_props_ptr + index * 4, &mut count_raw)
-            .is_err()
+        if user_memory::copy_from_user(atomic.count_props_ptr + index * 4, &mut count_raw).is_err()
         {
             return EFAULT_CODE;
         }
@@ -1036,10 +1033,7 @@ unsafe fn atomic_commit(argument: u64) -> u64 {
             {
                 return EFAULT_CODE;
             }
-            apply_property(
-                u32::from_le_bytes(prop_raw),
-                u64::from_le_bytes(value_raw),
-            );
+            apply_property(u32::from_le_bytes(prop_raw), u64::from_le_bytes(value_raw));
         }
     }
     // A framebuffer bound to the primary plane goes to scanout; the flip
@@ -1102,8 +1096,13 @@ pub fn flush_to_guest(pa: usize) {
     }) else {
         return;
     };
-    let (resource, base, size, width, height) =
-        (entry.resource, entry.pa, entry.size as usize, entry.width, entry.height);
+    let (resource, base, size, width, height) = (
+        entry.resource,
+        entry.pa,
+        entry.size as usize,
+        entry.width,
+        entry.height,
+    );
     if width == 0 || height == 0 {
         return;
     }
@@ -1145,8 +1144,7 @@ fn version_string(buffer: &[u8], pointer: u64, length: u64) {
 /// The last card ioctls (request, result or u64::MAX when unhandled) are
 /// kept in a ring that a QEMU monitor `pmemsave` dump can read instead.
 pub const IOC_RING_LEN: usize = 64;
-static IOC_RING_INDEX: core::sync::atomic::AtomicUsize =
-    core::sync::atomic::AtomicUsize::new(0);
+static IOC_RING_INDEX: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 #[no_mangle]
 pub static mut IOC_RING: [(u64, u64); IOC_RING_LEN] = [(0, 0); IOC_RING_LEN];
 
@@ -1167,14 +1165,12 @@ pub fn ioctl(request: u64, argument: u64) -> Option<u64> {
 }
 
 pub const OBJP_RING_LEN: usize = 64;
-pub static OBJP_INDEX: core::sync::atomic::AtomicUsize =
-    core::sync::atomic::AtomicUsize::new(0);
+pub static OBJP_INDEX: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 #[no_mangle]
 pub static mut OBJP_RING: [[u64; 5]; OBJP_RING_LEN] = [[0; 5]; OBJP_RING_LEN];
 
 pub const PROPQ_RING_LEN: usize = 64;
-pub static PROPQ_INDEX: core::sync::atomic::AtomicUsize =
-    core::sync::atomic::AtomicUsize::new(0);
+pub static PROPQ_INDEX: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 #[no_mangle]
 pub static mut PROPQ_RING: [[u64; 3]; PROPQ_RING_LEN] = [[0; 3]; PROPQ_RING_LEN];
 
@@ -1232,10 +1228,13 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
                 let Some(mut res) = load::<CardRes>(argument) else {
                     return Some(u64::MAX);
                 };
-                let (width, height) = crate::virtio_gpu::size().unwrap_or((1024, 768));
+                let (width, height) = crate::display::size().unwrap_or((1024, 768));
                 let fbs: u32 = {
                     let table = &*core::ptr::addr_of!(BUFFERS);
-                    table.iter().filter(|entry| entry.in_use && entry.fb != 0).count() as u32
+                    table
+                        .iter()
+                        .filter(|entry| entry.in_use && entry.fb != 0)
+                        .count() as u32
                 };
                 let count_fbs = res.count_fbs;
                 let count_crtcs = res.count_crtcs;
@@ -1437,7 +1436,8 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
             }
             DRM_IOCTL_MODE_ADDFB | DRM_IOCTL_MODE_ADDFB2 | DRM_IOCTL_MODE_ADDFB_ALT => {
                 {
-                    let index = crate::scheduler::MMAP_RING_INDEX.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    let index = crate::scheduler::MMAP_RING_INDEX
+                        .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                     let probe = if request == DRM_IOCTL_MODE_ADDFB2 {
                         load::<FbCmd2>(argument)
                     } else {
@@ -1470,8 +1470,7 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
                 // ADDFB2 carries drm_mode_fb_cmd2; legacy ADDFB carries
                 // drm_mode_fb_cmd. Loading the wrong layout reads handles[1]
                 // (always 0 for GBM) as the handle and rejects with stage 1.
-                let (handle, width, height, pitch, fb_id, bpp) = if request
-                    == DRM_IOCTL_MODE_ADDFB2
+                let (handle, width, height, pitch, fb_id, bpp) = if request == DRM_IOCTL_MODE_ADDFB2
                 {
                     let Some(command) = load::<FbCmd2>(argument) else {
                         return Some(u64::MAX);
@@ -1634,10 +1633,7 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
                         if index as u32 >= format_capacity {
                             break;
                         }
-                        let _ = store_u32(
-                            plane.format_type_ptr + (index as u64) * 4,
-                            *format,
-                        );
+                        let _ = store_u32(plane.format_type_ptr + (index as u64) * 4, *format);
                     }
                 }
                 0
@@ -1693,19 +1689,16 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
                 // connector's (same id 1 here) but passes an uninitialized
                 // obj_type (0xcccccccc seen in the ring dump). Resolve by id
                 // when the type is unknown: id 1 is the CRTC on this card.
-                let entries =
-                    match unsafe { object_properties(props.obj_id, props.obj_type) } {
-                        Some(entries) => entries,
-                        None if props.obj_id == CRTC_ID => {
-                            match unsafe {
-                                object_properties(CRTC_ID, DRM_MODE_OBJECT_CRTC)
-                            } {
-                                Some(entries) => entries,
-                                None => return Some(u64::MAX),
-                            }
+                let entries = match unsafe { object_properties(props.obj_id, props.obj_type) } {
+                    Some(entries) => entries,
+                    None if props.obj_id == CRTC_ID => {
+                        match unsafe { object_properties(CRTC_ID, DRM_MODE_OBJECT_CRTC) } {
+                            Some(entries) => entries,
+                            None => return Some(u64::MAX),
                         }
-                        None => return Some(u64::MAX),
-                    };
+                    }
+                    None => return Some(u64::MAX),
+                };
                 // The caller's count caps the copy; the reported count is the
                 // real one (the caller reallocates and calls again). Writing
                 // past the caller's buffer corrupts its heap.
@@ -1783,8 +1776,7 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
                     return Some(u64::MAX);
                 }
                 let mut data = [0_u8; BLOB_DATA_MAX];
-                if user_memory::copy_from_user(cmd.data, &mut data[..cmd.length as usize])
-                    .is_err()
+                if user_memory::copy_from_user(cmd.data, &mut data[..cmd.length as usize]).is_err()
                 {
                     return Some(u64::MAX);
                 }
@@ -1888,8 +1880,7 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
                 };
                 let name_bytes = name.as_bytes();
                 property.name = [0; 32];
-                property.name[..name_bytes.len()]
-                    .copy_from_slice(name_bytes);
+                property.name[..name_bytes.len()].copy_from_slice(name_bytes);
                 {
                     let index = PROPQ_INDEX.load(core::sync::atomic::Ordering::Relaxed);
                     let slot = (index - 1) % PROPQ_RING_LEN;
@@ -1993,7 +1984,7 @@ fn errno_of(code: u64) -> u64 {
 
 /// Prints the device the driver exposes. Called once at boot.
 pub fn report() {
-    let (width, height) = crate::virtio_gpu::size().unwrap_or((1024, 768));
+    let (width, height) = crate::display::size().unwrap_or((1024, 768));
     console::write_str("DRM: /dev/dri/card0 ");
     console::write_dec_u64(width as u64);
     console::write_str("x");
@@ -2167,7 +2158,6 @@ struct GemOpen {
     size: u64,
 }
 
-
 #[derive(Clone, Copy)]
 struct Bo {
     handle: u32,
@@ -2211,7 +2201,9 @@ static mut CONTEXT_READY: bool = false;
 
 unsafe fn bo(handle: u32) -> Option<&'static mut Bo> {
     let table = &mut *core::ptr::addr_of_mut!(BOS);
-    table.iter_mut().find(|entry| entry.in_use && entry.handle == handle)
+    table
+        .iter_mut()
+        .find(|entry| entry.in_use && entry.handle == handle)
 }
 
 unsafe fn ensure_context() -> bool {
@@ -2247,8 +2239,7 @@ pub fn render_ioctl(request: u64, argument: u64) -> Option<u64> {
                 let Some(mut command) = load::<SyncobjCreate>(argument) else {
                     return Some(u64::MAX);
                 };
-                let Some(handle) =
-                    syncobj_alloc(command.flags & DRM_SYNCOBJ_CREATE_SIGNALED != 0)
+                let Some(handle) = syncobj_alloc(command.flags & DRM_SYNCOBJ_CREATE_SIGNALED != 0)
                 else {
                     return Some(ENOSPC_CODE);
                 };
@@ -2291,10 +2282,9 @@ pub fn render_ioctl(request: u64, argument: u64) -> Option<u64> {
                     return Some(u64::MAX);
                 };
                 let task = crate::scheduler::current_task_id();
-                let signalled =
-                    crate::linux_fd::eventfd_peek(task, command.fd as u64)
-                        .map(|value| value > 0)
-                        .unwrap_or(false);
+                let signalled = crate::linux_fd::eventfd_peek(task, command.fd as u64)
+                    .map(|value| value > 0)
+                    .unwrap_or(false);
                 let Some(handle) = syncobj_alloc(signalled) else {
                     return Some(ENOSPC_CODE);
                 };
@@ -2325,11 +2315,8 @@ pub fn render_ioctl(request: u64, argument: u64) -> Option<u64> {
                     let mut any = false;
                     for index in 0..wait.count_handles as u64 {
                         let mut raw = [0_u8; 4];
-                        if user_memory::copy_from_user(
-                            wait.handles_ptr + index * 4,
-                            &mut raw,
-                        )
-                        .is_err()
+                        if user_memory::copy_from_user(wait.handles_ptr + index * 4, &mut raw)
+                            .is_err()
                         {
                             return Some(EFAULT_CODE);
                         }
@@ -2374,8 +2361,7 @@ pub fn render_ioctl(request: u64, argument: u64) -> Option<u64> {
                 let signalled = request == DRM_IOCTL_SYNCOBJ_SIGNAL;
                 for index in 0..array.count_handles as u64 {
                     let mut raw = [0_u8; 4];
-                    if user_memory::copy_from_user(array.handles_ptr + index * 4, &mut raw)
-                        .is_err()
+                    if user_memory::copy_from_user(array.handles_ptr + index * 4, &mut raw).is_err()
                     {
                         return Some(EFAULT_CODE);
                     }
@@ -2430,9 +2416,7 @@ pub fn render_ioctl(request: u64, argument: u64) -> Option<u64> {
                     // of leaving the request unhandled with a stale errno.
                     _ => 0,
                 };
-                if output == 0
-                    || user_memory::copy_to_user(&value.to_le_bytes(), output).is_err()
-                {
+                if output == 0 || user_memory::copy_to_user(&value.to_le_bytes(), output).is_err() {
                     return Some(u64::MAX);
                 }
                 0

@@ -3,6 +3,73 @@
 Continuation document: current state, architectural invariants, known tech
 debt and recommended next steps. Update after every significant kernel change.
 
+## Denial QEMU milestone (2026-11-30)
+
+Denial now starts a real session under the Linux ABI in QEMU instead of
+aborting before KMS:
+
+- `Wayland frontend listening wayland-1`
+- `scene imported output-local scanout` (`XR24`)
+- external shm client (`WL-CLIENT end (0)`)
+
+Root cause of the old `EAGAIN` was userspace path canonicalization, not a
+kernel DRM open failure. `linux_readlinkat` returned `ENOENT` for synthetic
+`/dev/dri/card0`; glibc `realpath` therefore rejected the node before seatd
+could open it. It now returns `EINVAL` for every synthetic `/dev` node, which
+is the correct "real character device, not a symlink" answer. The QEMU harness
+also passes `--device /dev/dri/card0` and a writable `HOME=/tmp`.
+
+This is QEMU/virtio-gpu proof only. The real Redmi `fog` still has no storage,
+MDSS/DSI DRM or input in Silver.
+
+## cont_splash KMS backend (2026-11-30)
+
+`src/display.rs` selects the runtime scanout: virtio-gpu on QEMU, the live
+`cont_splash` window (720x1650 ARGB8888 at `0x5C00_0000`) on `fog`. A DRM
+page flip copies the dumb buffer into that window and cleans it to PoC.
+`/dev/dri/card0` is now exposed whenever either backend exists; `renderD128`
+stays virtio-only.
+
+`tests/linux/drmkms.c` is a static Linux KMS probe. QEMU result: mode
+1280x800, dumb pitch 5120, `SETCRTC` ok, 20 flips, exit 0. The opt-in
+`fog-drm-test` feature embeds it at `/bin/drmkms`, has Howl run it at startup,
+and leaves a `SILVER / CONT_SPLASH / 720X1650 / KMS OK` card on the panel for
+five minutes before the PSCI reset. Hardware visual confirmation is still
+pending; do not claim a real Denial frame yet.
+
+## Redmi live platform + SDHCI (2026-11-30)
+
+The panel and the live-tree identity are now proven on the Redmi 10C:
+
+```text
+SILVER SOC OK VENDOR=QCOM CHIP=SM6225 PLATFORM=KHAJE
+SILVER KIND=FOG MIDR=0x51FF8014
+SDHCI: GCC base=0x1400000
+SDHCI: GCC sdcc2_ahb_clk on
+SDHCI: GCC sdcc2_apps_clk on
+SDHCI: base=0x4784000 variant=MSM version=0x7202 caps=0x3629C8B2
+```
+
+- `khaje` maps to `SM6225` in `board::soc_from_compatible`; unknown codenames
+  stay `UNKNOWN`.
+- Howl's `fastfetch` uses `SYS_PLATFORM_INFO` (109) and prints
+  `QCOM SM6225 (KHAJE)`; the hardcoded `QEMU / ARM64` string and the ASCII logo
+  were removed because the logo broke on the 720x1650 panel.
+- Qualcomm GCC is found through `qcom,khaje-gcc`; the SDCC2 AHB/APPS branch
+  gates turn on, and SDCC2 (`0x4784000`, microSD) is selected instead of SDCC1
+  (`0x4744000`, eMMC).
+- GCC MMIO must use `phys_to_virt`; writing the physical address after
+  `mmu::init` removed the low alias caused a data abort at `FAR=0x141e008`.
+- No microSD was inserted, so card identification and sector I/O remain
+  unproven. `DISK (/SFS)` correctly says `UNAVAILABLE`.
+- `fog-auto-reset` was measured: 30 s arm returned to Android in ~89 s wall
+  clock including Android boot. A panic in an auto-reset image now waits five
+  seconds and retries the same PSCI reset.
+- The framebuffer console now consumes ANSI SGR/erase-line/cursor sequences, so
+  the shell no longer prints raw `[40m`/`[2K` bytes; `ED`/`CUP` are deliberately
+  ignored to keep the boot log visible. Uptime is captured at kernel entry
+  rather than at late timer init.
+
 ## CURRENT STATUS (2026-11-09)
 
 Active vector (see [`docs/VECTOR.md`](docs/VECTOR.md)):

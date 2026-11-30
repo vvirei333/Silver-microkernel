@@ -285,11 +285,7 @@ pub fn load_linux_program(
             .try_into()
             .map_err(|_| LinuxElfError::Truncated)?,
     );
-    let bias = if e_type == elf::ET_DYN {
-        MAIN_BIAS
-    } else {
-        0
-    };
+    let bias = if e_type == elf::ET_DYN { MAIN_BIAS } else { 0 };
     let mut image = load_linux_elf_at(bytes, bias)?;
     if let Some(path) = image.interp_path.clone() {
         attach_interpreter(&mut image, cwd, &path, limit)?;
@@ -306,16 +302,11 @@ pub fn load_linux_program_path(
     path: &str,
     limit: usize,
 ) -> Result<LinuxImage, LinuxElfError> {
-    let length = crate::vfs::file_len(cwd, path)
-        .map_err(|_| LinuxElfError::InterpreterMissing)?;
+    let length = crate::vfs::file_len(cwd, path).map_err(|_| LinuxElfError::InterpreterMissing)?;
     if length > limit {
         return Err(LinuxElfError::ImageTooLarge);
     }
-    let source = VfsSource {
-        cwd,
-        path,
-        length,
-    };
+    let source = VfsSource { cwd, path, length };
     let mut header = [0_u8; 64];
     if !source.read(0, &mut header) {
         return Err(LinuxElfError::Truncated);
@@ -452,7 +443,11 @@ fn load_linux_elf_from_source(
     let mut interp_path: Option<alloc::string::String> = None;
     for index in 0..program_count {
         let header_offset = program_offset
-            .checked_add(index.checked_mul(program_size).ok_or(LinuxElfError::Truncated)?)
+            .checked_add(
+                index
+                    .checked_mul(program_size)
+                    .ok_or(LinuxElfError::Truncated)?,
+            )
             .ok_or(LinuxElfError::Truncated)?;
         let mut phdr_bytes = [0_u8; elf::PHDR_SIZE];
         if !source.read(header_offset, &mut phdr_bytes) {
@@ -473,8 +468,7 @@ fn load_linux_elf_from_source(
             if text.is_empty() || text.len() > 255 {
                 return Err(LinuxElfError::BadProgramHeader);
             }
-            let path = core::str::from_utf8(text)
-                .map_err(|_| LinuxElfError::BadProgramHeader)?;
+            let path = core::str::from_utf8(text).map_err(|_| LinuxElfError::BadProgramHeader)?;
             interp_path = Some(alloc::string::String::from(path));
             continue;
         }
@@ -562,12 +556,17 @@ fn load_linux_elf_from_source(
         if start < previous_end {
             return Err(LinuxElfError::OverlappingSegments);
         }
-        previous_end = (segment.virtual_address + segment.memory_size).div_ceil(PAGE_SIZE) * PAGE_SIZE;
+        previous_end =
+            (segment.virtual_address + segment.memory_size).div_ceil(PAGE_SIZE) * PAGE_SIZE;
     }
 
     // Compute auxv metadata before allocating anything.
     let phdr_file_end = program_offset
-        .checked_add(program_count.checked_mul(program_size).ok_or(LinuxElfError::Truncated)?)
+        .checked_add(
+            program_count
+                .checked_mul(program_size)
+                .ok_or(LinuxElfError::Truncated)?,
+        )
         .ok_or(LinuxElfError::Truncated)?;
     let mut phdr_address = 0usize;
     for segment in &segments {

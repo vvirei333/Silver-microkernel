@@ -44,6 +44,20 @@ pub struct Region {
     pub end: u64,
 }
 
+/// The ramoops/pstore reservation named by `/reserved-memory/ramoops@...`.
+///
+/// The bootloader owns the layout; Android's ramoops driver consumes the same
+/// node. Keeping the zone sizes with the reservation is what lets a RAM-only
+/// boot leave a readable log behind instead of guessing a `pmsg` offset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ramoops {
+    /// Whole reservation, from the node's first `reg` entry.
+    pub region: Region,
+    pub console_size: u32,
+    pub pmsg_size: u32,
+    pub record_size: u32,
+}
+
 impl Region {
     pub const fn new(start: u64, end: u64) -> Self {
         Self { start, end }
@@ -84,7 +98,7 @@ impl Region {
 /// Which UART programming model the node describes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UartKind {
-    /// Qualcomm GENI SE (SM8650/SM6225).
+    /// Qualcomm GENI SE (SM6225).
     Geni,
     /// ARM PL011 (QEMU `virt`).
     Pl011,
@@ -342,6 +356,29 @@ impl<'a> Fdt<'a> {
         visitor.count
     }
 
+    /// The live `ramoops` reservation, if the tree describes one.
+    ///
+    /// The node is matched by name under `/reserved-memory` and by its
+    /// `compatible` list. A malformed `reg` yields `None` rather than a
+    /// partially parsed zone.
+    pub fn ramoops(&self) -> Option<Ramoops> {
+        let mut finder = RamoopsFinder {
+            address_cells: 2,
+            size_cells: 2,
+            in_reserved: false,
+            depth: 0,
+            in_node: false,
+            region: None,
+            compatible: false,
+            console_size: 0,
+            pmsg_size: 0,
+            record_size: 0,
+            found: None,
+        };
+        self.walk(&mut finder)?;
+        finder.found
+    }
+
     /// Copies `/reserved-memory` child regions into `out`.
     ///
     /// Fails closed (`None`) on a malformed `reg`, an overflowing
@@ -431,6 +468,22 @@ impl<'a> Fdt<'a> {
         };
         let _ = self.walk(&mut finder);
         finder.found
+    }
+
+    /// All enabled nodes whose `compatible` list contains `compatible`, up to
+    /// `out.len()`. Used when a board has several identical controllers and
+    /// the caller must pick a specific one (for example SDCC1 eMMC vs SDCC2
+    /// microSD on Qualcomm).
+    pub fn enabled_regs(&self, compatible: &str, out: &mut [Region]) -> usize {
+        let mut finder = EnabledRegsFinder {
+            wanted: compatible,
+            out,
+            count: 0,
+            depth: 0,
+            nodes: [CompatibleState::default(); MAX_DEPTH],
+        };
+        let _ = self.walk(&mut finder);
+        finder.count
     }
 
     /// PCI host bridges the tree enables, in tree order.
@@ -809,6 +862,124 @@ impl<'a, 'o> Visitor<'a> for MemoryRegions<'o> {
     fn end(&mut self, _path: &str) {}
 }
 
+/// Finds the first `ramoops` node under `/reserved-memory`.
+///
+/// Android's bootloader describes the zone with `reg`, `console-size`,
+/// `pmsg-size` and `record-size`. Missing sizes are zero, never invented:
+/// the caller chooses the zone it can prove fits inside `reg`.
+struct RamoopsFinder {
+    address_cells: u32,
+    size_cells: u32,
+    in_reserved: bool,
+    depth: usize,
+    in_node: bool,
+    region: Option<Region>,
+    compatible: bool,
+    console_size: u32,
+    pmsg_size: u32,
+    record_size: u32,
+    found: Option<Ramoops>,
+}
+
+impl<'a> Visitor<'a> for RamoopsFinder {
+    fn begin(&mut self, path: &str, name: &str) {
+        if path == "/reserved-memory" {
+            self.in_reserved = true;
+            self.depth = 0;
+            return;
+        }
+        if !self.in_reserved || !path.starts_with("/reserved-memory/") {
+            return;
+        }
+        self.depth += 1;
+        if self.depth == 1 {
+            self.in_node = name.starts_with("ramoops");
+            self.region = None;
+            self.compatible = false;
+            self.console_size = 0;
+            self.pmsg_size = 0;
+            self.record_size = 0;
+        }
+    }
+
+    fn property(&mut self, path: &str, name: &str, value: &'a [u8]) {
+        if path == "/reserved-memory" {
+            match name {
+                "#address-cells" => {
+                    if let Some(cells) = read_be32(value, 0) {
+                        if cells <= MAX_CELLS {
+                            self.address_cells = cells;
+                        }
+                    }
+                }
+                "#size-cells" => {
+                    if let Some(cells) = read_be32(value, 0) {
+                        if cells <= MAX_CELLS {
+                            self.size_cells = cells;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        if !self.in_node {
+            return;
+        }
+        match name {
+            "compatible" => {
+                self.compatible = value
+                    .split(|byte| *byte == 0)
+                    .any(|entry| entry == b"ramoops");
+            }
+            "reg" if self.region.is_none() => {
+                let mut regions = [Region::default(); 1];
+                let mut count = 0usize;
+                if parse_regions(
+                    value,
+                    self.address_cells,
+                    self.size_cells,
+                    &mut regions,
+                    &mut count,
+                ) && count == 1
+                {
+                    self.region = Some(regions[0]);
+                }
+            }
+            "console-size" => self.console_size = read_be32(value, 0).unwrap_or(0),
+            "pmsg-size" => self.pmsg_size = read_be32(value, 0).unwrap_or(0),
+            "record-size" => self.record_size = read_be32(value, 0).unwrap_or(0),
+            _ => {}
+        }
+    }
+
+    fn end(&mut self, path: &str) {
+        if path == "/reserved-memory" {
+            self.in_reserved = false;
+            return;
+        }
+        if !self.in_reserved || !path.starts_with("/reserved-memory/") {
+            return;
+        }
+        if self.depth == 1 && self.in_node {
+            if self.compatible && (self.console_size != 0 || self.pmsg_size != 0) {
+                if let Some(region) = self.region {
+                    if !region.is_empty() {
+                        self.found = Some(Ramoops {
+                            region,
+                            console_size: self.console_size,
+                            pmsg_size: self.pmsg_size,
+                            record_size: self.record_size,
+                        });
+                    }
+                }
+            }
+            self.in_node = false;
+        }
+        self.depth = self.depth.saturating_sub(1);
+    }
+}
+
 struct ReservedRegions<'o> {
     regions: &'o mut [Region],
     count: usize,
@@ -996,6 +1167,69 @@ impl<'a, 't> Visitor<'a> for EnabledRegFinder<'t> {
     }
 }
 
+struct EnabledRegsFinder<'a, 'b> {
+    wanted: &'a str,
+    out: &'b mut [Region],
+    count: usize,
+    depth: usize,
+    nodes: [CompatibleState; MAX_DEPTH],
+}
+
+impl<'a, 't> Visitor<'a> for EnabledRegsFinder<'t, '_> {
+    fn begin(&mut self, _path: &str, _name: &str) {
+        if self.depth >= MAX_DEPTH {
+            return;
+        }
+        self.nodes[self.depth] = CompatibleState::default();
+        self.depth += 1;
+    }
+
+    fn property(&mut self, _path: &str, name: &str, value: &'a [u8]) {
+        let Some(index) = self.depth.checked_sub(1) else {
+            return;
+        };
+        let Some(state) = self.nodes.get_mut(index) else {
+            return;
+        };
+        match name {
+            "compatible" => {
+                let mut rest = value;
+                while let Some(text) = next_string(&mut rest) {
+                    if text == self.wanted {
+                        state.matched = true;
+                    }
+                }
+            }
+            "reg" if state.reg.is_none() => {
+                state.reg = parse_reg_range(value);
+            }
+            "status" => {
+                if let Some(text) = first_string(value) {
+                    if text == "disabled" {
+                        state.disabled = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn end(&mut self, _path: &str) {
+        let Some(index) = self.depth.checked_sub(1) else {
+            return;
+        };
+        self.depth -= 1;
+        let state = self.nodes[index];
+        if state.matched && !state.disabled && self.count < self.out.len() {
+            if let Some(reg) = state.reg {
+                if !reg.is_empty() {
+                    self.out[self.count] = reg;
+                    self.count += 1;
+                }
+            }
+        }
+    }
+}
 /// Per-node state of the PCI host finder.
 #[derive(Clone, Copy, Default)]
 struct PciState {
@@ -2186,10 +2420,7 @@ mod tests {
 
         dtb.begin("chosen");
         dtb.prop_str("bootargs", "console=ttyMSM0,115200n8");
-        dtb.prop_str(
-            "stdout-path",
-            "/soc/geniqup@4ac0000/serial@4a9000:115200",
-        );
+        dtb.prop_str("stdout-path", "/soc/geniqup@4ac0000/serial@4a9000:115200");
         dtb.end();
 
         dtb.begin("soc");
@@ -2214,7 +2445,6 @@ mod tests {
     }
 
     // --- parser tests -----------------------------------------------------
-
 
     #[test]
     fn header_and_identity_are_parsed() {
@@ -2289,6 +2519,50 @@ mod tests {
     }
 
     #[test]
+    fn ramoops_reads_the_live_reservation_and_zone_sizes() {
+        // Mirror the rain node: reserved-memory uses 1/1 cells, the zone is
+        // 4 MiB with a 2 MiB console and a 2 MiB pmsg area.
+        let mut dtb = Dtb::new();
+        dtb.begin("");
+        dtb.prop_str("compatible", "qcom,khaje");
+        dtb.begin("reserved-memory");
+        dtb.prop_u32("#address-cells", 1);
+        dtb.prop_u32("#size-cells", 1);
+        dtb.begin("ramoops@5D000000");
+        dtb.prop_str("compatible", "ramoops");
+        dtb.prop_reg1("reg", 0x5D00_0000, 0x40_0000);
+        dtb.prop_u32("console-size", 0x20_0000);
+        dtb.prop_u32("pmsg-size", 0x20_0000);
+        dtb.prop_u32("record-size", 0x2_0000);
+        dtb.end();
+        dtb.end();
+        dtb.end();
+        let blob = dtb.build();
+        let ramoops = Fdt::new(&blob).unwrap().ramoops().expect("ramoops node");
+        assert_eq!(ramoops.region, Region::new(0x5D00_0000, 0x5D40_0000));
+        assert_eq!(ramoops.console_size, 0x20_0000);
+        assert_eq!(ramoops.pmsg_size, 0x20_0000);
+        assert_eq!(ramoops.record_size, 0x2_0000);
+    }
+
+    #[test]
+    fn ramoops_without_compatible_is_not_claimed() {
+        let mut dtb = Dtb::new();
+        dtb.begin("");
+        dtb.begin("reserved-memory");
+        dtb.prop_u32("#address-cells", 1);
+        dtb.prop_u32("#size-cells", 1);
+        dtb.begin("ramoops@5D000000");
+        dtb.prop_reg1("reg", 0x5D00_0000, 0x40_0000);
+        dtb.prop_u32("console-size", 0x20_0000);
+        dtb.end();
+        dtb.end();
+        dtb.end();
+        let blob = dtb.build();
+        assert!(Fdt::new(&blob).unwrap().ramoops().is_none());
+    }
+
+    #[test]
     fn reserved_memory_overflow_fails_closed() {
         // `/reserved-memory` children use their own #address-cells/#size-cells;
         // an entry whose address + size wraps cannot be represented and must
@@ -2321,10 +2595,7 @@ mod tests {
     fn chosen_and_uart_are_resolved() {
         let blob = sample_dtb().build();
         let fdt = Fdt::new(&blob).unwrap();
-        assert_eq!(
-            fdt.chosen_bootargs(),
-            Some("console=ttyMSM0,115200n8")
-        );
+        assert_eq!(fdt.chosen_bootargs(), Some("console=ttyMSM0,115200n8"));
         let stdout = fdt.chosen_stdout().unwrap();
         assert_eq!(fdt.resolve_stdout_base(stdout), Some(0x4a9000));
         let uart = fdt.find_uart().unwrap();
@@ -2792,10 +3063,7 @@ mod tests {
     fn planner_rejects_zero_arguments() {
         let memory = [Region::new(0x1000, 0x9000)];
         let mut excluded = [];
-        assert_eq!(
-            select_allocator_window(&memory, &mut excluded, 0, 1),
-            None
-        );
+        assert_eq!(select_allocator_window(&memory, &mut excluded, 0, 1), None);
         assert_eq!(
             select_allocator_window(&memory, &mut excluded, PAGE, 0),
             None
@@ -2814,10 +3082,7 @@ mod tests {
 
     #[test]
     fn psci_method_follows_the_tree() {
-        for (text, expected) in [
-            ("hvc", PsciMethod::Hvc),
-            ("smc", PsciMethod::Smc),
-        ] {
+        for (text, expected) in [("hvc", PsciMethod::Hvc), ("smc", PsciMethod::Smc)] {
             let mut dtb = Dtb::new();
             dtb.begin("");
             dtb.begin("psci");
@@ -2865,13 +3130,7 @@ mod tests {
         let blob = dtb.build();
         let tree = Fdt::new(&blob).expect("valid tree");
 
-        let mut hosts = [crate::pci::PciHost::new(
-            crate::pci::PciHostKind::Bcm2712,
-            0,
-            0,
-            0,
-            0,
-        ); 2];
+        let mut hosts = [crate::pci::PciHost::new(crate::pci::PciHostKind::Bcm2712, 0, 0, 0, 0); 2];
         let count = tree.pci_hosts(&mut hosts);
         assert_eq!(count, 1);
         assert_eq!(hosts[0].kind, crate::pci::PciHostKind::Ecam);
@@ -2900,13 +3159,7 @@ mod tests {
         let blob = dtb.build();
         let tree = Fdt::new(&blob).expect("valid tree");
 
-        let mut hosts = [crate::pci::PciHost::new(
-            crate::pci::PciHostKind::Ecam,
-            0,
-            0,
-            0,
-            0,
-        ); 2];
+        let mut hosts = [crate::pci::PciHost::new(crate::pci::PciHostKind::Ecam, 0, 0, 0, 0); 2];
         let count = tree.pci_hosts(&mut hosts);
         assert_eq!(count, 1);
         assert_eq!(hosts[0].kind, crate::pci::PciHostKind::Bcm2712);
@@ -2928,13 +3181,7 @@ mod tests {
         let blob = dtb.build();
         let tree = Fdt::new(&blob).expect("valid tree");
 
-        let mut hosts = [crate::pci::PciHost::new(
-            crate::pci::PciHostKind::Ecam,
-            0,
-            0,
-            0,
-            0,
-        ); 1];
+        let mut hosts = [crate::pci::PciHost::new(crate::pci::PciHostKind::Ecam, 0, 0, 0, 0); 1];
         assert_eq!(tree.pci_hosts(&mut hosts), 1);
         assert_eq!(hosts[0].bus_end, 1);
     }
@@ -3062,4 +3309,3 @@ mod tests {
         assert_eq!(count, 0);
     }
 }
-

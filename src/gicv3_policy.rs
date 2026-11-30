@@ -163,10 +163,7 @@ mod tests {
             mpidr_affinity((1 << 32) | (2 << 16) | (3 << 8) | 4),
             0x0102_0304
         );
-        assert_eq!(
-            typer_affinity(0x0102_0304_0000_0000),
-            0x0102_0304
-        );
+        assert_eq!(typer_affinity(0x0102_0304_0000_0000), 0x0102_0304);
     }
 
     #[test]

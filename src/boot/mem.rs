@@ -7,7 +7,7 @@
 
 use alloc::boxed::Box;
 
-#[cfg(all(not(feature = "tablet"), not(feature = "fog")))]
+#[cfg(not(feature = "fog"))]
 use crate::boot_metrics;
 use crate::{allocator, console, exceptions, frame_allocator, memory, ram_log};
 
@@ -18,17 +18,7 @@ fn simplefb_boot() {
     #[cfg(feature = "fog")]
     {
         let info = silver_microkernel::simplefb::FOG_PANEL;
-        let Some(bytes) = info.bytes() else {
-            return;
-        };
-        let pointer = memory::phys_to_virt(info.base as usize) as *mut u32;
-        let pixels = unsafe { core::slice::from_raw_parts_mut(pointer, bytes / 4) };
-        let Some(mut canvas) =
-            silver_microkernel::simplefb::Canvas::new(pixels, info.width, info.height, info.stride)
-        else {
-            return;
-        };
-        canvas.paint_boot();
+        crate::fb_log::init(info);
         console::write_str("SIMPLEFB: FOG base=0x");
         console::write_hex_u64(info.base);
         console::write_str(" 720x1650 stride=720\r\n");
@@ -99,7 +89,7 @@ pub fn init() -> (usize, Box<u64>) {
     };
 
     let value = Box::new(42_u64);
-    #[cfg(all(not(feature = "tablet"), not(feature = "fog")))]
+    #[cfg(not(feature = "fog"))]
     {
         let value_address = (&*value as *const u64) as usize;
         console::write_str("HEAP=OK BASE=");

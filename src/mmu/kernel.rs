@@ -1,5 +1,5 @@
-use super::*;
 use super::table::*;
+use super::*;
 
 /// AP trampoline copies of the boot CPU's translation-control registers.
 pub(crate) fn ap_boot_mair() -> u64 {
@@ -36,21 +36,6 @@ pub fn init() {
             mmio.entries[index] = block_descriptor(index * BLOCK_2M, ATTR_DEVICE, SH_NONE);
             dram.entries[index] =
                 block_descriptor(DRAM_BASE + index * BLOCK_2M, ATTR_NORMAL, SH_INNER);
-        }
-        // The boot stub only fills the first DRAM gigabyte. The tablet's frame
-        // allocator works in the second one (0xD510_0000..0xD800_0000), so a
-        // second L2 is installed here, after the MMU is running.
-        #[cfg(feature = "tablet")]
-        {
-            let dram_high = &mut *base.add(INDEX_LEVEL2_DRAM_HIGH);
-            level1.entries[DRAM_L1_INDEX + 1] = table_descriptor(dram_high);
-            for index in 0..ENTRIES {
-                dram_high.entries[index] = block_descriptor(
-                    DRAM_BASE + 0x4000_0000 + index * BLOCK_2M,
-                    ATTR_NORMAL,
-                    SH_INNER,
-                );
-            }
         }
         for index in 0..PCI_ECAM_L2_BLOCKS {
             pci.entries[PCI_ECAM_L2_INDEX + index] =
@@ -142,7 +127,11 @@ pub fn set_kernel_stack_pages(
     page_count: usize,
     mapped: bool,
 ) -> bool {
-    if page_count == 0 || first_index.checked_add(page_count).map_or(true, |end| end > ENTRIES) {
+    if page_count == 0
+        || first_index
+            .checked_add(page_count)
+            .map_or(true, |end| end > ENTRIES)
+    {
         return false;
     }
     for index in 0..page_count {
@@ -237,10 +226,7 @@ pub(super) fn configure_and_enable() {
     let table_base = core::ptr::addr_of!(TABLES) as usize;
     let ttbr0 = (virt_to_phys(table_base + INDEX_LOW_LEVEL0 * TABLE_BYTES) as u64) & ADDRESS_MASK;
     let ttbr1 = (virt_to_phys(table_base + INDEX_HIGH_LEVEL0 * TABLE_BYTES) as u64) & ADDRESS_MASK;
-    KERNEL_TTBR1.store(
-        ttbr1 as usize,
-        core::sync::atomic::Ordering::Release,
-    );
+    KERNEL_TTBR1.store(ttbr1 as usize, core::sync::atomic::Ordering::Release);
 
     unsafe {
         core::arch::asm!(

@@ -1,7 +1,7 @@
-use super::*;
-use super::table::*;
 use super::kernel::*;
+use super::table::*;
 use super::user::*;
+use super::*;
 
 /// Boot-time proof of the reclamation invariants that do not need a running
 /// task: a partial unmap is refused without touching the mapped page, the full
@@ -47,7 +47,14 @@ pub fn run_self_test() -> bool {
     // result, not a fault.
     let stale_refused = !destroy_task_space_inner(space, 0, 0, asid_of(root), false);
 
-    mapped && partial_refused && still_mapped && unmapped && gone && wide_ok && space_released && stale_refused
+    mapped
+        && partial_refused
+        && still_mapped
+        && unmapped
+        && gone
+        && wide_ok
+        && space_released
+        && stale_refused
 }
 
 /// Proves the enlarged user DMA window really spans more than one 2 MiB L2
@@ -79,8 +86,7 @@ pub fn run_dma_window_self_test() -> bool {
     let mapped = map_dma_to_user_space(space, physical, span);
     // The run may start in group 0 and continue across the boundary; what
     // matters is that the last page lives in a later group.
-    let crossed_group = mapped
-        .is_some_and(|va| va + span > USER_MMIO_VA + ENTRIES * GRANULE);
+    let crossed_group = mapped.is_some_and(|va| va + span > USER_MMIO_VA + ENTRIES * GRANULE);
     // A request larger than the whole window must fail closed. It must not
     // install a partial run or disturb the mapping just published.
     let oversized_refused =
@@ -124,7 +130,6 @@ pub fn run_tlb_self_test() -> bool {
         return false;
     };
     let va = USER_MMAP_VA;
-
 
     // The test switches the running PE's own TTBR0. IRQs must stay masked:
     // an IRQ handler that touched user memory would see this scratch space.
@@ -228,8 +233,7 @@ pub fn run_dma_zero_self_test() -> bool {
         // the cacheable alias; the NC side must see them after the clean.
         let mut probe = [0xFF_u8; 8];
         let visible =
-            crate::user_memory::copy_from_user(va as u64, &mut probe).is_ok()
-                && probe == [0_u8; 8];
+            crate::user_memory::copy_from_user(va as u64, &mut probe).is_ok() && probe == [0_u8; 8];
         // Direction 2: device wrote, CPU reads. The device updates memory
         // behind a clean cached line; only an invalidate can expose it.
         let wrote = crate::user_memory::copy_to_user(&[0x5A], va as u64).is_ok();

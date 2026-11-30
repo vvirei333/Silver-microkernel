@@ -13,9 +13,9 @@ use crate::{console, driver_resources, gic, ram_log, timer};
 
 /// Initialises the GIC and the generic timer and proves the timer fires.
 pub fn init() {
-    // The tablet/fog path shares the QEMU boot sequence from here on: gic::init
+    // The fog path shares the QEMU boot sequence from here on: gic::init
     // dispatches to gicv3, and the timer PPI is selected per platform (INTID
-    // 30 on SM8650, 18 on SM6225/khaje).
+    // 30 on QEMU, 18 on SM6225/khaje).
     // The interrupt controller is bound from the same device map as the
     // console: a GICv2 gets the distributor and CPU-interface bases the tree
     // describes (they are not at a fixed offset from each other on real
@@ -28,7 +28,9 @@ pub fn init() {
         None => gic::init(),
     }
     timer::init();
-    #[cfg(feature = "fog-auto-reset")]
+    #[cfg(all(feature = "fog-auto-reset", feature = "fog-drm-test"))]
+    fog::arm_auto_reset(300);
+    #[cfg(all(feature = "fog-auto-reset", not(feature = "fog-drm-test")))]
     fog::arm_auto_reset(30);
     // BISECT: isolated timer test — unmask IRQs in kernel context, wait for
     // ticks only when a redistributor was confirmed. Without one, spinning

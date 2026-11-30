@@ -23,13 +23,22 @@ pub struct Range {
     pub size: u64,
 }
 
-const QEMU_UART: Range = Range { base: 0x0900_0000, size: 0x1000 };
+const QEMU_UART: Range = Range {
+    base: 0x0900_0000,
+    size: 0x1000,
+};
 const QEMU_UART_IRQ: u32 = 33;
-const QEMU_GIC: Range = Range { base: 0x0800_0000, size: 0x1_0000 };
+const QEMU_GIC: Range = Range {
+    base: 0x0800_0000,
+    size: 0x1_0000,
+};
 /// PCI ECAM is reached through `SYS_PCI_*`, not `map_phys`; this is the
 /// memory-BAR window the virtio driver assigns and maps (0x1010_0000,
 /// 0x1020_0000 + bar * 64 KiB).
-const QEMU_PCI_MMIO: Range = Range { base: 0x1000_0000, size: 0x0100_0000 };
+const QEMU_PCI_MMIO: Range = Range {
+    base: 0x1000_0000,
+    size: 0x0100_0000,
+};
 
 static UART_BASE: AtomicU64 = AtomicU64::new(0);
 static UART_SIZE: AtomicU64 = AtomicU64::new(0);
@@ -169,7 +178,6 @@ pub fn uart_intid() -> Option<u32> {
     }
     match platform::detect() {
         Kind::Qemu => Some(QEMU_UART_IRQ),
-        Kind::Sm8650 => Some(crate::gic::uart_irq()),
         _ => None,
     }
 }
@@ -247,10 +255,6 @@ fn default_uart_range() -> Option<Range> {
                 size: 0x1000,
             })
         }
-        Kind::Sm8650 => Some(Range {
-            base: 0x0089_C000,
-            size: 0x1000,
-        }),
         Kind::Bcm2712 | Kind::Unknown => None,
     }
 }
@@ -302,9 +306,7 @@ fn dtb_uart_range() -> Option<Range> {
 pub fn bound(program: u64) -> bool {
     match program {
         crate::user_program::HOWLER => mmio_range(program).is_some(),
-        crate::user_program::NET_DRIVER | crate::user_program::WOLFSER => {
-            pci_window().is_some()
-        }
+        crate::user_program::NET_DRIVER | crate::user_program::WOLFSER => pci_window().is_some(),
         _ => false,
     }
 }

@@ -252,7 +252,9 @@ enum Target {
     /// virtio-gpu scanout framebuffer (`/dev/gpufb`).
     GpuFb,
     /// DRM/KMS card (`/dev/dri/card0`), backed by virtio-gpu.
-    Drm { render: bool },
+    Drm {
+        render: bool,
+    },
     /// A file in the synthetic sysfs tree (DRM device description).
     Sysfs(&'static [u8], usize),
     /// A file in the synthetic procfs tree (read-only, process must be init).
@@ -278,7 +280,10 @@ enum Target {
     },
     /// A buffer exported through PRIME (`/dev/dri` handle -> fd). Carries the
     /// physical range so any task that receives the fd can map the pixels.
-    Prime { pa: usize, size: usize },
+    Prime {
+        pa: usize,
+        size: usize,
+    },
     Vfs(u64),
     Pipe {
         state: Arc<Mutex<PipeState>>,
@@ -312,10 +317,14 @@ enum Target {
     SignalFd(Arc<Mutex<SignalFdState>>),
     /// AF_NETLINK socket (libudev's uevent monitor). No kernel uevent source
     /// exists yet, so the fd accepts binds/sends but never becomes readable.
-    Netlink { nonblock: bool },
+    Netlink {
+        nonblock: bool,
+    },
     /// `inotify` instance (deniald's settings watcher). No filesystem events
     /// are published, so reads block/EAGAIN forever.
-    Inotify { nonblock: bool },
+    Inotify {
+        nonblock: bool,
+    },
     /// The `/dev/udmabuf` controller fd: `UDMABUF_CREATE` turns a memfd into
     /// a dmabuf fd (served as a second MemFd target over the same state).
     Udmabuf,
@@ -562,8 +571,7 @@ impl Target {
                 if listener.refs != 0 {
                     return;
                 }
-                let pending: Vec<Arc<Mutex<SocketState>>> =
-                    listener.pending.drain(..).collect();
+                let pending: Vec<Arc<Mutex<SocketState>>> = listener.pending.drain(..).collect();
                 let path = listener.path.clone();
                 drop(listener);
                 registry.retain(|entry| entry.lock().path != path);
@@ -635,9 +643,7 @@ fn default_rights(target: &Target) -> u32 {
         Target::DirList { .. } | Target::SysfsDir { .. } => {
             FD_READDIR | FD_LOOKUP | FD_FSTAT | FD_SEEK | FD_POLL
         }
-        Target::Sysfs(..) | Target::Proc(..) => {
-            FD_READ | FD_SEEK | FD_FSTAT | FD_IOCTL | FD_POLL
-        }
+        Target::Sysfs(..) | Target::Proc(..) => FD_READ | FD_SEEK | FD_FSTAT | FD_IOCTL | FD_POLL,
         Target::SysfsLink(_) => FD_LOOKUP | FD_FSTAT | FD_POLL,
         Target::Drm { .. } | Target::Prime { .. } | Target::GpuFb | Target::Ivshmem => {
             FD_READ | FD_WRITE | FD_FSTAT | FD_IOCTL | FD_MMAP | FD_POLL
@@ -658,14 +664,7 @@ fn default_rights(target: &Target) -> u32 {
         }
         Target::Console => FD_READ | FD_WRITE | FD_FSTAT | FD_IOCTL | FD_POLL,
         Target::MemFd(_) => {
-            FD_READ
-                | FD_WRITE
-                | FD_SEEK
-                | FD_FSTAT
-                | FD_TRUNCATE
-                | FD_IOCTL
-                | FD_MMAP
-                | FD_POLL
+            FD_READ | FD_WRITE | FD_SEEK | FD_FSTAT | FD_TRUNCATE | FD_IOCTL | FD_MMAP | FD_POLL
         }
         Target::Pipe { .. }
         | Target::EventFd { .. }
@@ -756,7 +755,12 @@ fn insert_from_in(table: &mut Table, target: Target, minimum: u64) -> Option<u64
 /// Current rights of `fd`; `EBADF` when the descriptor is not open.
 pub fn rights(task: u64, fd: u64) -> Result<u32, u64> {
     with_table(task, |table| {
-        if table.slots.get(fd as usize).and_then(|slot| slot.as_ref()).is_none() {
+        if table
+            .slots
+            .get(fd as usize)
+            .and_then(|slot| slot.as_ref())
+            .is_none()
+        {
             return Err(EBADF);
         }
         Ok(rights_at(table, fd))
@@ -770,7 +774,12 @@ pub fn limit_rights(task: u64, fd: u64, mask: u32) -> Result<u32, u64> {
         return Err(EINVAL);
     }
     with_table(task, |table| {
-        if table.slots.get(fd as usize).and_then(|slot| slot.as_ref()).is_none() {
+        if table
+            .slots
+            .get(fd as usize)
+            .and_then(|slot| slot.as_ref())
+            .is_none()
+        {
             return Err(EBADF);
         }
         let rights = rights_at(table, fd) & mask;
@@ -790,7 +799,12 @@ pub fn limit_ioctls(task: u64, fd: u64, commands: &[u32]) -> Result<(), u64> {
         return Err(EINVAL);
     }
     with_table(task, |table| {
-        if table.slots.get(fd as usize).and_then(|slot| slot.as_ref()).is_none() {
+        if table
+            .slots
+            .get(fd as usize)
+            .and_then(|slot| slot.as_ref())
+            .is_none()
+        {
             return Err(EBADF);
         }
         if let Some(current) = table.ioctls.get(fd as usize).and_then(|list| list.as_ref()) {
@@ -809,7 +823,12 @@ pub fn ioctl_allowed(task: u64, fd: u64, request: u64) -> Result<(), u64> {
     let task = crate::scheduler::fd_table_owner(task);
     require_right(task, fd, FD_IOCTL)?;
     with_table(task, |table| {
-        if table.slots.get(fd as usize).and_then(|slot| slot.as_ref()).is_none() {
+        if table
+            .slots
+            .get(fd as usize)
+            .and_then(|slot| slot.as_ref())
+            .is_none()
+        {
             return Err(EBADF);
         }
         match table.ioctls.get(fd as usize).and_then(|list| list.as_ref()) {
@@ -830,8 +849,18 @@ pub fn require_right(task: u64, fd: u64, need: u32) -> Result<(), u64> {
     }
 }
 
-/// Nodes listed by the synthetic `/dev/dri` directory.
-const DRM_NODES: &[&str] = &["card0", "renderD128"];
+/// Nodes listed by the synthetic `/dev/dri` directory. The render node only
+/// exists when there is a real 3D backend; a fog panel exposes card0 only.
+const DRM_NODES_FULL: &[&str] = &["card0", "renderD128"];
+const DRM_NODES_CARD: &[&str] = &["card0"];
+
+fn drm_nodes() -> &'static [&'static str] {
+    if crate::display::render_available() {
+        DRM_NODES_FULL
+    } else {
+        DRM_NODES_CARD
+    }
+}
 /// `/dev` listing: udev enumerate and glib scan the device root.
 const DEV_NODES: &[&str] = &[
     "dri", "input", "shm", "null", "zero", "full", "urandom", "random", "console", "tty0", "tty1",
@@ -870,8 +899,9 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
     if let Some(rest) = resolved.strip_prefix("/proc/self/fd/") {
         if let Ok(number) = rest.parse::<u64>() {
             let reopen = match lookup(task, number) {
-                Some(Target::Vfs(vfs_fd)) => vfs::fd_path(task, vfs_fd)
-                    .map(|path| crate::linux_abi::fs::display_path(&path)),
+                Some(Target::Vfs(vfs_fd)) => {
+                    vfs::fd_path(task, vfs_fd).map(|path| crate::linux_abi::fs::display_path(&path))
+                }
                 Some(Target::SysfsDir { path, .. }) => Some(path),
                 _ => None,
             };
@@ -890,10 +920,14 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
         if let Some((pid_str, fd_str)) = resolved[5..].split_once("/fdinfo/") {
             let own = match pid_str {
                 "self" => true,
-                p => p.parse::<u64>().ok().map(|pid| {
-                    pid == crate::scheduler::current_tgid()
-                        || pid == crate::scheduler::current_task_id()
-                }).unwrap_or(false),
+                p => p
+                    .parse::<u64>()
+                    .ok()
+                    .map(|pid| {
+                        pid == crate::scheduler::current_tgid()
+                            || pid == crate::scheduler::current_task_id()
+                    })
+                    .unwrap_or(false),
             };
             if own {
                 let number = fd_str.parse::<u64>().map_err(|_| ENOENT)?;
@@ -922,12 +956,10 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
             crate::procfs::Node::Dir(entries) => {
                 insert_access(task, Target::DirList { entries, offset: 0 }, 0).ok_or(EMFILE)
             }
-            crate::procfs::Node::Symlink(target) => {
-                match target {
-                    "/dev/console" => insert(task, Target::Console).ok_or(EMFILE),
-                    _ => Err(EINVAL),
-                }
-            }
+            crate::procfs::Node::Symlink(target) => match target {
+                "/dev/console" => insert(task, Target::Console).ok_or(EMFILE),
+                _ => Err(EINVAL),
+            },
         };
     }
     // Synthetic sysfs next: it exists only in the kernel.
@@ -998,11 +1030,11 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
     // (`pci-0000:0a:00.0-card` / `-render`); they are the same nodes.
     let dri_alias = resolved
         .strip_prefix("/dev/dri/by-path/")
-        .filter(|_| crate::virtio_gpu::size().is_some())
+        .filter(|_| crate::display::available())
         .and_then(|name| {
             if name.ends_with("-card") {
                 Some(Target::Drm { render: false })
-            } else if name.ends_with("-render") {
+            } else if name.ends_with("-render") && crate::display::render_available() {
                 Some(Target::Drm { render: true })
             } else {
                 None
@@ -1014,39 +1046,37 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
         Some(node)
     } else {
         match resolved.as_str() {
-        "/dev/null" => Some(Target::Null),
-        "/dev/zero" => Some(Target::Zero),
-        "/dev/full" => Some(Target::Full),
-        "/dev/urandom" | "/dev/random" => Some(Target::Random),
-        "/dev/ivshmem" => Some(Target::Ivshmem),
-        // The udmabuf controller: llvmpipe opens it to turn memfds into
-        // dmabuf fds, which is how it builds its native fence support.
-        "/dev/udmabuf" => Some(Target::Udmabuf),
-        // Only present when the machine has a virtio-gpu the driver brought
-        // up; the compositor then presents through the GPU as well.
-        "/dev/gpufb" if crate::virtio_gpu::size().is_some() => Some(Target::GpuFb),
-        "/dev" => Some(Target::DirList {
-            entries: DEV_NODES,
-            offset: 0,
-        }),
-        "/dev/input" if crate::virtio_input::present() => Some(Target::DirList {
-            entries: input_nodes(),
-            offset: 0,
-        }),
-        "/dev/input/event0" if crate::virtio_input::present() => {
-            Some(Target::Input(0, flags & O_NONBLOCK != 0))
-        }
-        "/dev/input/event1" if crate::virtio_input::count() > 1 => {
-            Some(Target::Input(1, flags & O_NONBLOCK != 0))
-        }
-        "/dev/dri" if crate::virtio_gpu::size().is_some() => Some(Target::DirList {
-            entries: DRM_NODES,
-            offset: 0,
-        }),
-            "/dev/dri/card0" if crate::virtio_gpu::size().is_some() => {
-                Some(Target::Drm { render: false })
+            "/dev/null" => Some(Target::Null),
+            "/dev/zero" => Some(Target::Zero),
+            "/dev/full" => Some(Target::Full),
+            "/dev/urandom" | "/dev/random" => Some(Target::Random),
+            "/dev/ivshmem" => Some(Target::Ivshmem),
+            // The udmabuf controller: llvmpipe opens it to turn memfds into
+            // dmabuf fds, which is how it builds its native fence support.
+            "/dev/udmabuf" => Some(Target::Udmabuf),
+            // Only present when the machine has a virtio-gpu the driver brought
+            // up; the compositor then presents through the GPU as well.
+            "/dev/gpufb" if crate::virtio_gpu::size().is_some() => Some(Target::GpuFb),
+            "/dev" => Some(Target::DirList {
+                entries: DEV_NODES,
+                offset: 0,
+            }),
+            "/dev/input" if crate::virtio_input::present() => Some(Target::DirList {
+                entries: input_nodes(),
+                offset: 0,
+            }),
+            "/dev/input/event0" if crate::virtio_input::present() => {
+                Some(Target::Input(0, flags & O_NONBLOCK != 0))
             }
-            "/dev/dri/renderD128" if crate::virtio_gpu::size().is_some() => {
+            "/dev/input/event1" if crate::virtio_input::count() > 1 => {
+                Some(Target::Input(1, flags & O_NONBLOCK != 0))
+            }
+            "/dev/dri" if crate::display::available() => Some(Target::DirList {
+                entries: drm_nodes(),
+                offset: 0,
+            }),
+            "/dev/dri/card0" if crate::display::available() => Some(Target::Drm { render: false }),
+            "/dev/dri/renderD128" if crate::display::render_available() => {
                 Some(Target::Drm { render: true })
             }
             _ => None,
@@ -1060,8 +1090,7 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
     if resolved != "/" && !crate::scheduler::read_path_allowed(task, &resolved) {
         return Err(EACCES);
     }
-    let wants_write =
-        flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND) != 0;
+    let wants_write = flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND) != 0;
     if wants_write {
         // SFS is read-only except for the service subtrees an init writes.
         if !crate::scheduler::linux_write_allowed(&resolved) {
@@ -1124,8 +1153,7 @@ pub fn close(task: u64, fd: u64) -> Result<(), u64> {
     .ok_or(EBADF)?;
     // Temporary: socket teardown forensics — pairs a client EOF with the
     // closer's task and fd.
-    if matches!(target, Target::Socket { .. }) {
-    }
+    if matches!(target, Target::Socket { .. }) {}
     target.release_endpoint();
     if let Target::Vfs(vfs_fd) = target {
         close_vfs_if_last(task, vfs_fd);
@@ -1139,9 +1167,11 @@ pub fn close(task: u64, fd: u64) -> Result<(), u64> {
 /// the read returned EBADF and xkbregistry could not load its rules.
 fn close_vfs_if_last(task: u64, vfs_fd: u64) {
     let still_open = with_table(task, |table| {
-        table.slots.iter().flatten().any(|other| {
-            matches!(other, Target::Vfs(other_fd) if *other_fd == vfs_fd)
-        })
+        table
+            .slots
+            .iter()
+            .flatten()
+            .any(|other| matches!(other, Target::Vfs(other_fd) if *other_fd == vfs_fd))
     });
     if !still_open {
         let _ = vfs::close(task, vfs_fd);
@@ -1193,7 +1223,12 @@ pub fn dup_from(task: u64, fd: u64, minimum: u64, cloexec: bool) -> Result<u64, 
 /// `fcntl(F_GETFD)`: reports `FD_CLOEXEC`.
 pub fn get_cloexec(task: u64, fd: u64) -> Result<bool, u64> {
     with_table(task, |table| {
-        if table.slots.get(fd as usize).and_then(|slot| slot.as_ref()).is_none() {
+        if table
+            .slots
+            .get(fd as usize)
+            .and_then(|slot| slot.as_ref())
+            .is_none()
+        {
             return Err(EBADF);
         }
         Ok(table.cloexec.contains(&fd))
@@ -1203,7 +1238,12 @@ pub fn get_cloexec(task: u64, fd: u64) -> Result<bool, u64> {
 /// `fcntl(F_SETFD)`.
 pub fn set_cloexec(task: u64, fd: u64, enabled: bool) -> Result<(), u64> {
     with_table(task, |table| {
-        if table.slots.get(fd as usize).and_then(|slot| slot.as_ref()).is_none() {
+        if table
+            .slots
+            .get(fd as usize)
+            .and_then(|slot| slot.as_ref())
+            .is_none()
+        {
             return Err(EBADF);
         }
         table.cloexec.retain(|&marked| marked != fd);
@@ -1262,7 +1302,11 @@ pub fn dup2(task: u64, oldfd: u64, newfd: u64) -> Result<u64, u64> {
         }
     }
     let (access, rights, ioctls) = with_table(task, |table| {
-        (access_at(table, oldfd), rights_at(table, oldfd), ioctls_at(table, oldfd))
+        (
+            access_at(table, oldfd),
+            rights_at(table, oldfd),
+            ioctls_at(table, oldfd),
+        )
     });
     target.retain_endpoint();
     with_table(task, |table| {
@@ -1296,12 +1340,13 @@ pub fn read(task: u64, fd: u64, buffer: u64, count: u64) -> Result<u64, u64> {
                 return Ok(0);
             }
             let take = (count as usize).min(data.len() - offset);
-            user_memory::copy_to_user(&data[offset..offset + take], buffer)
-                .map_err(|_| EFAULT)?;
+            user_memory::copy_to_user(&data[offset..offset + take], buffer).map_err(|_| EFAULT)?;
             // Advance the descriptor's offset in place.
             let _ = with_table(task, |table| {
-                if let Some(Target::Sysfs(_, position)) =
-                    table.slots.get_mut(fd as usize).and_then(|slot| slot.as_mut())
+                if let Some(Target::Sysfs(_, position)) = table
+                    .slots
+                    .get_mut(fd as usize)
+                    .and_then(|slot| slot.as_mut())
                 {
                     *position += take;
                 }
@@ -1313,11 +1358,12 @@ pub fn read(task: u64, fd: u64, buffer: u64, count: u64) -> Result<u64, u64> {
                 return Ok(0);
             }
             let take = (count as usize).min(data.len() - offset);
-            user_memory::copy_to_user(&data[offset..offset + take], buffer)
-                .map_err(|_| EFAULT)?;
+            user_memory::copy_to_user(&data[offset..offset + take], buffer).map_err(|_| EFAULT)?;
             let _ = with_table(task, |table| {
-                if let Some(Target::Proc(_, position)) =
-                    table.slots.get_mut(fd as usize).and_then(|slot| slot.as_mut())
+                if let Some(Target::Proc(_, position)) = table
+                    .slots
+                    .get_mut(fd as usize)
+                    .and_then(|slot| slot.as_mut())
                 {
                     *position += take;
                 }
@@ -1347,8 +1393,7 @@ pub fn read(task: u64, fd: u64, buffer: u64, count: u64) -> Result<u64, u64> {
                 crate::virtio_input::pump();
                 let filled = crate::virtio_input::read_events(index, &mut records);
                 if filled > 0 {
-                    user_memory::copy_to_user(&records[..filled], buffer)
-                        .map_err(|_| EFAULT)?;
+                    user_memory::copy_to_user(&records[..filled], buffer).map_err(|_| EFAULT)?;
                     return Ok(filled as u64);
                 }
                 // libinput opens evdev non-blocking and relies on EAGAIN to
@@ -1397,7 +1442,11 @@ pub fn read(task: u64, fd: u64, buffer: u64, count: u64) -> Result<u64, u64> {
         Target::EventFd { state, nonblock } => eventfd_read(&state, nonblock, buffer),
         Target::SignalFd(state) => signalfd_read(&state, buffer, count),
         Target::MemFd(state) => memfd_read(&state, buffer, count),
-        Target::Socket { state, end, nonblock } => {
+        Target::Socket {
+            state,
+            end,
+            nonblock,
+        } => {
             let mut chunk = alloc::vec![0_u8; (count as usize).min(64 * 1024)];
             let (read, fds) = socket_recv_message(&state, end, nonblock, &mut chunk)?;
             for (target, rights, ioctls) in fds {
@@ -1447,18 +1496,12 @@ pub fn pread(task: u64, fd: u64, offset: u64, buffer: &mut [u8]) -> Result<usize
                 return Err(EISDIR);
             }
             let mut read = 0usize;
-            vfs::pread_with(
-                task,
-                vfs_fd,
-                offset as usize,
-                buffer.len(),
-                |bytes| {
-                    let count = bytes.len().min(buffer.len());
-                    buffer[..count].copy_from_slice(&bytes[..count]);
-                    read = count;
-                    Ok(())
-                },
-            )
+            vfs::pread_with(task, vfs_fd, offset as usize, buffer.len(), |bytes| {
+                let count = bytes.len().min(buffer.len());
+                buffer[..count].copy_from_slice(&bytes[..count]);
+                read = count;
+                Ok(())
+            })
             .map_err(|_| EBADF)?;
             Ok(read)
         }
@@ -1569,8 +1612,10 @@ pub fn lseek(task: u64, fd: u64, offset: i64, whence: u64) -> Result<u64, u64> {
             // `rewinddir` only needs SEEK_SET 0.
             if whence == 0 && offset == 0 {
                 let _ = with_table(task, |table| {
-                    if let Some(slot) =
-                        table.slots.get_mut(fd as usize).and_then(|slot| slot.as_mut())
+                    if let Some(slot) = table
+                        .slots
+                        .get_mut(fd as usize)
+                        .and_then(|slot| slot.as_mut())
                     {
                         match slot {
                             Target::DirList { offset, .. } | Target::SysfsDir { offset, .. } => {
@@ -1664,17 +1709,18 @@ pub fn path_ino(path: &str) -> u64 {
         hash ^= *byte as u64;
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    if hash == 0 { 1 } else { hash }
+    if hash == 0 {
+        1
+    } else {
+        hash
+    }
 }
 
 /// Fills the aarch64 `struct stat` for a descriptor.
 /// Mode, size, inode and (for device nodes) rdev of one open descriptor.
 /// Shared by `fstat` and `statx`, which cannot reuse the `struct stat`
 /// writer without a user buffer.
-pub fn stat_fields(
-    task: u64,
-    fd: u64,
-) -> Result<(u32, u64, u64, Option<u64>), u64> {
+pub fn stat_fields(task: u64, fd: u64) -> Result<(u32, u64, u64, Option<u64>), u64> {
     let task = crate::scheduler::fd_table_owner(task);
     require_right(task, fd, FD_FSTAT)?;
     let target = lookup(task, fd).ok_or(EBADF)?;
@@ -1711,9 +1757,7 @@ pub fn stat_fields(
         Target::Sysfs(data, _) => (S_IFREG | 0o444, data.len() as u64, fd.max(1), None),
         Target::SysfsLink(target) => (S_IFLNK | 0o777, target.len() as u64, fd.max(1), None),
         Target::Proc(data, _) => (S_IFREG | 0o444, data.len() as u64, fd.max(1), None),
-        Target::DirList { .. } | Target::SysfsDir { .. } => {
-            (S_IFDIR | 0o555, 0, fd.max(1), None)
-        }
+        Target::DirList { .. } | Target::SysfsDir { .. } => (S_IFDIR | 0o555, 0, fd.max(1), None),
         Target::Prime { size, .. } => (S_IFREG | 0o600, size as u64, fd.max(1), None),
         Target::Vfs(vfs_fd) => {
             let size = vfs::fd_len(task, vfs_fd).map_err(|_| EBADF)?;
@@ -1741,7 +1785,9 @@ pub fn stat_fields(
         Target::Socket { .. } | Target::Unbound { .. } | Target::Listener { .. } => {
             (S_IFSOCK | 0o600, 0, fd.max(1), None)
         }
-        Target::Epoll(_) | Target::TimerFd { .. } | Target::Netlink { .. }
+        Target::Epoll(_)
+        | Target::TimerFd { .. }
+        | Target::Netlink { .. }
         | Target::Inotify { .. } => (S_IFSOCK | 0o600, 0, fd.max(1), None),
         Target::Udmabuf => (S_IFCHR | 0o600, 0, fd.max(1), None),
     })
@@ -1753,9 +1799,9 @@ pub fn stat_fields(
 pub fn fs_magic(task: u64, fd: u64) -> Option<i64> {
     Some(match lookup(task, fd)? {
         Target::Sysfs(..) | Target::SysfsDir { .. } | Target::SysfsLink(_) => 0x6265_6572, // SYSFS_MAGIC
-        Target::Proc(..) => 0x0000_9fa0,                           // PROC_SUPER_MAGIC
-        Target::DirList { .. } => 0x0102_1994,                     // TMPFS_MAGIC
-        _ => 0x5346_5331,                                          // SFS
+        Target::Proc(..) => 0x0000_9fa0,       // PROC_SUPER_MAGIC
+        Target::DirList { .. } => 0x0102_1994, // TMPFS_MAGIC
+        _ => 0x5346_5331,                      // SFS
     })
 }
 
@@ -1781,13 +1827,13 @@ pub fn symlink_target(task: u64, fd: u64) -> Option<&'static str> {
 pub fn directory_path(task: u64, fd: u64) -> Option<String> {
     require_right(task, fd, FD_LOOKUP).ok()?;
     match lookup(task, fd)? {
-        Target::Vfs(vfs_fd) if vfs::fd_kind(task, vfs_fd) == Some(vfs::FD_KIND_DIR) => vfs::fd_path(
-            task, vfs_fd,
-        )
-        // VFS paths carry the /sfs mount prefix; dirfd-relative lookups need
-        // the Linux-visible spelling, otherwise openat(root_fd, "sys") would
-        // resolve to /sfs/sys instead of /sys.
-        .map(|path| crate::linux_abi::fs::display_path(&path)),
+        Target::Vfs(vfs_fd) if vfs::fd_kind(task, vfs_fd) == Some(vfs::FD_KIND_DIR) => {
+            vfs::fd_path(task, vfs_fd)
+                // VFS paths carry the /sfs mount prefix; dirfd-relative lookups need
+                // the Linux-visible spelling, otherwise openat(root_fd, "sys") would
+                // resolve to /sfs/sys instead of /sys.
+                .map(|path| crate::linux_abi::fs::display_path(&path))
+        }
         // libudev opens a sysfs device directory and then resolves "uevent",
         // "subsystem" and "device" relative to that descriptor.
         Target::SysfsDir { path, .. } => Some(path),
@@ -1819,8 +1865,7 @@ pub fn getdents64(task: u64, fd: u64, buffer: u64, count: u64) -> Result<u64, u6
             output[used + 8..used + 16].copy_from_slice(&(ino as i64).to_le_bytes());
             output[used + 16..used + 18].copy_from_slice(&(record as u16).to_le_bytes());
             output[used + 18] = 2; // DT_CHR
-            output[used + HEADER..used + HEADER + name_len]
-                .copy_from_slice(name.as_bytes());
+            output[used + HEADER..used + HEADER + name_len].copy_from_slice(name.as_bytes());
             used += record;
             serialized += 1;
         }
@@ -1829,15 +1874,20 @@ pub fn getdents64(task: u64, fd: u64, buffer: u64, count: u64) -> Result<u64, u6
         }
         user_memory::copy_to_user(&output[..used], buffer).map_err(|_| EFAULT)?;
         let _ = with_table(task, |table| {
-            if let Some(Target::DirList { offset, .. }) =
-                table.slots.get_mut(fd as usize).and_then(|slot| slot.as_mut())
+            if let Some(Target::DirList { offset, .. }) = table
+                .slots
+                .get_mut(fd as usize)
+                .and_then(|slot| slot.as_mut())
             {
                 *offset += serialized;
             }
         });
         return Ok(used as u64);
     }
-    if let Target::SysfsDir { entries, offset, .. } = target {
+    if let Target::SysfsDir {
+        entries, offset, ..
+    } = target
+    {
         if count == 0 {
             return Ok(0);
         }
@@ -1856,8 +1906,7 @@ pub fn getdents64(task: u64, fd: u64, buffer: u64, count: u64) -> Result<u64, u6
             output[used + 8..used + 16].copy_from_slice(&(ino as i64).to_le_bytes());
             output[used + 16..used + 18].copy_from_slice(&(record as u16).to_le_bytes());
             output[used + 18] = entry.kind;
-            output[used + HEADER..used + HEADER + name_len]
-                .copy_from_slice(entry.name.as_bytes());
+            output[used + HEADER..used + HEADER + name_len].copy_from_slice(entry.name.as_bytes());
             used += record;
             serialized += 1;
         }
@@ -1866,8 +1915,10 @@ pub fn getdents64(task: u64, fd: u64, buffer: u64, count: u64) -> Result<u64, u6
         }
         user_memory::copy_to_user(&output[..used], buffer).map_err(|_| EFAULT)?;
         let _ = with_table(task, |table| {
-            if let Some(Target::SysfsDir { offset, .. }) =
-                table.slots.get_mut(fd as usize).and_then(|slot| slot.as_mut())
+            if let Some(Target::SysfsDir { offset, .. }) = table
+                .slots
+                .get_mut(fd as usize)
+                .and_then(|slot| slot.as_mut())
             {
                 *offset += serialized;
             }
@@ -1899,9 +1950,9 @@ pub fn getdents64(task: u64, fd: u64, buffer: u64, count: u64) -> Result<u64, u6
             .copy_from_slice(&((start + serialized + 1) as i64).to_le_bytes());
         output[used + 16..used + 18].copy_from_slice(&(record as u16).to_le_bytes());
         output[used + 18] = match entry.kind {
-            vfs::FD_KIND_DIR => 4,  // DT_DIR
-            3 => 10,                // DT_LNK
-            _ => 8,                 // DT_REG
+            vfs::FD_KIND_DIR => 4, // DT_DIR
+            3 => 10,               // DT_LNK
+            _ => 8,                // DT_REG
         };
         output[used + HEADER..used + HEADER + name_len].copy_from_slice(&entry.name[..name_len]);
         used += record;
@@ -1916,7 +1967,8 @@ pub fn getdents64(task: u64, fd: u64, buffer: u64, count: u64) -> Result<u64, u6
 }
 
 /// Creates a pipe and installs both ends into `task`'s table.
-pub fn pipe(task: u64) -> Result<(u64, u64), u64> {    let state = Arc::new(Mutex::new(PipeState {
+pub fn pipe(task: u64) -> Result<(u64, u64), u64> {
+    let state = Arc::new(Mutex::new(PipeState {
         buffer: VecDeque::new(),
         read_ends: 1,
         write_ends: 1,
@@ -1929,13 +1981,7 @@ pub fn pipe(task: u64) -> Result<(u64, u64), u64> {    let state = Arc::new(Mute
         },
     )
     .ok_or(EMFILE)?;
-    match insert(
-        task,
-        Target::Pipe {
-            state,
-            read: false,
-        },
-    ) {
+    match insert(task, Target::Pipe { state, read: false }) {
         Some(write_fd) => Ok((read_fd, write_fd)),
         None => {
             let _ = close(task, read_fd);
@@ -2005,11 +2051,7 @@ pub fn signalfd_deliver(task: u64, signal: u32) -> bool {
 }
 
 /// Drains queued signals into `signalfd_siginfo` records (128 bytes each).
-fn signalfd_read(
-    state: &Arc<Mutex<SignalFdState>>,
-    buffer: u64,
-    count: u64,
-) -> Result<u64, u64> {
+fn signalfd_read(state: &Arc<Mutex<SignalFdState>>, buffer: u64, count: u64) -> Result<u64, u64> {
     const SIGINFO_SIZE: usize = 128;
     let mut state = state.lock();
     if state.queued.is_empty() {
@@ -2035,10 +2077,7 @@ pub fn netlink_socket(task: u64, nonblock: bool) -> Result<u64, u64> {
 
 /// Whether the descriptor is the netlink stub (bind/send path checks).
 pub fn is_netlink(task: u64, fd: u64) -> bool {
-    matches!(
-        lookup(task, fd),
-        Some(Target::Netlink { .. })
-    )
+    matches!(lookup(task, fd), Some(Target::Netlink { .. }))
 }
 
 /// Creates an inotify instance. Watch descriptors are handed out by the ABI
@@ -2077,13 +2116,7 @@ pub fn eventfd_signal(task: u64, fd: u64, value: u64) -> bool {
 /// reports ENOENT like the real kernel does).
 fn fdinfo_content(task: u64, fd: u64) -> Option<alloc::vec::Vec<u8>> {
     let flags = status_flags(task, fd)?;
-    Some(
-        alloc::format!(
-            "pos:\t0\nflags:\t0{:o}\nmnt_id:\t1\n",
-            flags
-        )
-        .into_bytes(),
-    )
+    Some(alloc::format!("pos:\t0\nflags:\t0{:o}\nmnt_id:\t1\n", flags).into_bytes())
 }
 
 /// Whether the descriptor is an inotify instance.
@@ -2340,11 +2373,7 @@ pub fn timerfd_gettime(task: u64, fd: u64) -> Result<(u64, u64), u64> {
     Ok((timer.interval, remaining))
 }
 
-fn timerfd_read(
-    state: &Arc<Mutex<TimerFdState>>,
-    nonblock: bool,
-    buffer: u64,
-) -> Result<u64, u64> {
+fn timerfd_read(state: &Arc<Mutex<TimerFdState>>, nonblock: bool, buffer: u64) -> Result<u64, u64> {
     loop {
         let expired = {
             let mut timer = state.lock();
@@ -2376,11 +2405,7 @@ fn timerfd_read(
     }
 }
 
-fn eventfd_read(
-    state: &Arc<Mutex<u64>>,
-    nonblock: bool,
-    buffer: u64,
-) -> Result<u64, u64> {
+fn eventfd_read(state: &Arc<Mutex<u64>>, nonblock: bool, buffer: u64) -> Result<u64, u64> {
     loop {
         let value = {
             let mut counter = state.lock();
@@ -2415,11 +2440,7 @@ fn eventfd_write(state: &Arc<Mutex<u64>>, buffer: u64) -> Result<u64, u64> {
     Ok(8)
 }
 
-fn memfd_read(
-    state: &Arc<Mutex<MemFdState>>,
-    buffer: u64,
-    count: u64,
-) -> Result<u64, u64> {
+fn memfd_read(state: &Arc<Mutex<MemFdState>>, buffer: u64, count: u64) -> Result<u64, u64> {
     let mut file = state.lock();
     let available = file.len().saturating_sub(file.offset);
     let take = (count as usize).min(available);
@@ -2465,11 +2486,7 @@ pub fn memfd_bytes(task: u64, fd: u64, limit: usize) -> Result<Vec<u8>, u64> {
     Ok(bytes)
 }
 
-fn memfd_write(
-    state: &Arc<Mutex<MemFdState>>,
-    buffer: u64,
-    count: u64,
-) -> Result<u64, u64> {
+fn memfd_write(state: &Arc<Mutex<MemFdState>>, buffer: u64, count: u64) -> Result<u64, u64> {
     let total = (count as usize).min(1 << 20);
     let mut bytes = alloc::vec![0_u8; total];
     user_memory::copy_from_user(buffer, &mut bytes).map_err(|_| EFAULT)?;
@@ -2521,11 +2538,15 @@ pub fn truncate(task: u64, fd: u64, length: u64) -> Result<(), u64> {
     let task = crate::scheduler::fd_table_owner(task);
     require_right(task, fd, FD_WRITE | FD_TRUNCATE)?;
     let target = lookup(task, fd).ok_or(EBADF)?;
-    if (length as i64) < 0 { return Err(EINVAL); }
+    if (length as i64) < 0 {
+        return Err(EINVAL);
+    }
     match target {
         Target::MemFd(_) => memfd_truncate(task, fd, length as usize),
         Target::Vfs(vfs_fd) => {
-            if with_table(task, |table| access_at(table, fd)) == 0 { return Err(EINVAL); }
+            if with_table(task, |table| access_at(table, fd)) == 0 {
+                return Err(EINVAL);
+            }
             vfs::truncate_to(task, vfs_fd, length).map_err(|_| EINVAL)
         }
         _ => Err(EINVAL),
@@ -2729,9 +2750,7 @@ pub fn socketpair(task: u64, nonblock: bool) -> Result<(u64, u64), u64> {
         return Err(EMFILE);
     };
     match insert(task, second.clone()) {
-        Some(second_fd) => {
-            Ok((first_fd, second_fd))
-        }
+        Some(second_fd) => Ok((first_fd, second_fd)),
         None => {
             second.release_endpoint();
             let _ = close(task, first_fd);
@@ -2806,10 +2825,7 @@ pub fn bind(task: u64, fd: u64, path: Vec<u8>) -> Result<(), u64> {
     }));
     {
         let mut registry = LISTENERS.lock();
-        if registry
-            .iter()
-            .any(|entry| entry.lock().path == path)
-        {
+        if registry.iter().any(|entry| entry.lock().path == path) {
             return Err(EADDRINUSE);
         }
         registry.push(state.clone());
@@ -3312,8 +3328,7 @@ fn poll_ready_at(task: u64, fd: u64, depth: u8) -> Option<i16> {
         Target::Unbound { .. } => POLLOUT,
         Target::Listener { state, .. } => {
             let pending = state.lock().pending.len();
-            static LAST: core::sync::atomic::AtomicUsize =
-                core::sync::atomic::AtomicUsize::new(0);
+            static LAST: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
             let _previous = pending;
             if pending == 0 {
                 0
@@ -3347,7 +3362,11 @@ fn poll_ready_at(task: u64, fd: u64, depth: u8) -> Option<i16> {
                 let ready = entries.iter().any(|&(fd, events, armed)| {
                     armed && epoll_ready_mask_at(task, fd, events, depth + 1) != 0
                 });
-                if ready { POLLIN } else { 0 }
+                if ready {
+                    POLLIN
+                } else {
+                    0
+                }
             }
         }
     })
@@ -3431,8 +3450,7 @@ pub fn prime_info(task: u64, fd: u64) -> Option<(usize, usize)> {
 /// contiguous frames, so the compositor's writes are visible through both).
 /// This is the PRIME `HANDLE_TO_FD` path the GBM surface flow needs.
 pub fn prime_export_dumb(task: u64, handle: u32) -> Result<u64, u64> {
-    let (physical_start, byte_size) =
-        crate::drm::dumb_buffer_info(handle).ok_or(ENOENT)?;
+    let (physical_start, byte_size) = crate::drm::dumb_buffer_info(handle).ok_or(ENOENT)?;
     let page_count = byte_size.div_ceil(4096);
     insert(
         task,
@@ -3475,8 +3493,13 @@ pub fn is_prime(task: u64, fd: u64) -> bool {
 /// True for the synthetic device nodes this kernel exposes under `/dev`.
 pub fn device_exists(path: &str) -> bool {
     if let Some(name) = path.strip_prefix("/dev/dri/by-path/") {
-        return crate::virtio_gpu::size().is_some()
-            && (name.ends_with("-card") || name.ends_with("-render"));
+        if name.ends_with("-card") {
+            return crate::display::available();
+        }
+        if name.ends_with("-render") {
+            return crate::display::render_available();
+        }
+        return false;
     }
     if path
         .strip_prefix("/dev/tty")
@@ -3494,9 +3517,9 @@ pub fn device_exists(path: &str) -> bool {
         "/dev/input" => crate::virtio_input::present(),
         "/dev/input/event0" => crate::virtio_input::count() > 0,
         "/dev/input/event1" => crate::virtio_input::count() > 1,
-        "/dev/dri" => crate::virtio_gpu::size().is_some(),
-        "/dev/dri/card0" => crate::virtio_gpu::size().is_some(),
-        "/dev/dri/renderD128" => crate::virtio_gpu::size().is_some(),
+        "/dev/dri" => crate::display::available(),
+        "/dev/dri/card0" => crate::display::available(),
+        "/dev/dri/renderD128" => crate::display::render_available(),
         _ => false,
     }
 }

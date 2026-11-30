@@ -10,8 +10,8 @@ default = ["std"]
 std = []
 no_std = []
 # Opt-in QEMU SMP bring-up (up to MAX_CPUS = 4 on `-smp 4`; slots the machine
-# does not expose stay offline). Default builds stay single-core; the fog/tablet
-# profiles force one CPU regardless of this feature.
+# does not expose stay offline). Default builds stay single-core; the fog
+# profile forces one CPU regardless of this feature.
 smp = []
 # Opt-in QEMU self-test: after the APs are launched, run a cross-PE TLB probe
 # (each AP reads a VA, the boot CPU re-points the same PTE, each AP must see
@@ -27,7 +27,6 @@ smp-selftest = ["smp"]
 # fail the harness's "N CPUs took part" policy rather than the scheduler.
 smp-churn = ["smp-selftest"]
 demo-tasks = []
-tablet = []
 # Optional Linux ABI module: foreign ELF loading, the Linux syscall
 # personality and the `linuxrun` shell command. With this off the kernel and
 # the console userspace contain no Linux code at all; it can be removed from
@@ -49,6 +48,10 @@ fog-reloc = ["fog"]
 # returns to Android without holding the power key. Never part of a release
 # image.
 fog-auto-reset = ["fog"]
+# Opt-in: mirror boot milestones into the live FDT ramoops/pstore zone. The
+# zone is reserved DRAM, but its pmsg offset and AP access are only proven by
+# a hardware boot log, so this stays separate from the default fog image.
+fog-ram-log = ["fog"]
 # Opt-in: run the newer MMU/ASID/DMA boot self-tests on fog hardware. They are
 # QEMU-proven but can wedge a real unit before userspace starts, so the default
 # fog image skips them (and logs that it did). QEMU builds always run them.
@@ -57,6 +60,10 @@ fog-hw-selftests = ["fog"]
 # scheduler is initialised. Useful on QEMU; on the first hardware boot it can
 # deliver a timer IRQ into a not-yet-initialised scheduler, so fog defaults off.
 fog-timer-test = ["fog"]
+# Opt-in hardware proof for the cont_splash KMS backend: seed a static Linux
+# DRM/KMS probe at /bin/drmkms so Howl can drive one real page flip without a
+# storage driver or a full userspace rootfs. Requires build/drmkms.
+fog-drm-test = ["fog", "linux-abi", "fog-auto-reset"]
 
 [dependencies]
 linked_list_allocator = "0.10.6"

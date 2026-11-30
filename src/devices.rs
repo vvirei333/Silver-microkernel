@@ -31,7 +31,7 @@ pub enum ConsoleTransport {
 ///
 /// * `described` — the UART kind the live device tree named, if any.
 /// * `builtin` — the kind the platform's built-in map offers when no tree was
-///   passed (QEMU `virt`, the parked fog/tablet profiles), if any.
+///   passed (QEMU `virt` or the fog profile), if any.
 ///
 /// The tree wins because it is evidence from the machine itself; the built-in
 /// map is a fallback for loaders that pass no tree, never an override.

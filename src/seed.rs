@@ -19,6 +19,12 @@ pub const SCOPEPROBE_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/scop
 /// The `crash` EL0 (userspace) program, loaded dynamically by `run bin/crash`. It writes
 /// to `0x0` so the EL0 fault handler has a deterministic way to be exercised.
 pub const CRASH_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/crash.elf"));
+/// Direct KMS probe for a fog panel. Built out-of-tree (tests/linux/drmkms.c)
+/// so this diagnostic does not pull libdrm or a full userspace rootfs into the
+/// kernel; only the `fog-drm-test` image embeds it.
+#[cfg(feature = "fog-drm-test")]
+pub const DRMKMS_ELF: &[u8] = include_bytes!("../build/drmkms");
+
 /// Built-in apps, installed into `/sfs` and launched from there by SilverHome.
 
 /// Installs the built-in app bundles into the mounted SFS. Called after
@@ -28,9 +34,7 @@ pub fn seed_apps() {
     // which is the normal case after the first boot; a genuinely broken path
     // shows up as a failed install below.
     let _ = crate::vfs::mkdir("/", "/sfs/apps");
-    for (path, image) in [
-        ("/sfs/apps/scopeprobe.elf", SCOPEPROBE_ELF),
-    ] {
+    for (path, image) in [("/sfs/apps/scopeprobe.elf", SCOPEPROBE_ELF)] {
         match crate::vfs::file_len("/", path) {
             Ok(length) if length == image.len() => continue,
             _ => {}
@@ -68,13 +72,19 @@ pub fn seed_apps() {
 /// Seeds the bootstrap files into the already-initialized VFS.
 pub fn seed() {
     /* Linux programs resolve uids through /etc/passwd; dbus-daemon refuses to
-       serve a session bus without it. The image ships the same content under
-       /sfs/etc, but the Linux read allowlist only sees the root VFS. */
+    serve a session bus without it. The image ships the same content under
+    /sfs/etc, but the Linux read allowlist only sees the root VFS. */
     let _ = crate::vfs::mkdir("/", "/etc");
     for (path, contents) in [
-        ("/etc/passwd", b"root:x:0:0:root:/tmp:/bin/sh\nuser:x:1000:1000:user:/tmp:/bin/sh\n".as_slice()),
+        (
+            "/etc/passwd",
+            b"root:x:0:0:root:/tmp:/bin/sh\nuser:x:1000:1000:user:/tmp:/bin/sh\n".as_slice(),
+        ),
         ("/etc/group", b"root:x:0:\nuser:x:1000:\n".as_slice()),
-        ("/etc/nsswitch.conf", b"passwd: files\ngroup: files\nhosts: files\n".as_slice()),
+        (
+            "/etc/nsswitch.conf",
+            b"passwd: files\ngroup: files\nhosts: files\n".as_slice(),
+        ),
         ("/etc/hostname", b"werewolf\n".as_slice()),
     ] {
         if crate::vfs::seed_file("/", path, contents).is_err() {
@@ -94,5 +104,9 @@ pub fn seed() {
     }
     if crate::vfs::seed_file("/", "/bin/writeprobe", WRITEPROBE_ELF).is_err() {
         crate::console::write_str("SEED: failed to seed /bin/writeprobe\r\n");
+    }
+    #[cfg(feature = "fog-drm-test")]
+    if crate::vfs::seed_file("/", "/bin/drmkms", DRMKMS_ELF).is_err() {
+        crate::console::write_str("SEED: failed to seed /bin/drmkms\r\n");
     }
 }

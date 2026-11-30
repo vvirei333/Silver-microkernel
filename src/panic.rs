@@ -47,29 +47,20 @@ pub fn code_for_kind(kind: u64) -> (u64, &'static str) {
     }
 }
 
-/// Prints the first line of a panic; no-op on the tablet, whose console must
-/// not be touched while the MMU state is unknown.
+/// Prints the first line of a panic.
 pub fn banner(code: u64, name: &str) {
-    #[cfg(not(feature = "tablet"))]
-    {
-        // History first: the last few hundred bytes explain how the machine
-        // reached this point, and the banner below is not repeated in it.
-        crate::log::dump_tail(1536);
-        crate::console::write_str("KERNEL PANIC code=");
-        write_code(code);
-        crate::console::write_str(" (");
-        crate::console::write_str(name);
-        crate::console::write_str(")\r\n");
-    }
-    #[cfg(feature = "tablet")]
-    {
-        let _ = (code, name);
-    }
+    // History first: the last few hundred bytes explain how the machine
+    // reached this point, and the banner below is not repeated in it.
+    crate::log::dump_tail(1536);
+    crate::console::write_str("KERNEL PANIC code=");
+    write_code(code);
+    crate::console::write_str(" (");
+    crate::console::write_str(name);
+    crate::console::write_str(")\r\n");
 }
 
 /// Prints a panic code as `0xNN` (the defined codes fit in one byte) and
 /// falls back to the full width for an out-of-range internal value.
-#[cfg(not(feature = "tablet"))]
 fn write_code(code: u64) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     if code > 0xff {
@@ -90,23 +81,16 @@ fn write_code(code: u64) {
 
 /// Prints the fault registers only when the caller has real values to show.
 pub fn details(esr: u64, elr: u64, far: u64) {
-    #[cfg(not(feature = "tablet"))]
-    {
-        if esr == 0 && elr == 0 && far == 0 {
-            return;
-        }
-        crate::console::write_str("ESR_EL1=");
-        crate::console::write_hex_u64(esr);
-        crate::console::write_str(" ELR_EL1=");
-        crate::console::write_hex_u64(elr);
-        crate::console::write_str(" FAR_EL1=");
-        crate::console::write_hex_u64(far);
-        crate::console::write_str("\r\n");
+    if esr == 0 && elr == 0 && far == 0 {
+        return;
     }
-    #[cfg(feature = "tablet")]
-    {
-        let _ = (esr, elr, far);
-    }
+    crate::console::write_str("ESR_EL1=");
+    crate::console::write_hex_u64(esr);
+    crate::console::write_str(" ELR_EL1=");
+    crate::console::write_hex_u64(elr);
+    crate::console::write_str(" FAR_EL1=");
+    crate::console::write_hex_u64(far);
+    crate::console::write_str("\r\n");
 }
 
 /// Logs the code and registers to ramoops and halts forever.
@@ -122,8 +106,51 @@ pub fn park(code: u64, esr: u64, elr: u64, far: u64) -> ! {
         crate::ram_log::log_hex(far);
     }
     crate::ram_log::log_raw("\n");
+    // Put the code where a photo of the panel reads it even if the text
+    // console is the thing that failed: the same lock-free header slot the
+    // touch bring-up uses for its step counter.
+    #[cfg(not(feature = "std"))]
+    crate::fb_log::panic_mark(code);
+    // A RAM-only diagnostic image must not require a power-key hold just
+    // because the kernel panicked. Give the photo/log a few seconds, then try
+    // the same PSCI reset the normal auto-reset path uses. Other builds keep
+    // the historical halt so a panic stays on screen for inspection.
+    #[cfg(feature = "fog-auto-reset")]
+    {
+        let start = read_counter();
+        let frequency = counter_frequency();
+        // Long enough to photograph the banner with a hand-held phone, still
+        // short enough that the unit returns to Android on its own.
+        let wait = frequency.saturating_mul(20);
+        while read_counter().saturating_sub(start) < wait {
+            core::hint::spin_loop();
+        }
+        crate::power::system_reset();
+    }
     loop {
         unsafe { core::arch::asm!("wfe", options(nomem, nostack)) };
+    }
+}
+
+#[cfg(feature = "fog-auto-reset")]
+fn read_counter() -> u64 {
+    let counter: u64;
+    unsafe {
+        core::arch::asm!("mrs {}, cntpct_el0", out(reg) counter, options(nomem, nostack));
+    }
+    counter
+}
+
+#[cfg(feature = "fog-auto-reset")]
+fn counter_frequency() -> u64 {
+    let frequency: u64;
+    unsafe {
+        core::arch::asm!("mrs {}, cntfrq_el0", out(reg) frequency, options(nomem, nostack));
+    }
+    if frequency == 0 {
+        19_200_000
+    } else {
+        frequency
     }
 }
 
@@ -133,4 +160,3 @@ pub fn halt(code: u64, name: &str, esr: u64, elr: u64, far: u64) -> ! {
     details(esr, elr, far);
     park(code, esr, elr, far)
 }
-

@@ -14,12 +14,92 @@
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
+/// A chip identity derived from the vendor's device-tree `compatible` list.
+///
+/// This borrows from the live DTB, so nothing here is tied to one board:
+/// the kernel prints exactly the vendor and part the bootloader published.
+/// `name` is `UNKNOWN` when the tree names a platform but no chip part.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct Soc<'a> {
+    pub vendor: &'a str,
+    pub name: &'a str,
+    pub platform: &'a str,
+}
+
+fn looks_like_chip(part: &str) -> bool {
+    let Some(first_digit) = part.find(|c: char| c.is_ascii_digit()) else {
+        return false;
+    };
+    let (prefix, digits) = part.split_at(first_digit);
+    let prefix_len = prefix.len();
+    let digit_len = digits.len();
+    (2..=6).contains(&prefix_len)
+        && prefix.bytes().all(|byte| byte.is_ascii_alphabetic())
+        && (3..=5).contains(&digit_len)
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Extracts the first SoC-looking `vendor,part` entry, falling back to the
+/// first platform entry (the part before a board suffix such as `-idp`).
+/// Entries are matched whole; no substring test can turn an unrelated board
+/// name into a chip. The caller must print `UNKNOWN` when this returns `None`.
+pub fn soc_from_compatible(compatible: &str) -> Option<Soc<'_>> {
+    let mut platform: Option<(&str, &str)> = None;
+    let mut chip: Option<(&str, &str)> = None;
+    for entry in compatible.split('\0') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let Some((vendor, device)) = entry.split_once(',') else {
+            continue;
+        };
+        if vendor == "linux" && device == "dummy-virt" {
+            return Some(Soc {
+                vendor: "QEMU",
+                name: "VIRT",
+                platform: "QEMU",
+            });
+        }
+        let part = device.split('-').next().unwrap_or(device);
+        if chip.is_none() && looks_like_chip(part) {
+            chip = Some((vendor, part));
+        }
+        if platform.is_none() && !part.is_empty() {
+            platform = Some((vendor, part));
+        }
+    }
+    if let Some((vendor, name)) = chip {
+        return Some(Soc {
+            vendor,
+            name,
+            platform: platform.map(|(_, name)| name).unwrap_or("UNKNOWN"),
+        });
+    }
+    platform.map(|(vendor, name)| Soc {
+        vendor,
+        // A platform codename that the vendor never spells out as a chip is
+        // still a real SoC identity when the board family is known. `khaje`
+        // is the SM6225 (Snapdragon 680) family used by the Redmi 10C; the
+        // live FDT names only `qcom,khaje`, not `qcom,sm6225`.
+        name: known_chip_for_platform(vendor, name).unwrap_or("UNKNOWN"),
+        platform: name,
+    })
+}
+
+/// Board-family codenames whose chip part is not present in the live FDT.
+/// Keep this table small and exact: a platform name is not a wildcard.
+fn known_chip_for_platform<'a>(vendor: &str, platform: &str) -> Option<&'a str> {
+    if vendor.eq_ignore_ascii_case("qcom") && platform.eq_ignore_ascii_case("khaje") {
+        return Some("SM6225");
+    }
+    None
+}
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Kind {
     /// QEMU `virt` (`-cpu cortex-a72`): PL011 UART, GICv2, DRAM @ 0x4000_0000.
     Qemu,
-    /// Legion Y700 (SM8650): GENI UART, GICv3, kernel @ 0xA800_0000.
-    Sm8650,
     /// Xiaomi Redmi 10C (SM6225 "fog"/"khaje"): GENI UART, GICv3.
     Fog,
     /// Raspberry Pi 5 (BCM2712, Cortex-A76): PL011 debug UART, GIC-400.
@@ -35,29 +115,35 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub fn is_tablet(self) -> bool {
-        matches!(self, Kind::Sm8650)
-    }
-
     pub fn is_fog(self) -> bool {
         matches!(self, Kind::Fog)
     }
 
-    /// Both SM8650 and SM6225 use a GICv3 with a system-register CPU
-    /// interface; QEMU `virt`, BCM2712 (GIC-400 = GICv2) and `Unknown` do not.
+    /// SM6225 uses a GICv3 with a system-register CPU interface; QEMU `virt`,
+    /// BCM2712 (GIC-400 = GICv2) and `Unknown` do not.
     pub fn uses_gicv3(self) -> bool {
-        matches!(self, Kind::Sm8650 | Kind::Fog)
+        matches!(self, Kind::Fog)
     }
 
     /// Whether a physical board (as opposed to an emulator) is claimed.
     pub fn is_board(self) -> bool {
-        matches!(self, Kind::Sm8650 | Kind::Fog | Kind::Bcm2712)
+        matches!(self, Kind::Fog | Kind::Bcm2712)
+    }
+
+    /// Driver-routing label. This is *not* the chip name: the SoC is read from
+    /// the vendor FDT and printed separately.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Qemu => "QEMU VIRT",
+            Kind::Fog => "FOG",
+            Kind::Bcm2712 => "BCM2712",
+            Kind::Unknown => "UNKNOWN",
+        }
     }
 }
 
 const UNINITIALISED: u8 = 0;
 const TAG_QEMU: u8 = 1;
-const TAG_SM8650: u8 = 2;
 const TAG_FOG: u8 = 3;
 const TAG_UNKNOWN: u8 = 4;
 const TAG_BCM2712: u8 = 5;
@@ -67,7 +153,6 @@ static KIND: AtomicU8 = AtomicU8::new(UNINITIALISED);
 pub const fn encode(kind: Kind) -> u8 {
     match kind {
         Kind::Qemu => TAG_QEMU,
-        Kind::Sm8650 => TAG_SM8650,
         Kind::Fog => TAG_FOG,
         Kind::Bcm2712 => TAG_BCM2712,
         Kind::Unknown => TAG_UNKNOWN,
@@ -77,7 +162,6 @@ pub const fn encode(kind: Kind) -> u8 {
 pub const fn decode(tag: u8) -> Option<Kind> {
     match tag {
         TAG_QEMU => Some(Kind::Qemu),
-        TAG_SM8650 => Some(Kind::Sm8650),
         TAG_FOG => Some(Kind::Fog),
         TAG_BCM2712 => Some(Kind::Bcm2712),
         TAG_UNKNOWN => Some(Kind::Unknown),
@@ -99,14 +183,13 @@ pub fn cached() -> Option<Kind> {
 /// Maps a `MIDR_EL1` part number to a platform identity.
 ///
 /// Only parts that are unambiguous in this project are recognised: `0xD08` is
-/// our QEMU `-cpu cortex-a72`, and the SM8650 Kryo cluster is `0xD80..=0xD82`.
-/// A Cortex-A76 (`0xD0B`, Raspberry Pi 5) is deliberately *not* mapped here:
+/// our QEMU `-cpu cortex-a72`. A Cortex-A76 (`0xD0B`, Raspberry Pi 5) is
+/// deliberately *not* mapped here:
 /// the same core appears in many machines, so BCM2712 must be proved from the
 /// device tree instead of guessed from the CPU.
 pub const fn kind_from_midr_part(part: u32) -> Kind {
     match part {
         0xD08 => Kind::Qemu,
-        0xD80..=0xD82 => Kind::Sm8650,
         _ => Kind::Unknown,
     }
 }
@@ -183,7 +266,8 @@ mod tests {
     #[test]
     fn midr_mapping_is_conservative() {
         assert_eq!(kind_from_midr_part(0xD08), Kind::Qemu);
-        assert_eq!(kind_from_midr_part(0xD81), Kind::Sm8650);
+        // The old tablet Kryo cluster is gone, not silently remapped.
+        assert_eq!(kind_from_midr_part(0xD81), Kind::Unknown);
         // Cortex-A76: identity must come from the device tree, not from MIDR.
         assert_eq!(kind_from_midr_part(0xD0B), Kind::Unknown);
         assert_eq!(kind_from_midr_part(0), Kind::Unknown);
@@ -191,16 +275,46 @@ mod tests {
 
     #[test]
     fn encode_and_decode_round_trip() {
-        for kind in [
-            Kind::Qemu,
-            Kind::Sm8650,
-            Kind::Fog,
-            Kind::Bcm2712,
-            Kind::Unknown,
-        ] {
+        for kind in [Kind::Qemu, Kind::Fog, Kind::Bcm2712, Kind::Unknown] {
             assert_eq!(decode(encode(kind)), Some(kind));
         }
         assert_eq!(decode(UNINITIALISED), None);
         assert_eq!(decode(200), None);
+    }
+
+    #[test]
+    fn soc_prefers_the_chip_entry_after_the_platform_entry() {
+        let soc = soc_from_compatible("qcom,khaje-idp\0qcom,khaje\0qcom,sm6225\0")
+            .expect("qualcomm tree");
+        assert_eq!(soc.vendor, "qcom");
+        assert_eq!(soc.name, "sm6225");
+        assert_eq!(soc.platform, "khaje");
+    }
+
+    #[test]
+    fn soc_reports_a_platform_without_inventing_a_chip() {
+        let soc = soc_from_compatible("qcom,khaje-idp\0qcom,khaje\0").expect("platform");
+        assert_eq!(soc.name, "SM6225");
+        assert_eq!(soc.platform, "khaje");
+    }
+
+    #[test]
+    fn soc_does_not_map_an_unknown_platform_codename_to_a_chip() {
+        let soc = soc_from_compatible("qcom,khajexyz-idp\0qcom,khajexyz\0").expect("platform");
+        assert_eq!(soc.name, "UNKNOWN");
+        assert_eq!(soc.platform, "khajexyz");
+    }
+
+    #[test]
+    fn soc_does_not_claim_an_unrelated_compatible_string() {
+        let soc = soc_from_compatible("vendor,notqcom,sm6225-thing").expect("platform");
+        assert_eq!(soc.name, "UNKNOWN");
+    }
+
+    #[test]
+    fn soc_recognises_the_virtual_machine() {
+        let soc = soc_from_compatible("linux,dummy-virt").expect("qemu");
+        assert_eq!(soc.vendor, "QEMU");
+        assert_eq!(soc.name, "VIRT");
     }
 }

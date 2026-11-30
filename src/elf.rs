@@ -11,7 +11,7 @@
 //!
 //! Layout contract (must match `userspace/linker.ld`):
 //!
-//! * base virtual address `0x4000_0000` (tablet: `0x8000_0000`), three
+//! * base virtual address `0x4000_0000`, three
 //!   `PT_LOAD` segments —
 //!   `text` (R-X), `rodata` (R--) and `data` (RW-, with `NOLOAD` `.bss`);
 //! * every byte of the 2 MiB image window is covered (no holes), so a single
@@ -35,12 +35,7 @@ use crate::{
 };
 
 /// Base of the user image window. `userspace/linker.ld` links to
-/// `. = 0x40000000` (QEMU DRAM) and `userspace/linker_tablet.ld` to
-/// `. = 0x80000000` (tablet DRAM base); this const mirrors whichever script
-/// the current build selected (`feature = "tablet"` drives both).
-#[cfg(feature = "tablet")]
-pub const USER_IMAGE_VA: usize = 0x8000_0000;
-#[cfg(not(feature = "tablet"))]
+/// `. = 0x40000000`, the DRAM base on QEMU and the Redmi 10C.
 pub const USER_IMAGE_VA: usize = 0x4000_0000;
 /// Size of the image window; `elf_loader` uses the same bound. The
 /// litehtml-linked browser image is ~3.8 MiB, so the window is 8 MiB; the
@@ -349,7 +344,11 @@ pub fn load_elf(elf_data: &[u8]) -> Result<LoadedImage, ElfError> {
     // Locate the program headers in the loaded image. `AT_PHDR` must point at
     // their in-memory copy, so it is only valid when a PT_LOAD covers them.
     let phdr_file_end = program_offset
-        .checked_add(program_count.checked_mul(program_size).ok_or(ElfError::Truncated)?)
+        .checked_add(
+            program_count
+                .checked_mul(program_size)
+                .ok_or(ElfError::Truncated)?,
+        )
         .ok_or(ElfError::Truncated)?;
     let mut phdr_address = 0usize;
     for segment in &segments {
@@ -406,9 +405,8 @@ pub fn load_elf(elf_data: &[u8]) -> Result<LoadedImage, ElfError> {
         );
         for segment in &segments {
             let source = elf_data.as_ptr().add(segment.file_offset);
-            let destination = phys_to_virt(
-                physical_start + segment.virtual_address - USER_IMAGE_VA,
-            ) as *mut u8;
+            let destination =
+                phys_to_virt(physical_start + segment.virtual_address - USER_IMAGE_VA) as *mut u8;
             core::ptr::copy_nonoverlapping(source, destination, segment.file_size);
         }
     }

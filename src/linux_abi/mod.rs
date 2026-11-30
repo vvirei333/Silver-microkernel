@@ -102,8 +102,7 @@ pub static mut TRACE_RING: [[u64; 5]; TRACE_RING_LEN] = [[0; 5]; TRACE_RING_LEN]
 /// the console drops prints under load, the ring does not. Only EACCES is
 /// kept so the idle boot loop does not overwrite the interesting failures.
 pub const FAIL_RING_LEN: usize = 32;
-static FAIL_RING_INDEX: core::sync::atomic::AtomicUsize =
-    core::sync::atomic::AtomicUsize::new(0);
+static FAIL_RING_INDEX: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 #[no_mangle]
 pub static mut FAIL_RING: [[u64; 8]; FAIL_RING_LEN] = [[0; 8]; FAIL_RING_LEN];
 

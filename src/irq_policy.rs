@@ -151,10 +151,7 @@ mod tests {
     #[test]
     fn unmaskable_unknown_irq_has_a_finite_limit() {
         for streak in 1..UNMASKABLE_HALT_LIMIT {
-            assert_eq!(
-                unmaskable_streak_action(streak),
-                UnmaskableAction::Continue
-            );
+            assert_eq!(unmaskable_streak_action(streak), UnmaskableAction::Continue);
         }
         assert_eq!(
             unmaskable_streak_action(UNMASKABLE_HALT_LIMIT),
@@ -164,9 +161,6 @@ mod tests {
             unmaskable_streak_action(UNMASKABLE_HALT_LIMIT + 1),
             UnmaskableAction::Halt
         );
-        assert_eq!(
-            unmaskable_streak_action(u32::MAX),
-            UnmaskableAction::Halt
-        );
+        assert_eq!(unmaskable_streak_action(u32::MAX), UnmaskableAction::Halt);
     }
 }

@@ -149,10 +149,7 @@ pub fn run_self_test() -> bool {
             return false;
         }
         let offset = stack - arena.base;
-        (
-            arena.table,
-            offset / (SLOT_PAGES * PAGE_SIZE),
-        )
+        (arena.table, offset / (SLOT_PAGES * PAGE_SIZE))
     };
 
     let guard_index = slot * SLOT_PAGES;

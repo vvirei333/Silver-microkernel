@@ -1,12 +1,16 @@
-use super::*;
 use super::kernel::*;
+use super::*;
 
 /// Registers a freshly created table frame with the generation tag from its
 /// allocation and the owning space root. Returns `None` — leaving the frame
 /// unregistered — on duplicate registration (kernel bug) or when the registry
 /// cannot grow (out of memory). The caller must then not link the frame into
 /// any table and release it with the tagged allocation handle.
-pub(super) fn page_table_register(frame: usize, generation: u32, owner: usize) -> Option<TableToken> {
+pub(super) fn page_table_register(
+    frame: usize,
+    generation: u32,
+    owner: usize,
+) -> Option<TableToken> {
     let mut frames = PAGE_TABLE_FRAMES.lock();
     match frames.register(frame, generation, owner) {
         Some(token) => Some(token),
@@ -33,9 +37,7 @@ pub(super) fn page_table_owned_by(frame: usize, owner: usize) -> bool {
 /// space's child table as a root.
 pub(super) fn space_root_valid(ttbr0: usize) -> bool {
     let root = root_of(ttbr0);
-    root % GRANULE == 0
-        && frame_allocator::frame_in_use(root)
-        && page_table_owned_by(root, root)
+    root % GRANULE == 0 && frame_allocator::frame_in_use(root) && page_table_owned_by(root, root)
 }
 
 /// Frees a page-table frame only when `token` is the live registration.

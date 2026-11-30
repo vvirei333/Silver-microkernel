@@ -20,7 +20,8 @@ const VERSION: &[u8] =
     b"Linux version 6.6.0-werewolf (silver@werewolf) (rustc) #1 SMP PREEMPT aarch64\n";
 const UPTIME: &[u8] = b"0.00 0.00\n";
 const LOADAVG: &[u8] = b"0.00 0.00 0.00 1/1 1\n";
-const FILESYSTEMS: &[u8] = b"nodev\tsysfs\nnodev\tproc\nnodev\ttmpfs\nnodev\tdevtmpfs\nnodev\tsfs\n\text4\n";
+const FILESYSTEMS: &[u8] =
+    b"nodev\tsysfs\nnodev\tproc\nnodev\ttmpfs\nnodev\tdevtmpfs\nnodev\tsfs\n\text4\n";
 const MOUNTS: &[u8] = b"rootfs / rootfs rw 0 0\n\
 sfs /sfs sfs rw 0 0\n\
 proc /proc proc rw 0 0\n\
@@ -110,7 +111,15 @@ const ROOT: &[&str] = &[
     "1",
     "sys",
 ];
-const PROCESS: &[&str] = &["cmdline", "comm", "status", "fd", "mountinfo", "mounts", "maps"];
+const PROCESS: &[&str] = &[
+    "cmdline",
+    "comm",
+    "status",
+    "fd",
+    "mountinfo",
+    "mounts",
+    "maps",
+];
 const FD: &[&str] = &["0", "1", "2"];
 const SYS: &[&str] = &["kernel"];
 const SYS_KERNEL: &[&str] = &["hotplug"];
@@ -143,8 +152,12 @@ pub fn lookup(path: &str) -> Option<Node> {
         return None;
     }
     match (head, second, third) {
-        (name @ ("cmdline" | "filesystems" | "mounts" | "version" | "uptime"
-        | "loadavg" | "devices" | "meminfo" | "cgroups" | "modules" | "stat"), None, None) => {
+        (
+            name @ ("cmdline" | "filesystems" | "mounts" | "version" | "uptime" | "loadavg"
+            | "devices" | "meminfo" | "cgroups" | "modules" | "stat"),
+            None,
+            None,
+        ) => {
             let data = match name {
                 "cmdline" => CMDLINE,
                 "filesystems" => FILESYSTEMS,

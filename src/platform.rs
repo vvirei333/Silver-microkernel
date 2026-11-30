@@ -40,6 +40,27 @@ pub fn detect() -> Kind {
     kind
 }
 
+/// Human-readable platform identity for `/proc`-style userspace reports.
+///
+/// The shell's `fastfetch` used to hardcode `QEMU / ARM64`; this is the one
+/// kernel-side formatter so every caller sees the live FDT identity.
+pub fn description() -> alloc::string::String {
+    #[cfg(feature = "fog")]
+    if detect().is_fog() {
+        let info = crate::fog::info();
+        if let Some(soc) = info.soc() {
+            return alloc::format!("{} {} ({})", soc.vendor, soc.name, soc.platform);
+        }
+        return alloc::format!("FOG ({})", info.compatible_str());
+    }
+    alloc::format!("{} / AArch64", detect().name())
+}
+
+/// Raw `MIDR_EL1` for the boot banner; identity still comes from the FDT.
+pub fn midr() -> u64 {
+    midr_el1()
+}
+
 fn midr_el1() -> u64 {
     let value: u64;
     unsafe {

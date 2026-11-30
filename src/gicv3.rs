@@ -1,14 +1,14 @@
-//! GICv3 interrupt controller for the SM8650 tablet and SM6225 Redmi 10C.
+//! GICv3 interrupt controller for the SM6225 Redmi 10C.
 //!
-//! The two SoCs share the architecture but not the addresses:
+//! The distributor and redistributor addresses come from the live tree:
 //!
-//! | | SM8650 (Y700) | SM6225 (khaje) |
-//! |---|---|---|
-//! | GICD | 0x1710_0000 | 0x0F20_0000 |
-//! | GICR | 0x1718_0000 | 0x0F30_0000 |
-//! | GICR stride | 0x4_0000 | 0x2_0000 |
-//! | timer PPI | 14 → INTID 30 | 2 → INTID 18 |
-//! | UART SPI | 462 → INTID 494 | 331 → INTID 363 |
+//! | | SM6225 (khaje) |
+//! |---|---|
+//! | GICD | 0x0F20_0000 |
+//! | GICR | 0x0F30_0000 |
+//! | GICR stride | 0x2_0000 |
+//! | timer PPI | 2 → INTID 18 |
+//! | UART SPI | 331 → INTID 363 |
 //!
 //! Unlike GICv2 there is no memory-mapped CPU interface: the kernel uses the
 //! `ICC_*` system registers directly. The kernel runs single-core at EL1, so
@@ -49,8 +49,8 @@ use crate::gicv3_policy::{
 use crate::irq_policy::{self, MaskScope};
 use crate::{exceptions, scheduler, timer};
 
-/// Reschedule SGI, mirrors `gic::RESCHEDULE_IRQ` (the tablet is single-core
-/// today, but the mechanism must stay symmetric).
+/// Reschedule SGI, mirrors `gic::RESCHEDULE_IRQ` (the fog profile is
+/// single-core today, but the mechanism must stay symmetric).
 pub const RESCHEDULE_IRQ: u32 = 0;
 const SPURIOUS_IRQ: u32 = 1023;
 
@@ -82,7 +82,7 @@ const GICR_TYPER: usize = 0x008;
 const GICR_MAX_PE: usize = 8;
 
 // Runtime configuration. The live FDT is authoritative; these defaults are
-// only used when no tree described a GIC (or for the existing tablet path).
+// only used when no tree described a GIC.
 static GICD_BASE_PA: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 static GICR_BASE_PA: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 static GICR_STRIDE_RT: core::sync::atomic::AtomicUsize =
@@ -205,11 +205,6 @@ pub fn init() {
     let ready = distributor_ready && cpu_init_inner();
     TIMER_READY.store(ready, Ordering::Relaxed);
     if !ready {
-        // The tablet has no accessible UART, so its diagnostic goes to the
-        // ramoops zone. Fog/QEMU have a live console by this point.
-        #[cfg(feature = "tablet")]
-        crate::ram_log::log("GICV3: init failed; timer PPI left disabled");
-        #[cfg(not(feature = "tablet"))]
         crate::console::write_str(
             "GICV3: init failed (distributor or timer PPI readback); timer left disabled\r\n",
         );
@@ -703,7 +698,7 @@ pub fn end_interrupt(acknowledge_register: u32) {
     }
 }
 
-/// Top-level IRQ path from `exception_vectors` on the tablet. Mirrors the GICv2
+/// Top-level IRQ path from `exception_vectors` on fog. Mirrors the GICv2
 /// dispatch in `gic.rs`: the timer reschedules, everything else bound to a task
 /// wakes it, and an unknown INTID is masked in its proven scope. Only an
 /// unknown INTID that cannot be masked reaches the exception handler, after a
@@ -731,6 +726,10 @@ pub fn handle_irq() {
             // tick keeps the deadline independent of scheduler load.
             #[cfg(feature = "fog-auto-reset")]
             crate::fog::auto_reset_poll();
+            // Liveness beacon for the RAM-only diagnostic boots: the corner
+            // square changes once per second even if the console is stuck.
+            #[cfg(feature = "fog")]
+            crate::fb_log::heartbeat(timer::ticks() / 100);
             if crate::smp::irq_may_schedule() {
                 scheduler::schedule();
             }

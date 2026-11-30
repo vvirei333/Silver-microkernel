@@ -1,5 +1,5 @@
-use super::*;
 use super::fs::{dirfd_cwd, resolve, user_string, user_string_array};
+use super::*;
 
 /// `sched_getattr(2)`: SCHED_OTHER, no runtime constraints. The caller's
 /// size field is untrusted - a kernel Vec with a user capacity would panic
@@ -274,10 +274,7 @@ pub(super) fn linux_clone(
             ) {
                 Some(pid) => {
                     if flags & CLONE_PARENT_SETTID != 0 && parent_tid != 0 {
-                        let _ = user_memory::copy_to_user(
-                            &(pid as u32).to_le_bytes(),
-                            parent_tid,
-                        );
+                        let _ = user_memory::copy_to_user(&(pid as u32).to_le_bytes(), parent_tid);
                     }
                     pid
                 }
@@ -352,9 +349,7 @@ pub(super) fn linux_wait4(pid: i64, status_pointer: u64, options: u64) -> Result
             let handler = crate::linux_signal::action(task, crate::linux_signal::SIGCHLD)
                 .map(|action| action.handler)
                 .unwrap_or(crate::linux_signal::SIG_DFL);
-            if handler == crate::linux_signal::SIG_DFL
-                || handler == crate::linux_signal::SIG_IGN
-            {
+            if handler == crate::linux_signal::SIG_DFL || handler == crate::linux_signal::SIG_IGN {
                 crate::linux_signal::clear_pending(task, crate::linux_signal::SIGCHLD);
             }
             if status_pointer != 0 {
@@ -383,9 +378,9 @@ pub(super) fn linux_rt_sigprocmask(how: u64, set_pointer: u64, old_pointer: u64)
         }
         let set = u64::from_le_bytes(raw);
         let mask = match how {
-            0 => old | set,          // SIG_BLOCK
-            1 => old & !set,         // SIG_UNBLOCK
-            2 => set,                // SIG_SETMASK
+            0 => old | set,  // SIG_BLOCK
+            1 => old & !set, // SIG_UNBLOCK
+            2 => set,        // SIG_SETMASK
             _ => return errno(EINVAL),
         };
         crate::linux_signal::set_blocked(task, mask);
@@ -408,7 +403,11 @@ pub(super) fn linux_signalfd4(fd: u64, set_pointer: u64, size: u64, flags: u64) 
     if set_pointer != 0 && user_memory::copy_from_user(set_pointer, &mut raw).is_err() {
         return errno(EFAULT);
     }
-    let mask = if set_pointer == 0 { 0 } else { u64::from_le_bytes(raw) };
+    let mask = if set_pointer == 0 {
+        0
+    } else {
+        u64::from_le_bytes(raw)
+    };
     let fd = fd as i64 as i32 as i64;
     finish(crate::linux_fd::signalfd(
         scheduler::current_task_id(),
@@ -584,10 +583,9 @@ pub(super) fn linux_kill(pid: i64, signal: u64) -> u64 {
         return 0;
     }
     if handler == crate::linux_signal::SIG_DFL {
-        if crate::linux_signal::default_terminates(signal) || signal == crate::linux_signal::SIGKILL {
-            if target == task
-                || scheduler::group_leader(target) == scheduler::group_leader(task)
-            {
+        if crate::linux_signal::default_terminates(signal) || signal == crate::linux_signal::SIGKILL
+        {
+            if target == task || scheduler::group_leader(target) == scheduler::group_leader(task) {
                 // A default-terminating signal ends the whole thread group
                 // (glibc abort() raises against itself, pthread_kill can target
                 // a sibling): the other threads share the leader's address
@@ -629,7 +627,10 @@ pub(super) fn may_signal(sender: u64, target: u64) -> bool {
             scheduler::task_personality(sender),
             scheduler::task_personality(target),
         ),
-        (Some(scheduler::Personality::Linux), Some(scheduler::Personality::Linux))
+        (
+            Some(scheduler::Personality::Linux),
+            Some(scheduler::Personality::Linux)
+        )
     )
 }
 

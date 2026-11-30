@@ -27,6 +27,8 @@ const COMMAND: usize = 0x0e;
 const RESPONSE: usize = 0x10;
 const BUFFER: usize = 0x20;
 const PRESENT_STATE: usize = 0x24;
+const PRESENT_CARD_INSERTED: u32 = 1 << 16;
+const PRESENT_CARD_DETECT: u32 = 1 << 18;
 const HOST_CONTROL: usize = 0x28;
 const POWER_CONTROL: usize = 0x29;
 const CLOCK_CONTROL: usize = 0x2c;
@@ -65,15 +67,23 @@ const ACMD6_ARGUMENT: u32 = 2;
 pub(crate) enum Variant {
     Generic,
     Bcm2712,
+    /// Qualcomm SDHCI (SDCC). The standard register window is the same, but
+    /// the GCC branch clocks must be on before the card clock can run.
+    Msm,
 }
 
 /// SDHCI bindings this polled core can drive. The list is deliberately
 /// ordered by quirk: a specific BCM node is preferred over a generic one.
+/// SDCC2 register window on Bengal/SM6225. SDCC1 at `0x4744000` is the
+/// eMMC controller the Redmi 10C does not populate; the microSD slot is here.
+const MSM_SD_CARD_BASE: u64 = 0x478_4000;
+
 const COMPATIBLES: &[(&str, Variant)] = &[
     ("brcm,bcm2712-sdhci", Variant::Bcm2712),
     ("brcm,bcm2835-sdhci", Variant::Generic),
     ("arasan,sdhci-5.1", Variant::Generic),
     ("snps,dwcmshc-sdhci", Variant::Generic),
+    ("qcom,sdhci-msm-v5", Variant::Msm),
 ];
 
 #[derive(Clone, Copy)]
@@ -158,6 +168,12 @@ impl Host {
             delay_us(100);
         }
         self.write16(CLOCK_CONTROL, divisor << 8 | 5);
+    }
+
+    /// Some hosts set `Card Inserted` after debounce, others only expose the
+    /// raw detect-pin level. Either one means a card is in the slot.
+    fn card_present(&self) -> bool {
+        self.read32(PRESENT_STATE) & (PRESENT_CARD_INSERTED | PRESENT_CARD_DETECT) != 0
     }
 
     fn wait_present_clear(&self, mask: u32) -> bool {
@@ -304,6 +320,15 @@ impl Host {
         self.write8(POWER_CONTROL, 0x0f);
         delay_ms(2);
 
+        // A missing card is a normal state, not a controller failure. Check
+        // the slot before spending a second in ACMD41 timeouts, and report it
+        // distinctly so the boot log tells the truth on a phone with an empty
+        // microSD slot.
+        if self.variant == Variant::Msm && !self.card_present() {
+            console::write_str("SDHCI: no card inserted\r\n");
+            return None;
+        }
+
         if self.variant == Variant::Bcm2712 {
             // SDIO_CFG_SD_PIN_SEL: route the controller to SD pins, not eMMC.
             let pin_select = self.read32(0x444);
@@ -387,9 +412,25 @@ pub fn init(dtb: Option<&[u8]>) -> bool {
     let Some(tree) = Fdt::new(data) else {
         return false;
     };
+    let gcc = qcom::find_gcc(&tree);
     let mut found = None;
     for (compatible, variant) in COMPATIBLES {
         if let Some(reg) = tree.first_enabled_reg(compatible) {
+            let reg = if *variant == Variant::Msm {
+                // Bengal exposes two SDHCI nodes with the same compatible:
+                // SDCC1 (eMMC) and SDCC2 (the microSD slot). The Redmi 10C
+                // has no eMMC; prefer the SDCC2 window explicitly instead of
+                // taking whichever node the tree happens to list first.
+                let mut regs = [crate::fdt::Region::default(); 4];
+                let count = tree.enabled_regs(compatible, &mut regs);
+                regs[..count]
+                    .iter()
+                    .copied()
+                    .find(|candidate| candidate.start == MSM_SD_CARD_BASE)
+                    .unwrap_or(reg)
+            } else {
+                reg
+            };
             found = Some((reg, *variant));
             break;
         }
@@ -403,6 +444,9 @@ pub fn init(dtb: Option<&[u8]>) -> bool {
     let Ok(size) = usize::try_from(reg.size()) else {
         return false;
     };
+    if variant == Variant::Msm {
+        qcom::enable_sdcc2(gcc);
+    }
     init_at(start, size, variant)
 }
 
@@ -426,10 +470,10 @@ pub(crate) fn init_at(start: usize, size: usize, variant: Variant) -> bool {
     };
     console::write_str("SDHCI: base=0x");
     write_hex(start as u64);
-    console::write_str(if variant == Variant::Bcm2712 {
-        " variant=BCM2712"
-    } else {
-        " variant=generic"
+    console::write_str(match variant {
+        Variant::Bcm2712 => " variant=BCM2712",
+        Variant::Msm => " variant=MSM",
+        Variant::Generic => " variant=generic",
     });
     console::write_str(" version=0x");
     write_hex(u64::from(host.read16(VERSION)));
@@ -437,7 +481,10 @@ pub(crate) fn init_at(start: usize, size: usize, variant: Variant) -> bool {
     write_hex(u64::from(host.read32(CAPABILITIES)));
     console::write_str("\r\n");
     let Some(card) = host.bring_up() else {
-        console::write_str("SDHCI: card init failed\r\n");
+        let empty_slot = variant == Variant::Msm && !host.card_present();
+        if !empty_slot {
+            console::write_str("SDHCI: card init failed\r\n");
+        }
         return false;
     };
     console::write_str("SDHCI: card sectors=");
@@ -489,6 +536,76 @@ fn transfer(sector: u64, read: bool, buffer: &mut [u8; 512]) -> bool {
     host.transfer(address, read, buffer)
 }
 
+/// Qualcomm GCC keep-alive needed before the SDHCI core can see a card.
+///
+/// The bootloader may hand over with the SDCC2 branch clocks off. Only the
+/// two gate registers are touched; the RCG rate is left at whatever the
+/// bootloader programmed, so a wrong guess cannot reprogram a PLL.
+mod qcom {
+    use super::{delay_us, phys_to_virt, write_hex};
+    use crate::console;
+    use crate::fdt::Fdt;
+    use crate::mmu;
+    use core::ptr::{read_volatile, write_volatile};
+
+    const GCC_COMPATIBLES: &[&str] = &[
+        "qcom,khaje-gcc",
+        "qcom,bengal-gcc",
+        "qcom,gcc-sm6125",
+        "qcom,gcc-sm6225",
+    ];
+    const SDCC2_AHB_CBCR: usize = 0x1e008;
+    const SDCC2_APPS_CBCR: usize = 0x1e004;
+
+    pub(super) fn find_gcc(tree: &Fdt<'_>) -> Option<usize> {
+        for compatible in GCC_COMPATIBLES {
+            if let Some(reg) = tree.first_enabled_reg(compatible) {
+                if let Ok(base) = usize::try_from(reg.start) {
+                    return Some(base);
+                }
+            }
+        }
+        None
+    }
+
+    pub(super) fn enable_sdcc2(gcc: Option<usize>) {
+        let Some(base) = gcc else {
+            console::write_str("SDHCI: GCC node not found\r\n");
+            return;
+        };
+        if !mmu::device_window_mapped(base, 0x1f0000) {
+            console::write_str("SDHCI: GCC window not mapped\r\n");
+            return;
+        }
+        console::write_str("SDHCI: GCC base=0x");
+        write_hex(base as u64);
+        console::write_str("\r\n");
+        enable_branch(base, SDCC2_AHB_CBCR, "ahb");
+        enable_branch(base, SDCC2_APPS_CBCR, "apps");
+    }
+
+    fn enable_branch(base: usize, offset: usize, name: &str) {
+        // Kernel accesses go through the high TTBR1 mapping; the low identity
+        // alias was torn down in `mmu::init`.
+        let address = (phys_to_virt(base) + offset) as *mut u32;
+        let before = unsafe { read_volatile(address) };
+        if before & 1 == 0 {
+            unsafe { write_volatile(address, before | 1) };
+        }
+        let mut halted = true;
+        for _ in 0..1000 {
+            if unsafe { read_volatile(address) } & (1 << 31) == 0 {
+                halted = false;
+                break;
+            }
+            delay_us(10);
+        }
+        console::write_str("SDHCI: GCC sdcc2_");
+        console::write_str(name);
+        console::write_str("_clk");
+        console::write_str(if halted { " halted\r\n" } else { " on\r\n" });
+    }
+}
 fn write_hex(value: u64) {
     let mut digits = [0_u8; 16];
     for (index, slot) in digits.iter_mut().enumerate() {

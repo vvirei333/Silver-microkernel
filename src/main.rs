@@ -7,17 +7,15 @@ extern crate alloc;
 #[cfg(not(feature = "std"))]
 mod allocator;
 #[cfg(not(feature = "std"))]
+mod block;
+#[cfg(not(feature = "std"))]
 mod boot;
 #[cfg(not(feature = "std"))]
 mod boot_metrics;
 #[cfg(not(feature = "std"))]
 mod cache;
 #[cfg(not(feature = "std"))]
-mod block;
-#[cfg(not(feature = "std"))]
 mod capability;
-#[cfg(not(feature = "std"))]
-mod sdhci;
 #[cfg(not(feature = "std"))]
 mod channel;
 #[cfg(not(feature = "std"))]
@@ -30,6 +28,8 @@ mod elf;
 mod entropy;
 #[cfg(feature = "linux-abi")]
 mod linux_elf;
+#[cfg(not(feature = "std"))]
+mod sdhci;
 /// Without the `linux-abi` feature the Linux image type still exists as an
 /// uninhabited placeholder so the task plumbing can carry `Option<LinuxImage>`
 /// (always `None`) — but no Linux loader, syscall or ELF code is compiled.
@@ -44,55 +44,71 @@ mod elf_loader;
 #[cfg(not(feature = "std"))]
 mod exceptions;
 #[cfg(not(feature = "std"))]
+mod fb_log;
+#[cfg(not(feature = "std"))]
 // `fdt` and `devices` are shared with the library instead of being compiled a
 // second time here: one implementation, one set of host tests, and the bin only
 // adds the hardware half. Both stay reachable as `crate::fdt` / `crate::devices`.
 pub use silver_microkernel::devices;
 pub use silver_microkernel::fdt;
+#[cfg(feature = "gdb-stub")]
+mod debug;
+mod driver_resources;
 #[cfg(not(feature = "std"))]
 mod fog;
 #[cfg(not(feature = "std"))]
 mod fog_validate;
 #[cfg(not(feature = "std"))]
 mod frame_allocator;
+#[cfg(feature = "gdb-stub")]
+mod gdb;
 #[cfg(not(feature = "std"))]
 mod geni_uart;
-mod driver_resources;
+#[cfg(all(not(feature = "std"), feature = "fog", not(feature = "fog-drm-test")))]
+mod fts_touch;
+#[cfg(all(not(feature = "std"), feature = "fog", not(feature = "fog-drm-test")))]
+mod osk;
 #[cfg(not(feature = "std"))]
 mod gic;
 mod gicv3;
 mod gicv3_policy;
-mod irq_policy;
 #[cfg(not(feature = "std"))]
 mod interrupts;
 #[cfg(not(feature = "std"))]
 mod ipc;
+mod irq_policy;
 #[cfg(all(not(feature = "std"), feature = "linux-abi"))]
 mod ivshmem;
 #[cfg(not(feature = "std"))]
 mod kernel_stack;
+mod log;
 #[cfg(not(feature = "std"))]
 mod memory;
 #[cfg(not(feature = "std"))]
 mod mmu;
 #[cfg(not(feature = "std"))]
 mod mutex;
+mod panic;
+mod pci_boot;
 #[cfg(not(feature = "std"))]
 mod pl011;
-#[cfg(feature = "gdb-stub")]
-mod gdb;
-#[cfg(feature = "gdb-stub")]
-mod debug;
 #[cfg(not(feature = "std"))]
 mod platform;
-mod log;
-mod pci_boot;
-mod panic;
 mod power;
-mod rtc;
 mod ram_log;
+mod rtc;
 // The boot stub mirrors this policy in assembly; the Rust copy exists for
 // host boundary tests, so the binary itself does not call these items.
+mod display;
+#[cfg(feature = "linux-abi")]
+mod drm;
+#[cfg(feature = "linux-abi")]
+mod linux_abi;
+#[cfg(feature = "linux-abi")]
+mod linux_fd;
+#[cfg(feature = "linux-abi")]
+mod linux_signal;
+mod procfs;
 #[allow(dead_code)]
 mod reloc;
 #[cfg(not(feature = "std"))]
@@ -101,36 +117,27 @@ mod scheduler;
 mod seed;
 #[cfg(not(feature = "std"))]
 mod semaphore;
+#[cfg(not(feature = "std"))]
+mod sfs;
+mod sfs_format;
 mod smp;
 #[cfg(not(feature = "std"))]
 mod syscall;
-#[cfg(feature = "linux-abi")]
-mod linux_abi;
-#[cfg(feature = "linux-abi")]
-mod linux_fd;
-#[cfg(feature = "linux-abi")]
-mod linux_signal;
+mod sysfs;
 #[cfg(not(feature = "std"))]
 mod timer;
 #[cfg(not(feature = "std"))]
 mod user_memory;
-#[cfg(not(feature = "std"))]
-mod sfs;
-mod sfs_format;
 mod user_program;
-#[cfg(feature = "linux-abi")]
-mod drm;
-mod sysfs;
-mod virtio_blk;
-mod virtio_input;
-mod virtio_gpu;
-#[cfg(all(not(feature = "std"), feature = "smp"))]
-mod watchdog;
 #[cfg(not(feature = "std"))]
 mod vfs;
+mod virtio_blk;
+mod virtio_gpu;
+mod virtio_input;
 #[cfg(not(feature = "std"))]
 mod wait_queue;
-mod procfs;
+#[cfg(all(not(feature = "std"), feature = "smp"))]
+mod watchdog;
 
 #[cfg(not(feature = "std"))]
 use core::panic::PanicInfo;
@@ -156,10 +163,14 @@ compile_error!("Features 'std' and 'no_std' are mutually exclusive");
 #[cfg(all(not(feature = "std"), not(target_arch = "aarch64")))]
 compile_error!("The bare-metal kernel currently supports only AArch64");
 
-
 #[cfg(not(feature = "std"))]
 #[no_mangle]
 pub extern "C" fn kernel_main() -> ! {
+    // Uptime starts at kernel entry, not at the late timer init. The system
+    // counter is already running from firmware, so capture it before any
+    // storage/seed work that can take tens of seconds.
+    timer::capture_base();
+
     // Per-CPU identity first: every scheduler/lock path reads TPIDR_EL1.
     smp::init_cpu(0);
 
@@ -174,21 +185,18 @@ pub extern "C" fn kernel_main() -> ! {
     let fog_info = fog::probe(&boot_params);
     #[cfg(feature = "fog")]
     if fog_info.valid {
-        memory::set_fog_available(
-            fog_info.memory.start as usize,
-            fog_info.memory.end as usize,
-        );
+        memory::set_fog_available(fog_info.memory.start as usize, fog_info.memory.end as usize);
     }
 
-    // The tablet has no readable UART, so EVERY console/boot_metrics call is
-    // compiled out there: a stray write to a QEMU address (PL011 0x09000000,
-    // GICv2 0x08000000) would be a bus abort -> QCDUMP before any log. On the
-    // tablet the only output channel is the ramoops RAM log.
-    #[cfg(all(not(feature = "tablet"), not(feature = "fog")))]
+    // QEMU keeps boot metrics on the serial console. Fog has a panel console
+    // and also mirrors milestones into ramoops when that feature is enabled.
+    #[cfg(not(feature = "fog"))]
     boot_metrics::mark_boot_start();
 
-    // The ramoops console zone lives in reserved DRAM; on the tablet it is the
-    // only log channel, on QEMU ram_log is a no-op (the UART is the channel).
+    // The ramoops console zone lives in reserved DRAM; on QEMU ram_log is a
+    // no-op (the UART is the channel).
+    // The boot stub has already installed the high-half alias, so this runs
+    // before mmu::init() and keeps early milestones.
     ram_log::init();
     ram_log::log("KERNEL ENTRY");
 
@@ -204,7 +212,7 @@ pub extern "C" fn kernel_main() -> ! {
     // PCIe is described by the tree, never guessed from the board. This runs
     // before storage so the first hardware log names the host bridge and any
     // endpoint (notably RP1) that the kernel can see.
-    #[cfg(all(not(feature = "tablet"), not(feature = "fog")))]
+    #[cfg(not(feature = "fog"))]
     {
         let params = boot::get();
         let dtb = params.as_ref().and_then(fog::dtb_slice);
@@ -213,6 +221,9 @@ pub extern "C" fn kernel_main() -> ! {
 
     #[cfg(feature = "fog")]
     {
+        // Put the panel up before the banner so the memory map, device bindings
+        // and ramoops reservation are visible on a phone with no UART.
+        crate::fb_log::init(silver_microkernel::simplefb::FOG_PANEL);
         fog::log_banner(&boot_params, &fog_info);
         console::write_str("SILVER MMU OK\r\n");
         if !fog_info.valid || fog_info.memory.is_empty() {
@@ -228,6 +239,12 @@ pub extern "C" fn kernel_main() -> ! {
     // path reports it at allocation time inside `boot::mem`.
     #[allow(unused_variables)]
     let (heap_base, heap_probe) = boot::mem::init();
+
+    // The phone has no hardware keyboard. Bring up the panel touch controller
+    // and paint the collapsible on-screen keyboard after the boot log is up.
+    // Deliberately *after* `boot::interrupts::init()`: that step arms the
+    // `fog-auto-reset` watchdog on the timer tick, and a touch bring-up that
+    // wedges the CPU must still return the unit to Android.
 
     // Mount the on-disk SFS in streaming mode: the kernel owns one block
     // device and reads 512-byte blocks on demand through a bounded cache
@@ -249,6 +266,12 @@ pub extern "C" fn kernel_main() -> ! {
     }
 
     boot::interrupts::init();
+
+    // Touch and the on-screen keyboard are brought up lazily from the
+    // scheduler idle loop (`osk::poll`), not here: that path runs with
+    // interrupts enabled, so the fog auto-reset deadline armed just above can
+    // still fire if the touch controller wedges the CPU.
+
     vfs::init();
     seed::seed();
     // The kernel streams SFS reads from the selected block device. Mutations
@@ -273,13 +296,14 @@ pub extern "C" fn kernel_main() -> ! {
             // `--device virtio-keyboard-pci` (or tablet) feeds
             // /dev/input/event0; a missing device changes nothing.
             virtio_input::init();
-            if virtio_gpu::init() {
-                #[cfg(feature = "linux-abi")]
+            let virtio_display = virtio_gpu::init();
+            #[cfg(feature = "linux-abi")]
+            if virtio_display || display::available() {
                 drm::report();
             }
         }
     }
-    #[cfg(all(not(feature = "tablet"), not(feature = "fog")))]
+    #[cfg(not(feature = "fog"))]
     vfs::run_self_test();
     crate::log_info!("vfs", "seed complete");
     ram_log::log("VFS+SEED OK");
@@ -295,17 +319,6 @@ pub extern "C" fn kernel_main() -> ! {
 #[cfg(not(feature = "std"))]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    // Tablet: no console output at all — the line number and message go into
-    // the ramoops log; a stray UART write here could abort before logging.
-    #[cfg(feature = "tablet")]
-    {
-        if let Some(location) = info.location() {
-            crate::ram_log::log_raw("panic line=");
-            crate::ram_log::log_hex(location.line() as u64);
-            crate::ram_log::log_raw("\n");
-        }
-    }
-    #[cfg(not(feature = "tablet"))]
     {
         crate::panic::banner(crate::panic::RUST_PANIC, "rust panic");
         if let Some(location) = info.location() {

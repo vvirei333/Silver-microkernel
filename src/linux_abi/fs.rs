@@ -258,7 +258,9 @@ pub(super) fn linux_copy_file_range(
             return errno(EFAULT);
         };
         output_offset = offset;
-        saved_output_offset = linux_fd::lseek(task, output, 0, SEEK_CUR).ok().map(|offset| offset as i64);
+        saved_output_offset = linux_fd::lseek(task, output, 0, SEEK_CUR)
+            .ok()
+            .map(|offset| offset as i64);
         if let Err(code) = linux_fd::lseek(task, output, offset as i64, SEEK_SET) {
             return errno(code);
         }
@@ -571,13 +573,12 @@ pub(super) fn linux_ioctl(fd: u64, request: u64, argument: u64) -> u64 {
                 }
                 return 0;
             }
-            VT_SETMODE | VT_SENDSIG | VT_RELDISP | VT_ACTIVATE | VT_WAITACTIVE
-            | VT_DISALLOCATE | KDSETMODE | KDGETMODE | TIOCSCTTY => return 0,
+            VT_SETMODE | VT_SENDSIG | VT_RELDISP | VT_ACTIVATE | VT_WAITACTIVE | VT_DISALLOCATE
+            | KDSETMODE | KDGETMODE | TIOCSCTTY => return 0,
             _ => {}
         }
     }
-    if linux_fd::is_udmabuf(task, fd) {
-    }
+    if linux_fd::is_udmabuf(task, fd) {}
     if request == UDMABUF_CREATE && linux_fd::is_udmabuf(task, fd) {
         // struct udmabuf_create { u32 memfd, u32 flags, u64 offset, u64 size }
         let mut raw = [0_u8; 24];
@@ -859,7 +860,9 @@ pub(super) fn linux_statfs(path_ptr: u64, buffer: u64) -> u64 {
         SYSFS_MAGIC
     } else if crate::procfs::lookup(&resolved).is_some() {
         PROC_SUPER_MAGIC
-    } else if resolved == "/dev" || resolved.starts_with("/dev/") || resolved == "/tmp"
+    } else if resolved == "/dev"
+        || resolved.starts_with("/dev/")
+        || resolved == "/tmp"
         || resolved.starts_with("/tmp/")
     {
         TMPFS_MAGIC
@@ -952,12 +955,12 @@ pub(super) fn synthetic_device_stat(path: &str) -> Option<(u32, u64)> {
     match path {
         // Synthetic directory roots (udev enumerate stats and scans them).
         "/dev" | "/dev/input" => Some((S_IFDIR | 0o755, 0)),
-        "/dev/dri" if crate::virtio_gpu::size().is_some() => Some((S_IFDIR | 0o755, 0)),
-        "/dev/dri/card0" if crate::virtio_gpu::size().is_some() => Some((
+        "/dev/dri" if crate::display::available() => Some((S_IFDIR | 0o755, 0)),
+        "/dev/dri/card0" if crate::display::available() => Some((
             S_IFCHR | 0o666,
             linux_fd::makedev(crate::sysfs::DRM_MAJOR, crate::sysfs::CARD_MINOR),
         )),
-        "/dev/dri/renderD128" if crate::virtio_gpu::size().is_some() => Some((
+        "/dev/dri/renderD128" if crate::display::render_available() => Some((
             S_IFCHR | 0o666,
             linux_fd::makedev(crate::sysfs::DRM_MAJOR, crate::sysfs::RENDER_MINOR),
         )),
@@ -977,7 +980,8 @@ pub(super) fn linux_readlinkat(dirfd: u64, path_ptr: u64, buffer: u64, size: u64
         if dirfd == AT_FDCWD {
             return errno(ENOENT);
         }
-        let Some(target) = linux_fd::symlink_target(scheduler::current_task_id(), dirfd as u64) else {
+        let Some(target) = linux_fd::symlink_target(scheduler::current_task_id(), dirfd as u64)
+        else {
             return errno(EINVAL);
         };
         let bytes = target.as_bytes();
@@ -994,6 +998,13 @@ pub(super) fn linux_readlinkat(dirfd: u64, path_ptr: u64, buffer: u64, size: u64
     let Ok(resolved) = resolve(&cwd, &path) else {
         return errno(ENOENT);
     };
+    // glibc/seatd call readlink() on every component while canonicalizing a
+    // device path. Synthetic /dev nodes are real character devices, not
+    // symlinks: EINVAL tells realpath() to keep the component as-is. Without
+    // this they look missing (ENOENT), and seatd refuses to open card0.
+    if synthetic_device_stat(&resolved).is_some() {
+        return errno(EINVAL);
+    }
     let target = if let Some(node) = crate::sysfs::lookup(&resolved) {
         match node {
             crate::sysfs::Node::Symlink(target) => String::from(target),
@@ -1244,8 +1255,7 @@ pub(super) fn dirfd_cwd(dirfd: u64) -> Result<alloc::string::String, u64> {
         }
         return Ok(scheduler::current_task_cwd());
     }
-    linux_fd::directory_path(scheduler::current_task_id(), dirfd as u64)
-        .ok_or_else(|| errno(EBADF))
+    linux_fd::directory_path(scheduler::current_task_id(), dirfd as u64).ok_or_else(|| errno(EBADF))
 }
 
 /// Copies a NUL-terminated user string (bounded to 255 bytes).

@@ -124,7 +124,12 @@ pub(super) fn linux_timerfd_create(_clock: u64, flags: u64) -> u64 {
     ))
 }
 
-pub(super) fn linux_timerfd_settime(fd: u64, flags: u64, new_pointer: u64, old_pointer: u64) -> u64 {
+pub(super) fn linux_timerfd_settime(
+    fd: u64,
+    flags: u64,
+    new_pointer: u64,
+    old_pointer: u64,
+) -> u64 {
     const TFD_TIMER_ABSTIME: u64 = 1;
     if flags & !3 != 0 || new_pointer == 0 {
         return errno(EINVAL);
@@ -158,11 +163,10 @@ pub(super) fn linux_timerfd_settime(fd: u64, flags: u64, new_pointer: u64, old_p
 }
 
 pub(super) fn linux_timerfd_gettime(fd: u64, current_pointer: u64) -> u64 {
-    let (interval, remaining) =
-        match linux_fd::timerfd_gettime(scheduler::current_task_id(), fd) {
-            Ok(state) => state,
-            Err(code) => return errno(code),
-        };
+    let (interval, remaining) = match linux_fd::timerfd_gettime(scheduler::current_task_id(), fd) {
+        Ok(state) => state,
+        Err(code) => return errno(code),
+    };
     if write_itimerspec(current_pointer, interval, remaining).is_err() {
         return errno(EFAULT);
     }
@@ -199,11 +203,7 @@ pub(super) fn linux_pipe2(fds_pointer: u64, flags: u64) -> u64 {
 /// (-1 = block, capped like `ppoll` so a stuck poll cannot wedge the kernel).
 /// seatd's main loop lives on this call; without it glibc `poll()` returns
 /// ENOSYS and the daemon exits immediately.
-pub(super) fn linux_poll(
-    fds_pointer: u64,
-    nfds: u64,
-    timeout_ms: i64,
-) -> Result<u64, u64> {
+pub(super) fn linux_poll(fds_pointer: u64, nfds: u64, timeout_ms: i64) -> Result<u64, u64> {
     let timeout = if timeout_ms < 0 {
         None
     } else {
@@ -215,11 +215,7 @@ pub(super) fn linux_poll(
 /// `ppoll(2)`: readiness for up to 32 descriptors, with a timeout. A null
 /// timeout blocks, but is capped at 60 s so a stuck poll cannot wedge the
 /// kernel forever (there is no signal delivery to break it yet).
-pub(super) fn linux_ppoll(
-    fds_pointer: u64,
-    nfds: u64,
-    timeout_pointer: u64,
-) -> Result<u64, u64> {
+pub(super) fn linux_ppoll(fds_pointer: u64, nfds: u64, timeout_pointer: u64) -> Result<u64, u64> {
     let timeout_ms = if timeout_pointer == 0 {
         None
     } else {
@@ -240,11 +236,7 @@ pub(super) fn linux_ppoll(
     poll_loop(fds_pointer, nfds, timeout_ms)
 }
 
-pub(super) fn poll_loop(
-    fds_pointer: u64,
-    nfds: u64,
-    timeout_ms: Option<u64>,
-) -> Result<u64, u64> {
+pub(super) fn poll_loop(fds_pointer: u64, nfds: u64, timeout_ms: Option<u64>) -> Result<u64, u64> {
     const POLLERR: i16 = 0x008;
     const POLLHUP: i16 = 0x010;
     const POLLNVAL: i16 = 0x020;
@@ -356,8 +348,7 @@ pub(super) fn write_iovecs(header: &MsgHdr, bytes: &[u8]) -> Result<(), u64> {
         let length = u64::from_le_bytes(raw[8..].try_into().unwrap());
         let length = (length as usize).min(bytes.len() - offset);
         if length != 0 {
-            user_memory::copy_to_user(&bytes[offset..offset + length], base)
-                .map_err(|_| EFAULT)?;
+            user_memory::copy_to_user(&bytes[offset..offset + length], base).map_err(|_| EFAULT)?;
             offset += length;
         }
     }
@@ -519,12 +510,7 @@ pub(super) fn linux_recvmsg(fd: u64, message: u64, flags: u64) -> u64 {
     }
     let mut bytes = alloc::vec![0_u8; total];
     let task = scheduler::current_task_id();
-    let (read, fds) = match linux_fd::socket_recv(
-        task,
-        fd,
-        &mut bytes,
-        flags & MSG_DONTWAIT != 0,
-    ) {
+    let (read, fds) = match linux_fd::socket_recv(task, fd, &mut bytes, flags & MSG_DONTWAIT != 0) {
         Ok(result) => result,
         Err(code) => return errno(code),
     };
@@ -604,7 +590,10 @@ pub(super) fn read_sockaddr(address: u64, length: u64) -> Result<Vec<u8>, u64> {
         }
         body.to_vec()
     } else {
-        let end = body.iter().position(|byte| *byte == 0).unwrap_or(body.len());
+        let end = body
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(body.len());
         if end == 0 {
             return Err(EINVAL);
         }

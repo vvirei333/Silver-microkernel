@@ -18,10 +18,10 @@ static CPU_TICKS: [AtomicU64; crate::smp::MAX_CPUS] = [
     AtomicU64::new(0),
     AtomicU64::new(0),
     AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
 ];
 
 /// Ticks observed on `cpu` (0 when the index is out of range). The stall
@@ -31,6 +31,16 @@ pub fn cpu_ticks(cpu: usize) -> u64 {
         .get(cpu)
         .map(|counter| counter.load(Ordering::Relaxed))
         .unwrap_or(0)
+}
+
+/// Captures the counter base at the earliest kernel entry point. `init` is
+/// deliberately late (after storage and seeding), and using it as the base
+/// made `uptime` report only the last few hundred milliseconds instead of the
+/// whole boot.
+pub fn capture_base() {
+    if COUNTER_BASE.load(Ordering::Relaxed) == 0 {
+        COUNTER_BASE.store(read_counter(), Ordering::Relaxed);
+    }
 }
 
 pub fn init() {
@@ -44,22 +54,25 @@ pub fn init() {
         frequency = 19_200_000;
         crate::console::write_str("TIMER: CNTFRQ_EL0=0, assuming 19.2 MHz\r\n");
     }
+    #[cfg(feature = "fog")]
+    {
+        crate::console::write_str("TIMER: CNTFRQ_EL0=");
+        crate::console::write_dec_u64(frequency);
+        crate::console::write_str(" HZ\r\n");
+    }
     let interval = frequency * TICK_INTERVAL_MS / 1000;
     let interval = if interval == 0 { 1 } else { interval };
 
     // Capture the base before publishing the interval: `ticks()` falls back to
     // the interrupt counter while the interval is still zero, and once it sees
     // a non-zero interval the base is already valid.
-    COUNTER_BASE.store(read_counter(), Ordering::Relaxed);
+    capture_base();
     INTERVAL_TICKS.store(interval, Ordering::Relaxed);
 
     if !available() {
         // No confirmed redistributor: arming CNTP can never produce a tick,
         // and the PPI is deliberately not enabled. Leave the counter off so
         // the scheduler does not look healthy while preemption is impossible.
-        #[cfg(feature = "tablet")]
-        crate::ram_log::log("TIMER: DISABLED (no GIC redistributor)");
-        #[cfg(not(feature = "tablet"))]
         crate::console::write_str("TIMER: DISABLED (no confirmed GIC redistributor)\r\n");
         return;
     }

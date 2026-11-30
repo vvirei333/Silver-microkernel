@@ -58,8 +58,7 @@ pub fn ensure() -> Option<usize> {
                     continue;
                 }
                 unsafe {
-                    let command =
-                        config_address(bus, device, function, COMMAND_OFFSET);
+                    let command = config_address(bus, device, function, COMMAND_OFFSET);
                     write32(command, read32(command) | 0x2);
                     let bar = config_address(bus, device, function, BAR_OFFSET);
                     let high = config_address(bus, device, function, BAR_OFFSET + 4);
@@ -67,8 +66,8 @@ pub fn ensure() -> Option<usize> {
                     let flags = saved & 0xF;
                     write32(bar, 0xFFFF_FFFF);
                     write32(high, 0xFFFF_FFFF);
-                    let mask = (u64::from(read32(bar) & 0xFFFF_FFF0))
-                        | (u64::from(read32(high)) << 32);
+                    let mask =
+                        (u64::from(read32(bar) & 0xFFFF_FFF0)) | (u64::from(read32(high)) << 32);
                     let size = (!mask).wrapping_add(1);
                     write32(bar, saved);
                     if size < BAR_SIZE as u64 {

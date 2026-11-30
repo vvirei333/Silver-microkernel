@@ -41,8 +41,8 @@ use core::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering
 
 use crate::{interrupts, platform};
 
-/// Maximum CPUs the per-CPU array covers. The QEMU profile runs `-smp 2`;
-/// the tablet boots a single core (ABL parks the rest).
+/// Maximum CPUs the per-CPU array covers. The QEMU profile sizes this from
+/// its live tree; the fog profile stays single-core.
 pub const MAX_CPUS: usize = 8;
 
 const BKL_FREE: isize = -1;
@@ -133,10 +133,10 @@ static CPUS: [PerCpu; MAX_CPUS] = [
     PerCpu::empty(),
     PerCpu::empty(),
     PerCpu::empty(),
-PerCpu::empty(),
-PerCpu::empty(),
-PerCpu::empty(),
-PerCpu::empty(),
+    PerCpu::empty(),
+    PerCpu::empty(),
+    PerCpu::empty(),
+    PerCpu::empty(),
 ];
 
 /// CPU slots the machine actually exposes, learned from the live FDT before
@@ -163,7 +163,7 @@ pub fn set_possible_cpus(count: usize) {
 pub fn cpu_count() -> usize {
     #[cfg(feature = "smp")]
     {
-        if platform::detect().is_tablet() || platform::detect().is_fog() {
+        if platform::detect().is_fog() {
             1
         } else {
             POSSIBLE_CPUS.load(Ordering::Acquire).clamp(1, MAX_CPUS)
@@ -240,7 +240,9 @@ pub fn set_current_task_for(cpu: usize, index: usize, id: u64) {
 /// PE: the scheduler publishes it atomically.
 #[inline]
 pub fn current_task_of(cpu: usize) -> u64 {
-    CPUS[cpu.min(MAX_CPUS - 1)].current_task.load(Ordering::Acquire)
+    CPUS[cpu.min(MAX_CPUS - 1)]
+        .current_task
+        .load(Ordering::Acquire)
 }
 
 /// Affinity value of an online CPU, for a targeted SGI. `None` for a slot
@@ -357,10 +359,10 @@ static BKL_STALL_REPORTED: [AtomicBool; MAX_CPUS] = [
     AtomicBool::new(false),
     AtomicBool::new(false),
     AtomicBool::new(false),
-AtomicBool::new(false),
-AtomicBool::new(false),
-AtomicBool::new(false),
-AtomicBool::new(false),
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+    AtomicBool::new(false),
 ];
 
 /// Keeps the intentional selftest stall out of normal boot logs; the counter
@@ -538,9 +540,7 @@ pub fn bkl_acquire() {
             if spins & 0x3FF == 0 {
                 let waited = crate::timer::ticks().saturating_sub(wait_start);
                 let stalled = waited >= BKL_STALL_TICKS || spins >= BKL_SPIN_REPORT_LIMIT;
-                if stalled
-                    && !BKL_STALL_REPORTED[cpu.cpu_id as usize]
-                        .swap(true, Ordering::AcqRel)
+                if stalled && !BKL_STALL_REPORTED[cpu.cpu_id as usize].swap(true, Ordering::AcqRel)
                 {
                     BKL_STALLS.fetch_add(1, Ordering::AcqRel);
                     report_bkl_stall(cpu.cpu_id as usize, depth, waited, spins);
@@ -818,10 +818,10 @@ static QUIESCE_ACK: [AtomicU32; MAX_CPUS] = [
     AtomicU32::new(0),
     AtomicU32::new(0),
     AtomicU32::new(0),
-AtomicU32::new(0),
-AtomicU32::new(0),
-AtomicU32::new(0),
-AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
 ];
 
 /// Opt-in `smp-selftest` observation: generation written by the boot CPU
@@ -834,10 +834,10 @@ static SELFTEST_SEEN: [AtomicU32; MAX_CPUS] = [
     AtomicU32::new(0),
     AtomicU32::new(0),
     AtomicU32::new(0),
-AtomicU32::new(0),
-AtomicU32::new(0),
-AtomicU32::new(0),
-AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
 ];
 
 /// Parks the calling CPU until the quiescing CPU releases the world. Called
@@ -1024,10 +1024,10 @@ static AP_PARAMS: [ApBootParams; MAX_CPUS] = [
     ApBootParams::empty(),
     ApBootParams::empty(),
     ApBootParams::empty(),
-ApBootParams::empty(),
-ApBootParams::empty(),
-ApBootParams::empty(),
-ApBootParams::empty(),
+    ApBootParams::empty(),
+    ApBootParams::empty(),
+    ApBootParams::empty(),
+    ApBootParams::empty(),
 ];
 
 // Physical AP trampoline. PSCI CPU_ON enters this at its physical address
@@ -1150,7 +1150,7 @@ extern "C" fn smp_ap_main() -> ! {
 }
 
 /// Powers the secondary CPUs on via PSCI `CPU_ON` (QEMU virt conduit is
-/// `hvc`; the tablet profile stays single-core and never reaches here).
+/// `hvc`; the fog profile stays single-core and never reaches here).
 /// Called once, from the first scheduling pass, with the kernel lock held —
 /// after the boot CPU has already entered its first task, so no AP can race
 /// the boot-time context switch.
@@ -1183,7 +1183,8 @@ pub fn boot_secondary_cpus() {
             crate::console::write_str(", leaving it offline\r\n");
             return;
         };
-        let Some((ttbr0, space_token)) = crate::mmu::create_task_space(private, 0, None, false) else {
+        let Some((ttbr0, space_token)) = crate::mmu::create_task_space(private, 0, None, false)
+        else {
             crate::frame_allocator::free_page_tagged(private, private_generation);
             crate::frame_allocator::free_contiguous_pages_tagged(stack, 2, stack_generation);
             crate::console::write_str("SMP: no task space for CPU");
@@ -1409,10 +1410,10 @@ static TLB_PROBE_SEEN: [AtomicU64; MAX_CPUS] = [
     AtomicU64::new(0),
     AtomicU64::new(0),
     AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
 ];
 #[cfg(all(feature = "smp", feature = "smp-selftest"))]
 static TLB_PROBE_ACK: [AtomicU32; MAX_CPUS] = [
@@ -1420,10 +1421,10 @@ static TLB_PROBE_ACK: [AtomicU32; MAX_CPUS] = [
     AtomicU32::new(0),
     AtomicU32::new(0),
     AtomicU32::new(0),
-AtomicU32::new(0),
-AtomicU32::new(0),
-AtomicU32::new(0),
-AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
 ];
 
 /// Waits until every PSCI-accepted CPU is published, then returns the number of

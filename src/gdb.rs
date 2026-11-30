@@ -27,8 +27,7 @@ const PACKET_MAX: usize = 2048;
 /// machines whose tree lists a single PL011 the stub's MMIO raises a
 /// synchronous external abort that turns a user fault into a kernel panic.
 /// Probed from the live device tree at boot (`probe_transport`).
-static TRANSPORT: core::sync::atomic::AtomicBool =
-    core::sync::atomic::AtomicBool::new(false);
+static TRANSPORT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// Second-UART MMIO base this stub is written against.
 const STUB_UART_BASE: u64 = 0x0904_0000;
@@ -123,7 +122,9 @@ fn from_hex(byte: u8) -> Option<u8> {
 fn parse_hex(bytes: &[u8]) -> Option<u64> {
     let mut value = 0u64;
     for byte in bytes {
-        value = value.checked_mul(16)?.checked_add(from_hex(*byte)? as u64)?;
+        value = value
+            .checked_mul(16)?
+            .checked_add(from_hex(*byte)? as u64)?;
     }
     Some(value)
 }

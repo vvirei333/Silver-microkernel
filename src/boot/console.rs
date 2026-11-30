@@ -5,13 +5,12 @@
 //! of it runs after the MMU is on (the parser reads through `phys_to_virt`).
 
 use crate::boot;
-#[cfg(not(feature = "tablet"))]
 use crate::cache;
 #[cfg(feature = "gdb-stub")]
 use crate::gdb;
-#[cfg(all(not(feature = "tablet"), not(feature = "fog")))]
+#[cfg(not(feature = "fog"))]
 use crate::{boot_metrics, fdt, smp};
-use crate::{console, driver_resources, fog};
+use crate::{console, driver_resources, fog, platform};
 
 /// Binds the driver resources from the live tree, brings the console up and
 /// reports what the tree supplied. Every `DRIVER ...=DT` line is evidence that
@@ -43,7 +42,6 @@ pub fn init() {
     // Cache state is reported on every console-capable profile. The boot
     // self-test below re-checks the same bits on the APs, whose values are
     // recorded per CPU rather than inferred from this line.
-    #[cfg(not(feature = "tablet"))]
     {
         console::write_str("CACHE=");
         if cache::caches_on(cache::read_sctlr()) {
@@ -54,17 +52,19 @@ pub fn init() {
         }
         console::write_str("\r\n");
     }
-    #[cfg(all(not(feature = "tablet"), not(feature = "fog")))]
+    #[cfg(not(feature = "fog"))]
     {
-        console::write_str("PLATFORM=QEMU\r\n");
+        console::write_str("PLATFORM=");
+        console::write_str(platform::detect().name());
+        console::write_str("\r\n");
         console::write_str("MMU=OK\r\n");
         boot_metrics::log_milestone("MMU init");
     }
 
     // Size AP bring-up from the live tree instead of assuming MAX_CPUS. QEMU
-    // passes a DTB even with `-kernel`; fog/tablet stay single-core by policy
-    // and a missing tree leaves the old default in place.
-    #[cfg(all(not(feature = "tablet"), not(feature = "fog")))]
+    // passes a DTB even with `-kernel`; fog stays single-core by policy and a
+    // missing tree leaves the old default in place.
+    #[cfg(not(feature = "fog"))]
     {
         let params = boot::get();
         let dtb = params.as_ref().and_then(fog::dtb_slice);

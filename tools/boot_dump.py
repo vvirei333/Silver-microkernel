@@ -19,8 +19,9 @@ sys.path.insert(0, str(ROOT / "tools"))
 from qemu_serial import Serial  # noqa: E402
 
 KERNEL = ROOT / "target/aarch64-unknown-none/release/silver_microkernel"
-IMAGE = ROOT / "build/werewolf-alpine-glibc-denial.img"
+DEFAULT_IMAGE = ROOT / "build/werewolf-alpine-glibc-denial.img"
 SERIAL_PORT = int(os.environ["WEREWOLF_SERIAL_PORT"])
+IMAGE = DEFAULT_IMAGE
 MONITOR_PORT = 4445
 
 
@@ -74,7 +75,10 @@ def main() -> int:
     parser.add_argument("--log", default="build/denial-boot-dump.log")
     parser.add_argument("--dump-size", default="0x800000")
     parser.add_argument("--send", default=None)
+    parser.add_argument("--image", default=str(DEFAULT_IMAGE))
     args = parser.parse_args()
+    global IMAGE
+    IMAGE = Path(args.image).resolve()
 
     env = dict(os.environ)
     env["WEREWOLF_SERIAL_PORT"] = str(SERIAL_PORT)
@@ -101,7 +105,11 @@ def main() -> int:
             f"pmemsave 0x40000000 {args.dump_size} \"{(ROOT / args.dump).as_posix()}\"")
         dumped = True
         print(f"dumped to {args.dump}", flush=True)
-        monitor_command("quit")
+        try:
+            monitor_command("quit")
+        except OSError:
+            # QEMU may close the monitor socket while it exits.
+            pass
     finally:
         log.close()
         if not dumped:

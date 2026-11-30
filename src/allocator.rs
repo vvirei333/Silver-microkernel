@@ -2,7 +2,7 @@ use core::alloc::{GlobalAlloc, Layout};
 
 use linked_list_allocator::LockedHeap;
 
-use crate::{exceptions, frame_allocator, memory, console};
+use crate::{console, exceptions, frame_allocator, memory};
 
 /// Kernel heap size in 4 KiB pages.
 ///

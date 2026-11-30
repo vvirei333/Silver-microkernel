@@ -57,9 +57,7 @@ pub(super) fn linux_futex(address: u64, operation: u64, value: u64, timeout: u64
                 } else {
                     let millis = (seconds as u64).saturating_mul(1000)
                         + nanoseconds.max(0) as u64 / 1_000_000;
-                    Some(
-                        timer::ticks().saturating_add(timer::milliseconds_to_ticks(millis)),
-                    )
+                    Some(timer::ticks().saturating_add(timer::milliseconds_to_ticks(millis)))
                 }
             };
             FUTEX_WAITERS.lock().push(FutexWaiter {
@@ -100,9 +98,7 @@ pub(super) fn linux_futex(address: u64, operation: u64, value: u64, timeout: u64
                 scheduler::sleep(1);
             }
         }
-        FUTEX_WAKE | FUTEX_WAKE_BITSET => {
-            futex_wake_address(address, tgid, value as usize) as u64
-        }
+        FUTEX_WAKE | FUTEX_WAKE_BITSET => futex_wake_address(address, tgid, value as usize) as u64,
         _ => errno(ENOSYS),
     }
 }
@@ -190,11 +186,9 @@ pub(super) fn linux_mmap(
         // stores instead of taking them COW.
         let shared = flags & MAP_SHARED != 0;
         let placed = match (fixed, shared) {
-            (Some(address), true) => scheduler::mmap_anonymous_at_lazy_shared(
-                length as usize,
-                prot,
-                address,
-            ),
+            (Some(address), true) => {
+                scheduler::mmap_anonymous_at_lazy_shared(length as usize, prot, address)
+            }
             (Some(address), false) => {
                 scheduler::mmap_anonymous_at_lazy(length as usize, prot, address)
             }
@@ -206,11 +200,8 @@ pub(super) fn linux_mmap(
     }
 
     // File-backed mapping needs a descriptor that still grants mmap.
-    if let Err(code) = linux_fd::require_right(
-        scheduler::current_task_id(),
-        fd,
-        linux_fd::FD_MMAP,
-    ) {
+    if let Err(code) = linux_fd::require_right(scheduler::current_task_id(), fd, linux_fd::FD_MMAP)
+    {
         return errno(code);
     }
     // File-backed mapping. Linux requires a page-aligned file offset.
@@ -254,9 +245,7 @@ pub(super) fn linux_mmap(
             .map(|placed| placed as u64)
             .unwrap_or(errno(ENOMEM));
     }
-    if flags & MAP_SHARED != 0
-        && linux_fd::is_ivshmem(scheduler::current_task_id(), fd)
-    {
+    if flags & MAP_SHARED != 0 && linux_fd::is_ivshmem(scheduler::current_task_id(), fd) {
         // Host-shared display surface. The kernel owns the BAR placement and
         // maps it Non-Cacheable; only offset 0 of the window is meaningful.
         if offset != 0 || length as usize > crate::ivshmem::BAR_SIZE {
@@ -271,21 +260,13 @@ pub(super) fn linux_mmap(
         if let Ok((physical, owner)) =
             linux_fd::memfd_shared(task, fd, offset as usize, length as usize)
         {
-            let placed = scheduler::mmap_shared_file(
-                length as usize,
-                prot,
-                fixed,
-                physical,
-                owner,
-            );
+            let placed = scheduler::mmap_shared_file(length as usize, prot, fixed, physical, owner);
             return placed.map(|placed| placed as u64).unwrap_or(errno(ENOMEM));
         }
         if prot & PROT_WRITE != 0 {
-            if let Err(code) = linux_fd::require_right(
-                scheduler::current_task_id(),
-                fd,
-                linux_fd::FD_WRITE,
-            ) {
+            if let Err(code) =
+                linux_fd::require_right(scheduler::current_task_id(), fd, linux_fd::FD_WRITE)
+            {
                 return errno(code);
             }
         }
@@ -308,8 +289,7 @@ pub(super) fn linux_mmap(
     // synthetic descriptors keep the eager path below.
     if let Some(path) = linux_fd::vfs_path(task, fd) {
         let shared = flags & MAP_SHARED != 0;
-        let may_write = shared
-            && linux_fd::require_right(task, fd, linux_fd::FD_WRITE).is_ok();
+        let may_write = shared && linux_fd::require_right(task, fd, linux_fd::FD_WRITE).is_ok();
         let placed = scheduler::mmap_file_lazy(
             length as usize,
             prot,

@@ -12,13 +12,12 @@ fn main() {
         return;
     }
 
-    // Link the kernel at the platform's load address: QEMU `virt` places DRAM
-    // at 0x4000_0000, the tablet's ABL loads the Image at 0xA800_0000. The
-    // linker script also defines `__dram_base` for the boot stub and `mmu.rs`.
+    // Link the kernel at the platform's load address: QEMU `virt` and the
+    // Redmi 10C both use 0x4000_0000, while the fog linker script records the
+    // ABL hand-over address. The script also defines `__dram_base` for the
+    // boot stub and `mmu.rs`.
     let linker = if env::var_os("CARGO_FEATURE_FOG").is_some() {
         "linker_fog.ld"
-    } else if env::var_os("CARGO_FEATURE_TABLET").is_some() {
-        "linker_tablet.ld"
     } else {
         "linker.ld"
     };
@@ -93,14 +92,14 @@ fn main() {
         command.arg("--release");
     }
     // User ELFs must link at the same base the kernel validates against
-    // (`elf::USER_IMAGE_VA`): tablet kernel → tablet user images at 0x8000_0000.
-    if env::var_os("CARGO_FEATURE_TABLET").is_some() {
-        command.arg("--features").arg("tablet");
-    }
+    // (`elf::USER_IMAGE_VA`, 0x4000_0000).
     // The Linux ABI is an optional module: when the kernel feature is off, the
     // shell must not expose `linuxrun` or its syscall wrapper.
     if env::var_os("CARGO_FEATURE_LINUX_ABI").is_some() {
         command.arg("--features").arg("linux-abi");
+    }
+    if env::var_os("CARGO_FEATURE_FOG_DRM_TEST").is_some() {
+        command.arg("--features").arg("fog-drm-test");
     }
     let status = command
         .status()

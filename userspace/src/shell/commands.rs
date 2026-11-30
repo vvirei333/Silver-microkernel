@@ -13,14 +13,63 @@ use crate::syscall;
 /// Names offered by Tab completion. Keep this in step with the `execute`
 /// arms below; aliases are listed because they are valid first words too.
 const COMMANDS: &[&str] = &[
-    "help", "fastfetch", "sfsinfo", "memtest", "bench", "ping", "ip",
-    "ifconfig", "dns", "wget", "wolfser", "browser", "ls", "bigdir",
-    "bigfile", "cat", "touch", "run", "sl", "mkdir", "rm", "rmdir",
-    "mv", "replace", "cd", "pwd", "clear", "uname", "health", "dmesg", "watch",
-    "unwatch", "du", "ps", "spawn", "bg", "secprobe", "fg", "kill",
-    "wait", "svc", "poweroff", "reboot", "grep", "wc", "head", "tail",
-    "cp", "find", "seq", "basename", "dirname", "true", "false", "sleep",
-    "echo", "say",
+    "help",
+    "fastfetch",
+    "sfsinfo",
+    "memtest",
+    "bench",
+    "ping",
+    "ip",
+    "ifconfig",
+    "dns",
+    "wget",
+    "wolfser",
+    "browser",
+    "ls",
+    "bigdir",
+    "bigfile",
+    "cat",
+    "touch",
+    "run",
+    "sl",
+    "mkdir",
+    "rm",
+    "rmdir",
+    "mv",
+    "replace",
+    "cd",
+    "pwd",
+    "clear",
+    "uname",
+    "health",
+    "dmesg",
+    "watch",
+    "unwatch",
+    "du",
+    "ps",
+    "spawn",
+    "bg",
+    "secprobe",
+    "fg",
+    "kill",
+    "wait",
+    "svc",
+    "poweroff",
+    "reboot",
+    "grep",
+    "wc",
+    "head",
+    "tail",
+    "cp",
+    "find",
+    "seq",
+    "basename",
+    "dirname",
+    "true",
+    "false",
+    "sleep",
+    "echo",
+    "say",
     #[cfg(feature = "linux-abi")]
     "linuxrun",
     #[cfg(feature = "linux-abi")]
@@ -129,7 +178,9 @@ pub fn execute(command: &str) {
             syscall::print("  wait <cap> Wait for a task and print its exit status\r\n");
             syscall::print("  svc [ | restart <name>]\r\n");
             syscall::print("             Service status; restart a supervised service (scout,\r\n");
-            syscall::print("             net_driver, net_server, howl, howler); auto-restarts too\r\n");
+            syscall::print(
+                "             net_driver, net_server, howl, howler); auto-restarts too\r\n",
+            );
             syscall::print("  reboot     Reset the machine through PSCI\r\n");
             syscall::print("  grep <pattern> <file> | wc <file> | head/tail [n] <file>\r\n");
             syscall::print("  cp <src> <dst> | find [path] | seq N | basename/dirname <path>\r\n");
@@ -188,9 +239,9 @@ pub fn execute(command: &str) {
         Some("svc") => svc_command(words.next(), words.next()),
         Some("poweroff") => syscall::power_off(),
         Some("reboot") => syscall::power_reset(),
-        Some("grep") | Some("wc") | Some("head") | Some("tail") | Some("cp")
-        | Some("find") | Some("seq") | Some("basename") | Some("dirname")
-        | Some("true") | Some("false") | Some("sleep") => {
+        Some("grep") | Some("wc") | Some("head") | Some("tail") | Some("cp") | Some("find")
+        | Some("seq") | Some("basename") | Some("dirname") | Some("true") | Some("false")
+        | Some("sleep") => {
             run_utility(syscall::PROGRAM_UTILS, command);
         }
         Some(_) => syscall::print("Unknown command. Type 'help'.\r\n"),
@@ -262,7 +313,10 @@ pub(super) fn print_hex_byte(b: u8) {
 }
 
 pub(super) fn parse_hex(text: &str) -> Option<u64> {
-    let text = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")).unwrap_or(text);
+    let text = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text);
     if text.is_empty() {
         return None;
     }
@@ -306,15 +360,18 @@ pub fn fastfetch() {
     let health = syscall::health_info();
     let disk = syscall::fs_usage("/sfs");
 
-    print_logo();
-    syscall::print("\r\n");
     plain("werewolf@howl");
     plain("-------------");
     field("OS:", concat!("WerewolfOS ", env!("SILVER_VERSION")));
-    field("Kernel:", concat!("Silver Microkernel ", env!("SILVER_VERSION")));
+    field(
+        "Kernel:",
+        concat!("Silver Microkernel ", env!("SILVER_VERSION")),
+    );
     field("Codename:", "First Howl");
     field("Arch:", "AArch64");
-    field("Platform:", "QEMU / ARM64");
+    let mut platform_buffer = [0_u8; 96];
+    let platform = syscall::platform_name(&mut platform_buffer).unwrap_or("AArch64");
+    field("Platform:", platform);
     field("Type:", "Microkernel");
     field("Shell:", "Howl");
     field("FS:", "SFS");
@@ -445,41 +502,6 @@ pub(super) fn print_size(bytes: u64) {
     }
 }
 
-pub(super) fn print_logo() {
-    // Deliberately no `Lines`/`trim` iterator chain here. The optimizer used
-    // to leave the iterator's `start` field in an unwritten stack slot, and on
-    // some boots it picked up a stale pointer; `str::trim` then read it and
-    // killed the shell before the prompt (intermittent since the userspace
-    // image layout changed). A plain byte scan has no such state.
-    let bytes = LOGO.as_bytes();
-    let mut start = 0usize;
-    while start < bytes.len() {
-        let mut end = start;
-        while end < bytes.len() && bytes[end] != b'\n' {
-            end += 1;
-        }
-        let mut content = false;
-        for &byte in &bytes[start..end] {
-            if byte != b' ' && byte != b'\r' && byte != b'\t' {
-                content = true;
-                break;
-            }
-        }
-        if content {
-            let mut trimmed = end;
-            while trimmed > start
-                && (bytes[trimmed - 1] == b' ' || bytes[trimmed - 1] == b'\r')
-            {
-                trimmed -= 1;
-            }
-            if let Ok(line) = core::str::from_utf8(&bytes[start..trimmed]) {
-                syscall::print(line);
-            }
-            syscall::print("\r\n");
-        }
-        start = end.saturating_add(1);
-    }
-}
 
 pub(super) fn print_uptime(ticks: u64) {
     let seconds = ticks / TICKS_PER_SECOND;

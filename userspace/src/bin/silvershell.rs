@@ -132,6 +132,12 @@ pub extern "C" fn _start(howler_id: u64) -> ! {
     fastfetch();
     syscall::register("howl");
     syscall::print("\r\nhowl ready. Type 'help' for commands.\r\n");
+    #[cfg(feature = "fog-drm-test")]
+    if let Some(fd) = syscall::fs_open("/bin/drmkms", 0) {
+        let _ = syscall::fs_close(fd);
+        syscall::print("DRM-TEST: starting /bin/drmkms\r\n");
+        execute("linuxrun /bin/drmkms");
+    }
     prompt();
 
     let mut line = [0_u8; LINE_CAPACITY];

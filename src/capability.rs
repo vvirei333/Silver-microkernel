@@ -122,11 +122,7 @@ impl CapTable {
         self.caps.iter().find(|cap| cap.id == id)
     }
 
-    pub fn grant(
-        &self,
-        cap_id: CapId,
-        rights_mask: u32,
-    ) -> Option<(u64, u32, Option<(u64, u64)>)> {
+    pub fn grant(&self, cap_id: CapId, rights_mask: u32) -> Option<(u64, u32, Option<(u64, u64)>)> {
         let cap = self.get(cap_id)?;
         if cap.rights & rights_mask != rights_mask {
             return None;
@@ -139,9 +135,9 @@ impl CapTable {
     /// handle on some other task is authority *over that target*, not a
     /// process-wide privilege of the holder.
     pub fn has_self_rights(&self, owner: u64, rights_mask: u32) -> bool {
-        self.caps.iter().any(|cap| {
-            cap.target_task == owner && cap.rights & rights_mask == rights_mask
-        })
+        self.caps
+            .iter()
+            .any(|cap| cap.target_task == owner && cap.rights & rights_mask == rights_mask)
     }
 
     /// True when `owner` may bind `intid`. A broad self `CAP_IRQ` (trusted
@@ -156,10 +152,7 @@ impl CapTable {
                 None => true,
                 Some((base, size)) => {
                     let intid = u64::from(intid);
-                    intid >= base
-                        && intid
-                            .checked_sub(base)
-                            .is_some_and(|offset| offset < size)
+                    intid >= base && intid.checked_sub(base).is_some_and(|offset| offset < size)
                 }
             }
         })
@@ -169,9 +162,9 @@ impl CapTable {
     /// Used by `SYS_WAITPID` to authorize a non-child target without exposing
     /// arbitrary PID access.
     pub fn has_target_rights(&self, target_task: u64, rights_mask: u32) -> bool {
-        self.caps.iter().any(|cap| {
-            cap.target_task == target_task && cap.rights & rights_mask == rights_mask
-        })
+        self.caps
+            .iter()
+            .any(|cap| cap.target_task == target_task && cap.rights & rights_mask == rights_mask)
     }
 
     /// True when a region-scoped `CAP_MMIO` for `owner` covers

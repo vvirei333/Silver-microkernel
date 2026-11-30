@@ -302,10 +302,7 @@ fn request(sector: u64, buffer: Option<&mut [u8; 512]>, write: bool) -> bool {
         let data_pa = queue.request_pa + 16;
         let status_pa = queue.request_pa + 16 + 512;
 
-        core::ptr::write_volatile(
-            header as *mut u32,
-            if write { 1 } else { VIRTIO_BLK_T_IN },
-        );
+        core::ptr::write_volatile(header as *mut u32, if write { 1 } else { VIRTIO_BLK_T_IN });
         core::ptr::write_volatile((header + 4) as *mut u32, 0);
         core::ptr::write_volatile((header + 8) as *mut u64, sector);
         core::ptr::write_volatile(status as *mut u8, 0xFF_u8);
@@ -405,7 +402,7 @@ pub fn reset() {
 pub fn init() -> bool {
     // virtio-blk is a QEMU `virt` PCI device reached through the high ECAM
     // window at 0x40_1000_0000. That address is not mapped on a phone or the
-    // tablet: probing it takes a synchronous external abort before the first
+    // non-QEMU: probing it takes a synchronous external abort before the first
     // config read can fail. Only the QEMU platform may touch PCI config space;
     // a phone port gets its storage from an eMMC/UFS driver instead.
     if crate::platform::detect() != crate::platform::Kind::Qemu {

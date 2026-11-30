@@ -30,7 +30,6 @@ pub(crate) const RESPONSE_TIMEOUT_TICKS: u64 = 2 * TICKS_PER_SECOND;
 
 pub(crate) const RESPONSE_POLL_TICKS: u64 = 10;
 
-pub(crate) const LOGO: &str = include_str!("../../../logo.txt");
 
 pub fn clear_screen() {
     syscall::print("\x1b[2J\x1b[H");

@@ -18,8 +18,9 @@ static AUTO_RESET_AT: AtomicU64 = AtomicU64::new(0);
 /// RAM-only fog boot uses it to return to Android without a power-key hold.
 #[cfg(feature = "fog-auto-reset")]
 pub fn arm_auto_reset(seconds: u64) {
-    let deadline = crate::timer::ticks()
-        .saturating_add(crate::timer::milliseconds_to_ticks(seconds.saturating_mul(1000)));
+    let deadline = crate::timer::ticks().saturating_add(crate::timer::milliseconds_to_ticks(
+        seconds.saturating_mul(1000),
+    ));
     AUTO_RESET_AT.store(deadline, Ordering::Release);
     crate::console::write_str("SILVER AUTO-RESET armed (");
     crate::console::write_dec_u64(seconds);
@@ -34,6 +35,10 @@ pub fn auto_reset_poll() {
     if deadline != 0 && crate::timer::ticks() >= deadline {
         AUTO_RESET_AT.store(0, Ordering::Release);
         crate::console::write_str("SILVER AUTO-RESET: PSCI SYSTEM_RESET\r\n");
+        // Stamp the panel too: after the reset the screen is gone, but a photo
+        // taken during the wait tells an automatic reset from a crash.
+        #[cfg(not(feature = "std"))]
+        crate::fb_log::alarm_mark("AUTORESET ", crate::timer::ticks());
         crate::power::system_reset();
     }
 }
@@ -57,6 +62,8 @@ pub struct FogInfo {
     pub reserved_count: usize,
     pub reserved_first: Region,
     pub memreserve_first: Region,
+    /// The live pstore/ramoops reservation, when the bootloader describes one.
+    pub ramoops: Option<crate::fdt::Ramoops>,
     pub dtb_region: Region,
     pub uart_pa: u64,
     pub uart_debug: bool,
@@ -71,6 +78,10 @@ pub struct FogInfo {
     pub model_len: usize,
     pub compatible: [u8; 64],
     pub compatible_len: usize,
+    /// The full NUL-separated root compatible list, kept so identity parsing
+    /// can see every vendor entry instead of only the first board string.
+    pub compatible_all: [u8; 256],
+    pub compatible_all_len: usize,
     // --- Diagnostics: what the live tree actually said (read-only). ---
     /// INTID passed to the GIC driver for the non-secure physical timer.
     pub timer_irq: u32,
@@ -98,6 +109,7 @@ impl FogInfo {
             reserved_count: 0,
             reserved_first: Region { start: 0, end: 0 },
             memreserve_first: Region { start: 0, end: 0 },
+            ramoops: None,
             dtb_region: Region { start: 0, end: 0 },
             uart_pa: 0,
             uart_debug: false,
@@ -112,6 +124,8 @@ impl FogInfo {
             model_len: 0,
             compatible: [0; 64],
             compatible_len: 0,
+            compatible_all: [0; 256],
+            compatible_all_len: 0,
             timer_irq: 0,
             timer_from_fdt: false,
             gic_dist_base: 0,
@@ -133,6 +147,16 @@ impl FogInfo {
 
     pub fn compatible_str(&self) -> &str {
         core::str::from_utf8(&self.compatible[..self.compatible_len]).unwrap_or("?")
+    }
+
+    pub fn compatible_all_str(&self) -> &str {
+        core::str::from_utf8(&self.compatible_all[..self.compatible_all_len]).unwrap_or("?")
+    }
+
+    /// The chip identity the vendor published in the live compatible list.
+    /// Nothing is filled in from a compile-time board table.
+    pub fn soc(&self) -> Option<silver_microkernel::board::Soc<'_>> {
+        silver_microkernel::board::soc_from_compatible(self.compatible_all_str())
     }
 }
 
@@ -178,6 +202,7 @@ pub fn probe(params: &BootParams) -> FogInfo {
     result.have_fdt = true;
     result.fdt_size = tree.total_size();
     result.boot_cpuid = tree.boot_cpuid();
+    result.ramoops = tree.ramoops();
 
     let compatible = tree.root_compatible().unwrap_or("");
     let all_compatible = tree.root_compatible_all().unwrap_or(compatible);
@@ -185,6 +210,10 @@ pub fn probe(params: &BootParams) -> FogInfo {
         .iter()
         .any(|needle| compatible_has(all_compatible, needle));
     if !is_fog {
+        // A live tree that names another machine must not fall back to the
+        // MIDR guess: Kryo parts can share Cortex part numbers, and treating
+        // one as QEMU would route MMIO to the wrong UART/GIC.
+        crate::platform::force(crate::platform::Kind::Unknown);
         set_info(result);
         return result;
     }
@@ -197,6 +226,11 @@ pub fn probe(params: &BootParams) -> FogInfo {
         &mut result.compatible,
         &mut result.compatible_len,
         compatible,
+    );
+    copy_str(
+        &mut result.compatible_all,
+        &mut result.compatible_all_len,
+        all_compatible,
     );
 
     // The node scan is authoritative for both the base and the programming
@@ -381,17 +415,21 @@ pub fn log_banner(params: &BootParams, info: &FogInfo) {
             console(" checks=0x");
             crate::console::write_hex_u64(u64::from(record.checks));
             console(" ctr=0x");
-            crate::console::write_hex_u64(if record.flags & crate::boot::RELOC_FLAG_CTR_READ != 0 {
-                record.ctr_el0
-            } else {
-                0
-            });
+            crate::console::write_hex_u64(
+                if record.flags & crate::boot::RELOC_FLAG_CTR_READ != 0 {
+                    record.ctr_el0
+                } else {
+                    0
+                },
+            );
             console(" hcr=0x");
-            crate::console::write_hex_u64(if record.flags & crate::boot::RELOC_FLAG_HCR_READ != 0 {
-                record.hcr_el2
-            } else {
-                0
-            });
+            crate::console::write_hex_u64(
+                if record.flags & crate::boot::RELOC_FLAG_HCR_READ != 0 {
+                    record.hcr_el2
+                } else {
+                    0
+                },
+            );
             console("\r\n");
         }
     }
@@ -408,6 +446,37 @@ pub fn log_banner(params: &BootParams, info: &FogInfo) {
     } else {
         console("MISSING/UNMAPPED\r\n");
     }
+
+    console("SILVER SOC ");
+    match info.soc() {
+        Some(soc) => {
+            console("OK vendor=");
+            console(soc.vendor);
+            console(" chip=");
+            console(soc.name);
+            console(" platform=");
+            console(soc.platform);
+            console("\r\n");
+        }
+        None => console("UNKNOWN (vendor did not name a chip)\r\n"),
+    }
+
+    console("SILVER KIND=");
+    console(crate::platform::detect().name());
+    console(" MIDR=0x");
+    crate::console::write_hex_u64(crate::platform::midr());
+    console("\r\n");
+
+    console("SILVER COMPAT");
+    for entry in info.compatible_all_str().split('\0') {
+        if entry.is_empty() {
+            continue;
+        }
+        console(" [");
+        console(entry);
+        console("]");
+    }
+    console("\r\n");
 
     console("SILVER MEMORY MAP ");
     if info.memory.is_empty() {
@@ -434,6 +503,22 @@ pub fn log_banner(params: &BootParams, info: &FogInfo) {
         console("\r\n");
     }
 
+    console("SILVER RAMOOPS ");
+    match info.ramoops {
+        Some(ramoops) => {
+            console("OK base=0x");
+            crate::console::write_hex_u64(ramoops.region.start);
+            console(" size=0x");
+            crate::console::write_hex_u64(ramoops.region.size());
+            console(" console=0x");
+            crate::console::write_hex_u64(u64::from(ramoops.console_size));
+            console(" pmsg=0x");
+            crate::console::write_hex_u64(u64::from(ramoops.pmsg_size));
+            console("\r\n");
+        }
+        None => console("MISSING\r\n"),
+    }
+
     console("SILVER GIC ");
     if info.gic_v3 {
         console("OK kind=gicv3\r\n");
@@ -447,7 +532,11 @@ pub fn log_banner(params: &BootParams, info: &FogInfo) {
     if info.uart_pa != 0 {
         console("OK base=0x");
         crate::console::write_hex_u64(info.uart_pa);
-        console(if info.uart_debug { " debug=1" } else { " debug=0" });
+        console(if info.uart_debug {
+            " debug=1"
+        } else {
+            " debug=0"
+        });
         console(match info.uart_kind {
             crate::fdt::UartKind::Geni => " kind=geni",
             crate::fdt::UartKind::Pl011 => " kind=pl011",
@@ -458,7 +547,7 @@ pub fn log_banner(params: &BootParams, info: &FogInfo) {
     }
 }
 
-fn copy_str(destination: &mut [u8; 64], length: &mut usize, source: &str) {
+fn copy_str(destination: &mut [u8], length: &mut usize, source: &str) {
     let bytes = source.as_bytes();
     let count = bytes.len().min(destination.len());
     destination[..count].copy_from_slice(&bytes[..count]);
@@ -487,7 +576,6 @@ fn compatible_has(compatible: &str, needle: &str) -> bool {
     // never an arbitrary substring (`qcom,khajexyz` must not match).
     compatible.split('\0').any(|entry| {
         entry == needle
-            || (entry.starts_with(needle)
-                && entry.as_bytes().get(needle.len()) == Some(&b'-'))
+            || (entry.starts_with(needle) && entry.as_bytes().get(needle.len()) == Some(&b'-'))
     })
 }

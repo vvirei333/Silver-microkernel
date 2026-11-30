@@ -29,9 +29,9 @@ use crate::{console, exceptions, gicv3, memory, platform, scheduler, timer};
 
 /// Non-secure physical timer PPI used when no device tree names one.
 ///
-/// QEMU virt and SM8650 use PPI 14 (INTID 30); SM6225/khaje wires the ARMv8
-/// timer as PPI 2 (INTID 18). A tree with an `arm,armv8-timer` node wins over
-/// both: `driver_resources` binds the INTID and `set_timer_irq` applies it.
+/// QEMU virt uses PPI 14 (INTID 30); SM6225/khaje wires the ARMv8 timer as
+/// PPI 2 (INTID 18). A tree with an `arm,armv8-timer` node wins over both:
+/// `driver_resources` binds the INTID and `set_timer_irq` applies it.
 #[cfg(feature = "fog")]
 const DEFAULT_TIMER_IRQ: u32 = 18;
 #[cfg(not(feature = "fog"))]
@@ -176,10 +176,7 @@ pub fn init() {
 
     // The timer PPI is a banked interrupt (INTID < 32): its enable bit is
     // per-CPU, so it is enabled in `cpu_init`, not here.
-    write8(
-        dist() + GICD_IPRIORITYR + timer_irq() as usize,
-        0xA0,
-    );
+    write8(dist() + GICD_IPRIORITYR + timer_irq() as usize, 0xA0);
 
     let config_offset = GICD_ICFGR + (timer_irq() as usize / 16) * 4;
     let config_shift = (timer_irq() as usize % 16) * 2;
@@ -290,10 +287,7 @@ pub fn send_sgi_all_but_self(intid: u32) {
         gicv3::send_sgi_all_but_self(intid);
         return;
     }
-    write32(
-        dist() + GICD_SGIR,
-        (0b01_u32 << 24) | (intid & 0x0F),
-    );
+    write32(dist() + GICD_SGIR, (0b01_u32 << 24) | (intid & 0x0F));
 }
 
 /// Signals `intid` to the PE with this affinity value. GICv2 targets CPUs by
@@ -352,21 +346,13 @@ pub fn mask_irq(intid: u32) -> bool {
 /// same interrupt again, so only a finite number of attempts is permitted
 /// before the exception path halts the machine.
 pub fn note_unknown_irq(intid: u32, masked: bool) -> bool {
-    // The tablet diagnostic path logs a fixed string without the numeric ID.
-    #[cfg(feature = "tablet")]
-    let _ = intid;
     if masked {
         UNMASKABLE_STREAK.store(0, Ordering::Relaxed);
         let seen = UNKNOWN_LOG_COUNT.fetch_add(1, Ordering::Relaxed);
         if seen < UNKNOWN_LOG_LIMIT {
-            #[cfg(feature = "tablet")]
-            crate::ram_log::log("IRQ: masked unbound INTID");
-            #[cfg(not(feature = "tablet"))]
-            {
-                console::write_str("IRQ: masked unbound INTID ");
-                console::write_hex_u64(u64::from(intid));
-                console::write_str("\r\n");
-            }
+            console::write_str("IRQ: masked unbound INTID ");
+            console::write_hex_u64(u64::from(intid));
+            console::write_str("\r\n");
         }
         return true;
     }
@@ -376,14 +362,9 @@ pub fn note_unknown_irq(intid: u32, masked: bool) -> bool {
     // Log the first failure and the final one; the middle attempts would
     // otherwise produce a short but pointless burst.
     if streak == 1 || halt {
-        #[cfg(feature = "tablet")]
-        crate::ram_log::log("IRQ: unbound INTID cannot be masked");
-        #[cfg(not(feature = "tablet"))]
-        {
-            console::write_str("IRQ: unbound INTID cannot be masked ");
-            console::write_hex_u64(u64::from(intid));
-            console::write_str("\r\n");
-        }
+        console::write_str("IRQ: unbound INTID cannot be masked ");
+        console::write_hex_u64(u64::from(intid));
+        console::write_str("\r\n");
     }
     !halt
 }

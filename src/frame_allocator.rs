@@ -181,8 +181,6 @@ pub fn run_user_reserve_selftest() -> bool {
     }
 
     let ok = policy_ok && normal_ok && refused && kernel_ok && restored_ok;
-    // The tablet has no proven console; keep the check, skip the writes there.
-    #[cfg(not(feature = "tablet"))]
     if ok {
         crate::console::write_str("MEM RESERVE PASS (free=");
         crate::console::write_dec_u64(free as u64);
@@ -190,7 +188,6 @@ pub fn run_user_reserve_selftest() -> bool {
         crate::console::write_dec_u64(reserve as u64);
         crate::console::write_str(")\r\n");
     }
-    #[cfg(not(feature = "tablet"))]
     if !ok {
         crate::console::write_str("MEM RESERVE FAIL (free=");
         crate::console::write_dec_u64(free as u64);

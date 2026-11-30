@@ -206,12 +206,8 @@ fn fill_seed(out: &mut [u8; 32]) {
         }
         core::hint::black_box(work);
         let after = cycle_counter();
-        accumulator[(round & 3) as usize] ^= mix(
-            after
-                .wrapping_sub(before)
-                .rotate_left((round & 63) as u32)
-                ^ round,
-        );
+        accumulator[(round & 3) as usize] ^=
+            mix(after.wrapping_sub(before).rotate_left((round & 63) as u32) ^ round);
     }
     for slot in accumulator.iter_mut() {
         if let Some(sample) = rndr() {

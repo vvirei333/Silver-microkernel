@@ -166,9 +166,7 @@ static FILE_OBJECTS: crate::smp::SpinLock<Vec<FileObjectEntry>> =
 /// the last mapping; shadow reclaim must exclude the cache reference.
 fn file_cache_holds(base: &Arc<crate::smp::SpinLock<VmObject>>) -> bool {
     let cache = FILE_OBJECTS.lock();
-    cache
-        .iter()
-        .any(|entry| Arc::ptr_eq(&entry.object, base))
+    cache.iter().any(|entry| Arc::ptr_eq(&entry.object, base))
 }
 
 fn file_cache_page_count(cache: &[FileObjectEntry]) -> usize {
@@ -440,7 +438,6 @@ pub(super) fn run_file_cache_eviction_selftest() -> bool {
         before && !after && content_ok
     };
     let ok = pages_ok && entries_ok && dirty_ok && coherent_ok;
-    #[cfg(not(feature = "tablet"))]
     {
         crate::console::write_str(if ok {
             "FILE CACHE EVICT PASS (pages=4 entries=3)\r\n"
@@ -619,9 +616,7 @@ impl MmapRegion {
                     .pages
                     .range(first..last)
                     .filter(|(&key, _)| object.dirty.contains(&key))
-                    .map(|(&key, _)| {
-                        (key, object.versions.get(&key).copied().unwrap_or(0))
-                    })
+                    .map(|(&key, _)| (key, object.versions.get(&key).copied().unwrap_or(0)))
                     .collect(),
             )
         };
@@ -1083,7 +1078,11 @@ impl Task {
                 Personality::Linux => linux_image
                     .as_ref()
                     .map(|image| linux_auxv(AuxvImage::linux(image)))
-                    .or_else(|| image.as_ref().map(|image| linux_auxv(AuxvImage::native(image))))
+                    .or_else(|| {
+                        image
+                            .as_ref()
+                            .map(|image| linux_auxv(AuxvImage::native(image)))
+                    })
                     .unwrap_or_default(),
                 Personality::Native => Vec::new(),
             };
@@ -1161,7 +1160,8 @@ impl Task {
             (MemoryRegion::new(0, 0), 0)
         };
 
-        let Some((private_page, private_page_generation)) = frame_allocator::alloc_user_page_tagged()
+        let Some((private_page, private_page_generation)) =
+            frame_allocator::alloc_user_page_tagged()
         else {
             if !user_stack.is_empty() {
                 frame_allocator::free_contiguous_pages_tagged(
@@ -1278,20 +1278,12 @@ impl Task {
             // the range the DT/platform assigned to it, as a self capability
             // with a region. `map_phys` requires this for non-DMA addresses.
             if let Some(range) = crate::driver_resources::mmio_range(program) {
-                cap_table.insert_region(
-                    id,
-                    capability::CAP_MMIO,
-                    Some((range.base, range.size)),
-                );
+                cap_table.insert_region(id, capability::CAP_MMIO, Some((range.base, range.size)));
             }
             // The IRQ grant is node-scoped too: `(intid, 1)`. The QEMU UART
             // gets 33; a DT-bound UART gets whatever its `interrupts` says.
             if let Some(intid) = crate::driver_resources::irq(program) {
-                cap_table.insert_region(
-                    id,
-                    capability::CAP_IRQ,
-                    Some((u64::from(intid), 1)),
-                );
+                cap_table.insert_region(id, capability::CAP_IRQ, Some((u64::from(intid), 1)));
             }
         }
 
@@ -1300,7 +1292,10 @@ impl Task {
             && argv
                 .first()
                 .map(|argument| {
-                    let name = argument.rsplit(|byte| *byte == b'/').next().unwrap_or(argument);
+                    let name = argument
+                        .rsplit(|byte| *byte == b'/')
+                        .next()
+                        .unwrap_or(argument);
                     name == b"init"
                 })
                 .unwrap_or(false);
@@ -1556,8 +1551,7 @@ impl Task {
         lazy: bool,
         shared_object: bool,
     ) -> Option<usize> {
-        let (virtual_address, page_count, span) =
-            self.mmap_prepare(length, prot, fixed, lazy)?;
+        let (virtual_address, page_count, span) = self.mmap_prepare(length, prot, fixed, lazy)?;
         if lazy {
             let region = MmapRegion {
                 virtual_address,
@@ -1714,8 +1708,7 @@ impl Task {
         if file_page > u32::MAX as usize {
             return None;
         }
-        let (virtual_address, page_count, span) =
-            self.mmap_prepare(length, prot, fixed, true)?;
+        let (virtual_address, page_count, span) = self.mmap_prepare(length, prot, fixed, true)?;
         // The object is keyed by absolute file page, not mapping-relative
         // page: two mappings of the same file at different offsets then share
         // the cached pages they overlap. `base_bias` shifts a region offset
@@ -1763,8 +1756,7 @@ impl Task {
     where
         F: FnMut(usize, &mut [u8]) -> bool,
     {
-        let (virtual_address, page_count, span) =
-            self.mmap_prepare(length, prot, fixed, false)?;
+        let (virtual_address, page_count, span) = self.mmap_prepare(length, prot, fixed, false)?;
         let mut frames: Vec<(usize, u32)> = Vec::new();
         if frames.try_reserve(page_count).is_err() {
             self.release_frames(page_count);
@@ -1790,7 +1782,12 @@ impl Task {
             }
             for slot in 0..batch {
                 let Some((physical, generation)) = frame_allocator::alloc_user_page_tagged() else {
-                    self.abort_paged_mapping(virtual_address, index + slot, &mut frames, page_count);
+                    self.abort_paged_mapping(
+                        virtual_address,
+                        index + slot,
+                        &mut frames,
+                        page_count,
+                    );
                     return None;
                 };
                 unsafe {
@@ -1897,12 +1894,7 @@ impl Task {
             prot,
             fixed,
             None,
-            Some((
-                physical_start,
-                SharedMapping {
-                    owner: Some(owner),
-                },
-            )),
+            Some((physical_start, SharedMapping { owner: Some(owner) })),
             false,
             false,
         )
@@ -1921,8 +1913,15 @@ impl Task {
         const CODE: [u8; 12] = [
             0x68, 0x11, 0x80, 0xd2, 0x01, 0x00, 0x00, 0xd4, 0x00, 0x00, 0x20, 0xd4,
         ];
-        let address =
-            self.mmap_region(PAGE_SIZE, mmu::PROT_EXEC, None, Some(&CODE), None, false, false)?;
+        let address = self.mmap_region(
+            PAGE_SIZE,
+            mmu::PROT_EXEC,
+            None,
+            Some(&CODE),
+            None,
+            false,
+            false,
+        )?;
         self.signal_trampoline = Some(address);
         Some(address)
     }
@@ -2007,7 +2006,13 @@ impl Task {
         const WNR: u64 = 1 << 6;
         macro_rules! lazy_fail {
             ($reason:expr) => {{
-                crate::scheduler::lazy_fail_record(page, $reason, self.mem_frames, self.mmap_bytes, self.mmap_regions.len());
+                crate::scheduler::lazy_fail_record(
+                    page,
+                    $reason,
+                    self.mem_frames,
+                    self.mmap_bytes,
+                    self.mmap_regions.len(),
+                );
                 return false;
             }};
         }
@@ -2081,12 +2086,7 @@ impl Task {
                 .insert(offset, (physical, generation));
             #[cfg(feature = "gdb-stub")]
             if crate::debug::soft_page_is(page as u64) {
-                let _ = mmu::map_user_page_at(
-                    self.ttbr0,
-                    page,
-                    physical,
-                    prot & !mmu::PROT_WRITE,
-                );
+                let _ = mmu::map_user_page_at(self.ttbr0, page, physical, prot & !mmu::PROT_WRITE);
             }
             return true;
         }
@@ -2187,12 +2187,7 @@ impl Task {
                 .insert(offset, (physical, generation));
             #[cfg(feature = "gdb-stub")]
             if crate::debug::soft_page_is(page as u64) {
-                let _ = mmu::map_user_page_at(
-                    self.ttbr0,
-                    page,
-                    physical,
-                    prot & !mmu::PROT_WRITE,
-                );
+                let _ = mmu::map_user_page_at(self.ttbr0, page, physical, prot & !mmu::PROT_WRITE);
             }
             return true;
         }
@@ -2261,12 +2256,7 @@ impl Task {
         }
         #[cfg(feature = "gdb-stub")]
         if crate::debug::soft_page_is(page as u64) {
-            let _ = mmu::map_user_page_at(
-                self.ttbr0,
-                page,
-                physical,
-                prot & !mmu::PROT_WRITE,
-            );
+            let _ = mmu::map_user_page_at(self.ttbr0, page, physical, prot & !mmu::PROT_WRITE);
         }
         if private_target || base.is_none() {
             self.mmap_regions[index]
@@ -2290,14 +2280,8 @@ impl Task {
         let index2 = LAZY_OK_INDEX.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         unsafe {
             let ring = core::ptr::addr_of_mut!(LAZY_OK);
-            (*ring)[index2 % LAZY_OK_LEN] = [
-                page as u64,
-                prot,
-                physical as u64,
-                current_task_id(),
-                0,
-                0,
-            ];
+            (*ring)[index2 % LAZY_OK_LEN] =
+                [page as u64, prot, physical as u64, current_task_id(), 0, 0];
         }
         true
     }
@@ -2405,13 +2389,7 @@ impl Task {
                 let old_physical = old_override
                     .map(|(page, _)| page)
                     .unwrap_or(run.physical_start + index * PAGE_SIZE);
-                image_page = Some((
-                    run_index,
-                    index,
-                    key,
-                    old_override,
-                    old_physical,
-                ));
+                image_page = Some((run_index, index, key, old_override, old_physical));
             }
         }
         if let Some((run_index, index, key, old_override, old_physical)) = image_page {
@@ -2423,8 +2401,7 @@ impl Task {
                 cow_reason_set(b"img charge-fail");
                 return false;
             }
-            let Some((new_physical, new_generation)) =
-                frame_allocator::alloc_user_page_tagged()
+            let Some((new_physical, new_generation)) = frame_allocator::alloc_user_page_tagged()
             else {
                 if charged {
                     self.release_frames(1);
@@ -2469,12 +2446,8 @@ impl Task {
                 && crate::debug::soft_page_is(page as u64)
             {
                 let writable = mmu::PROT_READ | mmu::PROT_WRITE;
-                let _ = mmu::map_user_page_at(
-                    ttbr0,
-                    page,
-                    new_physical,
-                    writable & !mmu::PROT_WRITE,
-                );
+                let _ =
+                    mmu::map_user_page_at(ttbr0, page, new_physical, writable & !mmu::PROT_WRITE);
                 crate::debug::request_reprotect(
                     ttbr0 as u64,
                     page as u64,
@@ -2495,8 +2468,7 @@ impl Task {
             if charged && !self.charge_frames(1) {
                 return false;
             }
-            let Some((new_physical, new_generation)) =
-                frame_allocator::alloc_user_page_tagged()
+            let Some((new_physical, new_generation)) = frame_allocator::alloc_user_page_tagged()
             else {
                 if charged {
                     self.release_frames(1);
@@ -2510,13 +2482,7 @@ impl Task {
                     PAGE_SIZE,
                 );
             }
-            if !mmu::remap_user_pages_at(
-                ttbr0,
-                page,
-                new_physical,
-                1,
-                mmu::PROT_WRITE,
-            ) {
+            if !mmu::remap_user_pages_at(ttbr0, page, new_physical, 1, mmu::PROT_WRITE) {
                 frame_allocator::free_page_tagged(new_physical, new_generation);
                 if charged {
                     self.release_frames(1);
@@ -2526,7 +2492,8 @@ impl Task {
             if let Some((old_page, generation)) = old_override {
                 let _ = frame_allocator::free_page_tagged(old_page, generation);
             }
-            self.user_stack_cow.insert(key, (new_physical, new_generation));
+            self.user_stack_cow
+                .insert(key, (new_physical, new_generation));
             return true;
         }
 
@@ -2539,11 +2506,7 @@ impl Task {
                 return false;
             };
             if !mmu::remap_private_page(ttbr0, new_physical) {
-                frame_allocator::free_contiguous_pages_tagged(
-                    new_physical,
-                    1,
-                    new_generation,
-                );
+                frame_allocator::free_contiguous_pages_tagged(new_physical, 1, new_generation);
                 return false;
             }
             frame_allocator::free_contiguous_pages_tagged(old_physical, 1, old_generation);
@@ -2568,18 +2531,10 @@ impl Task {
                     1,
                     mmu::PROT_WRITE,
                 ) {
-                    frame_allocator::free_contiguous_pages_tagged(
-                        new_physical,
-                        1,
-                        new_generation,
-                    );
+                    frame_allocator::free_contiguous_pages_tagged(new_physical, 1, new_generation);
                     return false;
                 }
-                frame_allocator::free_contiguous_pages_tagged(
-                    old_physical,
-                    1,
-                    old_generation,
-                );
+                frame_allocator::free_contiguous_pages_tagged(old_physical, 1, old_generation);
                 self.heap_pages[index] = (new_physical, new_generation);
                 return true;
             }
@@ -2612,8 +2567,7 @@ impl Task {
                     return false;
                 }
                 frame_allocator::free_page_tagged(old_physical, old_generation);
-                self.mmap_regions[region_index].frames[page_index] =
-                    (new_physical, new_generation);
+                self.mmap_regions[region_index].frames[page_index] = (new_physical, new_generation);
                 return true;
             }
             let page_index = (page - region.virtual_address) / PAGE_SIZE;
@@ -2747,8 +2701,8 @@ impl Task {
             if lazy {
                 // Only touched pages were ever charged; release exactly the
                 // frames inside the removed range.
-                let freed = self.mmap_regions[index]
-                    .free_pages_range(start_page as u32, count as u32);
+                let freed =
+                    self.mmap_regions[index].free_pages_range(start_page as u32, count as u32);
                 self.release_frames(freed);
             } else if paged {
                 // One frame at a time: that is how a file-backed segment was
@@ -2826,8 +2780,7 @@ impl Task {
                     if lazy {
                         let tail_start = (start_page + count) as u32;
                         tail.pages = self.mmap_regions[index].take_pages_from(tail_start);
-                        tail.charged_base =
-                            self.mmap_regions[index].take_charged_from(tail_start);
+                        tail.charged_base = self.mmap_regions[index].take_charged_from(tail_start);
                         tail.base_bias = tail.base_bias.saturating_add(tail_start);
                         if let Some((_, file_offset)) = tail.file.as_mut() {
                             *file_offset += tail_start as usize * PAGE_SIZE;
@@ -2875,7 +2828,10 @@ impl Task {
         if length == 0 {
             return true;
         }
-        let Some(span) = length.checked_add(PAGE_SIZE - 1).map(|v| v & !(PAGE_SIZE - 1)) else {
+        let Some(span) = length
+            .checked_add(PAGE_SIZE - 1)
+            .map(|v| v & !(PAGE_SIZE - 1))
+        else {
             return false;
         };
         let Some(end) = address.checked_add(span) else {
@@ -2929,8 +2885,7 @@ impl Task {
             while cursor < end {
                 let mut next = 0;
                 for region in &self.mmap_regions {
-                    let region_end =
-                        region.virtual_address + region.page_count * PAGE_SIZE;
+                    let region_end = region.virtual_address + region.page_count * PAGE_SIZE;
                     if cursor >= region.virtual_address && cursor < region_end {
                         next = region_end;
                         break;
@@ -2948,8 +2903,7 @@ impl Task {
             let mut splits = 0;
             for boundary in [address, end] {
                 if self.mmap_regions.iter().any(|region| {
-                    let region_end =
-                        region.virtual_address + region.page_count * PAGE_SIZE;
+                    let region_end = region.virtual_address + region.page_count * PAGE_SIZE;
                     region.virtual_address < boundary && boundary < region_end
                 }) {
                     splits += 1;
@@ -2966,10 +2920,7 @@ impl Task {
                 if region.virtual_address < address || region_end > end {
                     continue;
                 }
-                if prot & mmu::PROT_WRITE != 0
-                    && region.file_shared
-                    && !region.file_may_write
-                {
+                if prot & mmu::PROT_WRITE != 0 && region.file_shared && !region.file_may_write {
                     // A shared mapping of a file opened read-only cannot
                     // gain write later, just as Linux refuses VM_MAYWRITE.
                     return false;
@@ -3084,8 +3035,7 @@ impl Task {
         if self.mmap_regions.len() >= MAX_MMAP_REGIONS {
             return false;
         }
-        let offset_pages =
-            (address - self.mmap_regions[index].virtual_address) / PAGE_SIZE;
+        let offset_pages = (address - self.mmap_regions[index].virtual_address) / PAGE_SIZE;
         let mut tail = self.mmap_regions[index].clone();
         tail.virtual_address = address;
         tail.page_count = self.mmap_regions[index].page_count - offset_pages;

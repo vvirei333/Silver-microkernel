@@ -41,14 +41,7 @@ pub const FD_ALL: u32 =
     FD_READ | FD_WRITE | FD_SEEK | FD_FSTAT | FD_READDIR | FD_LOOKUP | FD_TRUNCATE;
 
 fn file_rights(writable: bool) -> u32 {
-    FD_READ
-        | FD_SEEK
-        | FD_FSTAT
-        | if writable {
-            FD_WRITE | FD_TRUNCATE
-        } else {
-            0
-        }
+    FD_READ | FD_SEEK | FD_FSTAT | if writable { FD_WRITE | FD_TRUNCATE } else { 0 }
 }
 
 const fn dir_rights() -> u32 {
@@ -808,7 +801,11 @@ impl Vfs {
     /// Resolves an absolute normalized path to `(mount index, suffix)`.
     /// The root mount always matches, so this cannot fail.
     fn resolve(&self, path: &str) -> (usize, String) {
-        let points: Vec<&str> = self.mounts.iter().map(|mount| mount.point.as_str()).collect();
+        let points: Vec<&str> = self
+            .mounts
+            .iter()
+            .map(|mount| mount.point.as_str())
+            .collect();
         match mount_match(&points, path) {
             Some((index, relative)) => (index, String::from(relative)),
             // Unreachable while the root mount exists; fail closed to the root.
@@ -852,9 +849,11 @@ impl Vfs {
         in_use: impl FnOnce(&str) -> bool,
     ) -> Result<(), ()> {
         let resolved = resolve_path(cwd, path)?;
-        if self.mounts.iter().any(|mount| {
-            mount.point != "/" && crate::vfs::path_is_under(&mount.point, &resolved)
-        }) {
+        if self
+            .mounts
+            .iter()
+            .any(|mount| mount.point != "/" && crate::vfs::path_is_under(&mount.point, &resolved))
+        {
             return Err(());
         }
         if in_use(&resolved) {
@@ -882,7 +881,9 @@ impl Vfs {
         if source_mount != destination_mount {
             return Err(());
         }
-        let is_directory = self.mounts[source_mount].fs.is_directory(&source_relative)?;
+        let is_directory = self.mounts[source_mount]
+            .fs
+            .is_directory(&source_relative)?;
         // Never rename a mount point itself, and never move a directory that
         // contains a mount point: otherwise the mount stays registered under
         // the old path and becomes unreachable (or aliases the new tree).
@@ -934,9 +935,11 @@ impl Vfs {
         if source_mount != destination_mount {
             return Err(());
         }
-        if self.mounts.iter().any(|mount| {
-            mount.point == source || mount.point == destination
-        }) {
+        if self
+            .mounts
+            .iter()
+            .any(|mount| mount.point == source || mount.point == destination)
+        {
             return Err(());
         }
         if self
@@ -1064,7 +1067,10 @@ impl Vfs {
     }
 
     fn open_count(&self, owner: u64) -> usize {
-        self.open_files.iter().filter(|file| file.owner == owner).count()
+        self.open_files
+            .iter()
+            .filter(|file| file.owner == owner)
+            .count()
     }
 
     fn open_total(&self) -> usize {
@@ -1101,13 +1107,7 @@ impl Vfs {
     /// only after `consume` succeeded. A copyout fault or a short/error path
     /// therefore leaves the descriptor unchanged, so the caller can retry the
     /// exact same bytes.
-    fn read_with<F>(
-        &mut self,
-        owner: u64,
-        fd: u64,
-        limit: usize,
-        consume: F,
-    ) -> Result<usize, ()>
+    fn read_with<F>(&mut self, owner: u64, fd: u64, limit: usize, consume: F) -> Result<usize, ()>
     where
         F: FnOnce(&[u8]) -> Result<(), ()>,
     {
@@ -1185,9 +1185,7 @@ impl Vfs {
         first_page: u32,
         versions: &[u64],
     ) -> Result<usize, ()> {
-        if !crate::scheduler::file_cache_writeback_allowed(
-            path, object_id, first_page, versions,
-        ) {
+        if !crate::scheduler::file_cache_writeback_allowed(path, object_id, first_page, versions) {
             return Ok(bytes.len());
         }
         self.write_path_at(path, offset, bytes)
@@ -1237,9 +1235,7 @@ impl Vfs {
         }
         let path = self.open_files[index].path.clone();
         let (mount, relative) = self.resolve(&path);
-        let result = self.mounts[mount]
-            .fs
-            .truncate(&relative, length as usize);
+        let result = self.mounts[mount].fs.truncate(&relative, length as usize);
         if result.is_ok() {
             crate::scheduler::invalidate_file_cache(&path);
         }
@@ -1257,9 +1253,10 @@ impl Vfs {
         let path = self.open_files[index].path.clone();
         let append = self.open_files[index].append;
         let (mount, relative) = self.resolve(&path);
-        let (written, new_offset) = self.mounts[mount]
-            .fs
-            .write_at(&relative, offset as usize, bytes, append)?;
+        let (written, new_offset) =
+            self.mounts[mount]
+                .fs
+                .write_at(&relative, offset as usize, bytes, append)?;
         let start = if append {
             new_offset.saturating_sub(written)
         } else {
@@ -1385,10 +1382,7 @@ impl Vfs {
 
     fn advance_dir_fd(&mut self, owner: u64, fd: u64, count: usize) -> Result<(), ()> {
         let index = self.require_right(owner, fd, FD_READDIR)?;
-        let new_offset = self.open_files[index]
-            .offset
-            .checked_add(count)
-            .ok_or(())?;
+        let new_offset = self.open_files[index].offset.checked_add(count).ok_or(())?;
         self.open_files[index].offset = new_offset;
         Ok(())
     }
@@ -1419,9 +1413,7 @@ impl Vfs {
         if self.mounts[mount].fs.len(&relative)? > MAX_FILE_BYTES {
             return Err(());
         }
-        self.mounts[mount]
-            .fs
-            .read_at(&relative, 0, MAX_FILE_BYTES)
+        self.mounts[mount].fs.read_at(&relative, 0, MAX_FILE_BYTES)
     }
 
     /// Length lookup used by the syscall layer to reject an oversized `run`
@@ -1691,9 +1683,7 @@ pub fn write_path_at_checked(
     first_page: u32,
     versions: &[u64],
 ) -> Result<usize, ()> {
-    with_vfs(|vfs| {
-        vfs.write_path_at_checked(path, offset, bytes, object_id, first_page, versions)
-    })
+    with_vfs(|vfs| vfs.write_path_at_checked(path, offset, bytes, object_id, first_page, versions))
 }
 
 pub fn write(owner: u64, fd: u64, bytes: &[u8]) -> Result<usize, ()> {
@@ -1740,11 +1730,7 @@ pub fn fd_path(owner: u64, fd: u64) -> Option<String> {
     with_vfs(|vfs| vfs.fd_path(owner, fd))
 }
 
-pub fn dir_entries_from_fd(
-    owner: u64,
-    fd: u64,
-    max: usize,
-) -> Result<(Vec<DirEntry>, usize), ()> {
+pub fn dir_entries_from_fd(owner: u64, fd: u64, max: usize) -> Result<(Vec<DirEntry>, usize), ()> {
     with_vfs(|vfs| vfs.dir_entries_from_fd(owner, fd, max))
 }
 
@@ -1931,7 +1917,8 @@ fn rel_components(path: &str) -> Result<Vec<&str>, ()> {
             _ => return Err(()),
         }
     }
-    if !result.is_empty() && result.iter().map(|name| name.len() + 1).sum::<usize>() > MAX_PATH_LEN {
+    if !result.is_empty() && result.iter().map(|name| name.len() + 1).sum::<usize>() > MAX_PATH_LEN
+    {
         return Err(());
     }
     Ok(result)
@@ -1986,7 +1973,6 @@ pub use silver_microkernel::{mount_match, path_is_under};
 /// global VFS (mount, nested mount, longest-prefix resolution, conflicts,
 /// unknown filesystem, open-file pinning, unmount and compatibility of the
 /// pre-existing operations). Best-effort cleanup runs even on failure.
-#[cfg(not(feature = "tablet"))]
 pub fn run_self_test() {
     let mut stage = 0_u32;
     let passed = self_test_inner(&mut stage);
@@ -2007,7 +1993,6 @@ pub fn run_self_test() {
     }
 }
 
-#[cfg(not(feature = "tablet"))]
 fn self_test_inner(stage: &mut u32) -> bool {
     *stage = 1;
     if mkdir("/", "/tmp/vfs_selftest").is_err() {
@@ -2047,10 +2032,12 @@ fn self_test_inner(stage: &mut u32) -> bool {
         Ok(fd) => fd,
         Err(_) => return false,
     };
-    if truncate_zero(0, readonly).is_ok() || truncate_zero(0, writable).is_err()
+    if truncate_zero(0, readonly).is_ok()
+        || truncate_zero(0, writable).is_err()
         || read_file("/", "/tmp/vfs_selftest/file").ok().as_deref() != Some(&[])
         || write(0, writable, b"hello").is_err()
-        || close(0, writable).is_err() || close(0, readonly).is_err()
+        || close(0, writable).is_err()
+        || close(0, readonly).is_err()
     {
         return false;
     }
@@ -2109,9 +2096,7 @@ fn self_test_inner(stage: &mut u32) -> bool {
         return false;
     }
     *stage = 70;
-    if limit_fd_rights(0, capsicum_fd, 0x8000_0000).is_ok()
-        || close(0, capsicum_fd).is_err()
-    {
+    if limit_fd_rights(0, capsicum_fd, 0x8000_0000).is_ok() || close(0, capsicum_fd).is_err() {
         return false;
     }
     *stage = 7;
@@ -2138,7 +2123,10 @@ fn self_test_inner(stage: &mut u32) -> bool {
     close_task(102);
     *stage = 8;
     if mkdir("/", "/tmp/vfs_selftest/sub").is_err()
-        || mount("/", "/tmp/vfs_selftest/sub", "ramfs", "selftest", 0, |_| false).is_err()
+        || mount("/", "/tmp/vfs_selftest/sub", "ramfs", "selftest", 0, |_| {
+            false
+        })
+        .is_err()
         || create("/", "/tmp/vfs_selftest/sub/nested").is_err()
     {
         return false;

@@ -42,8 +42,8 @@ static NET_SERVER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/net_ser
 static UTILS_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/utils.elf"));
 /// The fog image is console-only and its relocation proof has a 3.5 MiB
 /// source/destination gap. The litehtml-linked browser is ~3 MB, so embedding
-/// it would make the relocated image overlap its own source. QEMU and tablet
-/// builds still carry it.
+/// it would make the relocated image overlap its own source. QEMU builds
+/// still carry it.
 #[cfg(not(feature = "fog"))]
 static WOLFSER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wolfser.elf"));
 static SECPROBE_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/secprobe.elf"));

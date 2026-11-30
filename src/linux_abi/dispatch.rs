@@ -1,9 +1,9 @@
-use super::*;
 use super::cap::{cap_denies_cwd, silver_cap};
 use super::fs::*;
 use super::ipc::*;
 use super::memory::*;
 use super::process::*;
+use super::*;
 
 /// Private Silver extension: op 0 enter capability mode, 1 limit fd rights,
 /// 2 read fd rights. Not part of the Linux ABI.
@@ -225,10 +225,15 @@ fn dispatch_inner(
         SYS_WRITEV => linux_writev(args[0], args[1], args[2]),
         SYS_READV => linux_readv(args[0], args[1], args[2]),
         SYS_SENDFILE => linux_sendfile(args[0], args[1], args[2], args[3]),
-        SYS_COPY_FILE_RANGE => linux_copy_file_range(
-            args[0], args[1], args[2], args[3], args[4], args[5],
-        ),
-        SYS_READ => finish(linux_fd::read(scheduler::current_task_id(), args[0], args[1], args[2])),
+        SYS_COPY_FILE_RANGE => {
+            linux_copy_file_range(args[0], args[1], args[2], args[3], args[4], args[5])
+        }
+        SYS_READ => finish(linux_fd::read(
+            scheduler::current_task_id(),
+            args[0],
+            args[1],
+            args[2],
+        )),
         SYS_OPENAT => linux_openat(args[0], args[1], args[2], args[3]),
         SYS_EPOLL_CREATE1 => linux_epoll_create(args[0]),
         SYS_EPOLL_CTL => linux_epoll_ctl(args[0], args[1], args[2], args[3]),
@@ -243,14 +248,9 @@ fn dispatch_inner(
             args[1] & 0x800 != 0,
         )),
         SYS_MEMFD_CREATE => finish(linux_fd::memfd(scheduler::current_task_id())),
-        SYS_FTRUNCATE => finish(
-            linux_fd::truncate(
-                scheduler::current_task_id(),
-                args[0],
-                args[1],
-            )
-            .map(|_| 0),
-        ),
+        SYS_FTRUNCATE => {
+            finish(linux_fd::truncate(scheduler::current_task_id(), args[0], args[1]).map(|_| 0))
+        }
         SYS_FALLOCATE => {
             if args[1] != 0 {
                 errno(ENOSYS)
@@ -268,11 +268,7 @@ fn dispatch_inner(
         }
         SYS_FUTEX => linux_futex(args[0], args[1], args[2], args[3]),
         SYS_PIPE2 => linux_pipe2(args[0], args[1]),
-        SYS_POLL => finish(linux_poll(
-            args[0],
-            args[1],
-            args[2] as i32 as i64,
-        )),
+        SYS_POLL => finish(linux_poll(args[0], args[1], args[2] as i32 as i64)),
         SYS_PPOLL => finish(linux_ppoll(args[0], args[1], args[2])),
         SYS_CLOSE => finish(linux_fd::close(scheduler::current_task_id(), args[0]).map(|_| 0)),
         SYS_PREAD64 => linux_pread(args[0], args[1], args[2], args[3]),
@@ -298,7 +294,9 @@ fn dispatch_inner(
         SYS_RENAMEAT => linux_renameat(args[0], args[1], args[2], args[3], 0),
         SYS_RENAMEAT2 => linux_renameat(args[0], args[1], args[2], args[3], args[4]),
         SYS_IOCTL => linux_ioctl(args[0], args[1], args[2]),
-        SYS_FSTAT => finish(linux_fd::fstat(scheduler::current_task_id(), args[0], args[1]).map(|_| 0)),
+        SYS_FSTAT => {
+            finish(linux_fd::fstat(scheduler::current_task_id(), args[0], args[1]).map(|_| 0))
+        }
         SYS_NEWFSTATAT => linux_newfstatat(args[0], args[1], args[2], args[3]),
         SYS_STATX => linux_statx(args[0], args[1], args[2], args[3], args[4]),
         SYS_FCHMOD | SYS_FCHOWN => linux_fchmod(args[0]),
@@ -309,7 +307,11 @@ fn dispatch_inner(
         // The Linux root already is the SFS mount; a chroot cannot narrow it
         // further because every path is mapped onto `/sfs`.
         SYS_CHROOT => {
-            if cap_denies_cwd() { errno(EPERM) } else { 0 }
+            if cap_denies_cwd() {
+                errno(EPERM)
+            } else {
+                0
+            }
         }
         SYS_PIVOT_ROOT => errno(ENOSYS),
         SYS_SETSID => scheduler::current_tgid(),
@@ -327,7 +329,11 @@ fn dispatch_inner(
         }
         SYS_FSTATFS => linux_fstatfs(args[0], args[1]),
         SYS_UTIMENSAT => {
-            if cap_denies_cwd() { errno(EPERM) } else { 0 }
+            if cap_denies_cwd() {
+                errno(EPERM)
+            } else {
+                0
+            }
         }
         SYS_FACCESSAT2 => linux_faccessat(args[0], args[1], args[2]),
         SYS_FACCESSAT => linux_faccessat(args[0], args[1], args[2]),
@@ -450,9 +456,9 @@ fn dispatch_inner(
         SYS_FLOCK => linux_flock(args[0], args[1]),
         SYS_SOCKET => linux_socket(args[0], args[1], args[2]),
         SYS_BIND => linux_bind(args[0], args[1], args[2]),
-        SYS_LISTEN => finish(
-            linux_fd::listen(scheduler::current_task_id(), args[0], args[1]).map(|_| 0),
-        ),
+        SYS_LISTEN => {
+            finish(linux_fd::listen(scheduler::current_task_id(), args[0], args[1]).map(|_| 0))
+        }
         SYS_CONNECT => linux_connect(args[0], args[1], args[2]),
         SYS_ACCEPT => linux_accept(args[0], args[1], args[2], 0),
         SYS_ACCEPT4 => linux_accept(args[0], args[1], args[2], args[3]),

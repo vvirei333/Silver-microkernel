@@ -1,6 +1,6 @@
-use super::*;
-use super::table::*;
 use super::kernel::*;
+use super::table::*;
+use super::*;
 
 // ---------------------------------------------------------------------------
 // Per-task user address spaces
@@ -29,9 +29,9 @@ pub fn create_task_space(
     image: Option<&crate::elf::LoadedImage>,
     cow: bool,
 ) -> Option<(usize, TableToken)> {
-    if image.is_some_and(|image| {
-        image.page_count == 0 || image.page_count > ENTRIES * IMAGE_L3_TABLES
-    }) {
+    if image
+        .is_some_and(|image| image.page_count == 0 || image.page_count > ENTRIES * IMAGE_L3_TABLES)
+    {
         return None;
     }
     let Some(asid) = alloc_asid() else {
@@ -149,8 +149,16 @@ pub fn create_task_space(
         if user_stack_start != 0 {
             // The stack block lives in its own L2 above the first 1 GiB: the
             // mmap window below stays wide (see USER_STACK_GUARD_VA).
-            write_entry(l1_user, USER_STACK_L1_INDEX, l2_stack_high as u64 | DESC_TABLE);
-            write_entry(l2_stack_high, USER_STACK_L2_INDEX, l3_stack as u64 | DESC_TABLE);
+            write_entry(
+                l1_user,
+                USER_STACK_L1_INDEX,
+                l2_stack_high as u64 | DESC_TABLE,
+            );
+            write_entry(
+                l2_stack_high,
+                USER_STACK_L2_INDEX,
+                l3_stack as u64 | DESC_TABLE,
+            );
             // Slot 0 remains zero: that is the guard page below the stack.
             for index in 0..USER_STACK_PAGES {
                 let physical = user_stack_start + index * GRANULE;
@@ -278,7 +286,9 @@ pub(super) fn map_user_heap_pages_inner(
     };
     if count == 0
         || last > USER_HEAP_MAX_PAGES
-        || physical_pages.iter().any(|physical| physical % GRANULE != 0)
+        || physical_pages
+            .iter()
+            .any(|physical| physical % GRANULE != 0)
     {
         return false;
     }
@@ -368,7 +378,15 @@ pub fn map_user_pages_at(
     page_count: usize,
     prot: u64,
 ) -> bool {
-    map_user_pages_at_inner(ttbr0, virtual_address, physical_start, page_count, prot, true, false)
+    map_user_pages_at_inner(
+        ttbr0,
+        virtual_address,
+        physical_start,
+        page_count,
+        prot,
+        true,
+        false,
+    )
 }
 
 /// Maps frames that already contain live data (a forked child's shared COW
@@ -381,7 +399,15 @@ pub fn map_shared_user_pages_at(
     page_count: usize,
     prot: u64,
 ) -> bool {
-    map_user_pages_at_inner(ttbr0, virtual_address, physical_start, page_count, prot, false, true)
+    map_user_pages_at_inner(
+        ttbr0,
+        virtual_address,
+        physical_start,
+        page_count,
+        prot,
+        false,
+        true,
+    )
 }
 
 /// Maps frames that already contain live data and are owned by another
@@ -395,7 +421,15 @@ pub fn map_shared_writable_pages_at(
     page_count: usize,
     prot: u64,
 ) -> bool {
-    map_user_pages_at_inner(ttbr0, virtual_address, physical_start, page_count, prot, false, false)
+    map_user_pages_at_inner(
+        ttbr0,
+        virtual_address,
+        physical_start,
+        page_count,
+        prot,
+        false,
+        false,
+    )
 }
 
 /// Maps one frame that already holds live data at `virtual_address`.
@@ -404,12 +438,7 @@ pub fn map_shared_writable_pages_at(
 /// satisfied by one contiguous run), so they cannot use
 /// [`map_user_pages_at`]. The frame is not cleared: the caller filled it from
 /// the file before publishing the descriptor.
-pub fn map_user_page_at(
-    ttbr0: usize,
-    virtual_address: usize,
-    physical: usize,
-    prot: u64,
-) -> bool {
+pub fn map_user_page_at(ttbr0: usize, virtual_address: usize, physical: usize, prot: u64) -> bool {
     map_user_pages_at_inner(ttbr0, virtual_address, physical, 1, prot, false, false)
 }
 
@@ -459,7 +488,9 @@ pub(super) fn map_user_pages_at_inner(
             let l1_entry = read_entry(l1_user, l1_index);
             let l2_user = if l1_entry == 0 {
                 let Some(table) = alloc_registered_table(root) else {
-                    if done != 0 { unmap_user_pages_at(ttbr0, virtual_address, done); }
+                    if done != 0 {
+                        unmap_user_pages_at(ttbr0, virtual_address, done);
+                    }
                     finish_table_changes_for(ttbr0);
                     return false;
                 };
@@ -469,7 +500,9 @@ pub(super) fn map_user_pages_at_inner(
             } else if l1_entry & DESC_TABLE == DESC_TABLE {
                 descriptor_address(l1_entry) as usize
             } else {
-                if done != 0 { unmap_user_pages_at(ttbr0, virtual_address, done); }
+                if done != 0 {
+                    unmap_user_pages_at(ttbr0, virtual_address, done);
+                }
                 finish_table_changes_for(ttbr0);
                 return false;
             };
@@ -556,12 +589,7 @@ pub(super) fn map_user_pages_at_inner(
 /// the only user and relies on that contract to prove the invalidation really
 /// crosses the inner-shareable domain.
 #[cfg(feature = "smp-selftest")]
-pub fn replace_user_page(
-    ttbr0: usize,
-    virtual_address: usize,
-    physical: usize,
-    prot: u64,
-) -> bool {
+pub fn replace_user_page(ttbr0: usize, virtual_address: usize, physical: usize, prot: u64) -> bool {
     if virtual_address % GRANULE != 0 || physical % GRANULE != 0 {
         return false;
     }
@@ -578,7 +606,9 @@ pub fn replace_user_page(
     unsafe {
         let l1_user = follow_table(root, 0);
         let l1_entry = read_entry(l1_user, (virtual_address >> 30) & (ENTRIES - 1));
-        if l1_entry & DESC_TABLE != DESC_TABLE { return false; }
+        if l1_entry & DESC_TABLE != DESC_TABLE {
+            return false;
+        }
         let l2_user = descriptor_address(l1_entry) as usize;
         let l2_index = (virtual_address >> 21) & (ENTRIES - 1);
         let l3_index = (virtual_address >> 12) & 0x1FF;
@@ -732,10 +762,7 @@ pub fn protect_user_pages_at_lenient(
 /// Makes every `Cow` page in a shared image read-only in `ttbr0`. Text and
 /// read-only pages are already immutable.
 #[cfg(feature = "linux-abi")]
-pub fn protect_cow_image(
-    ttbr0: usize,
-    image: &crate::linux_elf::LinuxImage,
-) -> bool {
+pub fn protect_cow_image(ttbr0: usize, image: &crate::linux_elf::LinuxImage) -> bool {
     for run in &image.runs {
         for (index, kind) in run.kinds.iter().enumerate() {
             if *kind == crate::elf::PageKind::Cow
@@ -926,7 +953,9 @@ pub fn unmap_user_pages_at_lenient(
             let va = virtual_address + index * GRANULE;
             let l1_index = (va >> 30) & (ENTRIES - 1);
             let l1_entry = read_entry(l1_user, l1_index);
-            if l1_entry & DESC_TABLE != DESC_TABLE { continue; }
+            if l1_entry & DESC_TABLE != DESC_TABLE {
+                continue;
+            }
             let l2_user = descriptor_address(l1_entry) as usize;
             let l2_index = (va >> 21) & (ENTRIES - 1);
             let l3_index = (va >> 12) & 0x1FF;
@@ -976,7 +1005,9 @@ pub fn unmap_user_pages_at(ttbr0: usize, virtual_address: usize, page_count: usi
         for index in 0..page_count {
             let va = virtual_address + index * GRANULE;
             let l1_entry = read_entry(l1_user, (va >> 30) & (ENTRIES - 1));
-            if l1_entry & DESC_TABLE != DESC_TABLE { return false; }
+            if l1_entry & DESC_TABLE != DESC_TABLE {
+                return false;
+            }
             let l2_user = descriptor_address(l1_entry) as usize;
             let l2_index = (va >> 21) & (ENTRIES - 1);
             let l3_index = (va >> 12) & 0x1FF;
@@ -1039,10 +1070,7 @@ pub fn unmap_user_pages_at(ttbr0: usize, virtual_address: usize, page_count: usi
 /// the pages installed by this call are unmapped again; tables allocated by it
 /// stay registered with the space and are reclaimed if the space is destroyed.
 #[cfg(feature = "linux-abi")]
-pub fn install_linux_run(
-    ttbr0: usize,
-    run: &crate::linux_elf::LinuxRun,
-) -> bool {
+pub fn install_linux_run(ttbr0: usize, run: &crate::linux_elf::LinuxRun) -> bool {
     let virtual_address = run.virtual_address;
     let physical_start = run.physical_start;
     let page_count = run.page_count;
@@ -1126,8 +1154,8 @@ pub fn install_linux_run(
             // data page mapped read-only at exec time, so its first write
             // faults into the logging path instead of passing silently.
             #[cfg(feature = "gdb-stub")]
-            let watched = crate::debug::soft_page_is(va as u64)
-                && kinds[index] == crate::elf::PageKind::Data;
+            let watched =
+                crate::debug::soft_page_is(va as u64) && kinds[index] == crate::elf::PageKind::Data;
             #[cfg(not(feature = "gdb-stub"))]
             let watched = false;
             if watched {
@@ -1584,11 +1612,7 @@ pub(super) fn map_user_pages(
                 rollback_user_pages(ttbr0, first_slot, written);
                 return None;
             };
-            write_entry(
-                table,
-                index,
-                descriptor(physical_start + written * GRANULE),
-            );
+            write_entry(table, index, descriptor(physical_start + written * GRANULE));
             clean_entry_line(table, index);
             written += 1;
         }
@@ -1755,7 +1779,9 @@ pub(super) fn destroy_task_space_inner(
         }
         SpaceRetire::OutOfMemory => {
             if diagnose {
-                crate::console::write_str("MMU: destroy refused, registry out of memory - leaked\r\n");
+                crate::console::write_str(
+                    "MMU: destroy refused, registry out of memory - leaked\r\n",
+                );
             }
             return false;
         }
@@ -1803,7 +1829,9 @@ pub fn user_physical_address(ttbr0: usize, virtual_address: usize) -> Option<usi
             return None;
         }
         let l1_entry = read_entry(l1_user, (virtual_address >> 30) & (ENTRIES - 1));
-        if l1_entry & DESC_TABLE != DESC_TABLE { return None; }
+        if l1_entry & DESC_TABLE != DESC_TABLE {
+            return None;
+        }
         let l2_user = descriptor_address(l1_entry) as usize;
         if !plausible_table_address(l2_user) {
             return None;
@@ -1837,7 +1865,9 @@ pub fn user_page_is_mapped(ttbr0: usize, virtual_address: usize) -> bool {
             return false;
         }
         let l1_entry = read_entry(l1_user, (virtual_address >> 30) & (ENTRIES - 1));
-        if l1_entry & DESC_TABLE != DESC_TABLE { return false; }
+        if l1_entry & DESC_TABLE != DESC_TABLE {
+            return false;
+        }
         let l2_user = descriptor_address(l1_entry) as usize;
         if !plausible_table_address(l2_user) {
             return false;

@@ -133,7 +133,7 @@ mod tests {
         q.enqueue(42);
         q.remove(42); // expiry detach
         assert_eq!(q.pop(), None); // notify_one would find nothing to burn
-        // And a fresh block by the same task works again (queue reuse).
+                                   // And a fresh block by the same task works again (queue reuse).
         q.enqueue(42);
         assert_eq!(q.pop(), Some(42));
     }

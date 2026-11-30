@@ -7,8 +7,8 @@
 //! `spawn_user_with_args*`) are `pub` and re-exported by `scheduler`; the
 //! boot-only helpers (`spawn_kernel`, `spawn_idle`) are `pub(super)`.
 
-use super::*;
 use super::switch::enqueue_ready;
+use super::*;
 pub(super) fn spawn_kernel(entry: extern "C" fn() -> !) -> Option<u64> {
     spawn_inner(Some(entry), None, Vec::new(), Vec::new(), Vec::new(), false)
 }
@@ -247,11 +247,7 @@ pub fn spawn_thread(
     let kernel_stack_start = kernel_stack::alloc()?;
     let frame_address = phys_to_virt(kernel_stack_start + TASK_STACK_SIZE) - 272;
     unsafe {
-        core::ptr::copy_nonoverlapping(
-            frame.as_ptr() as *const u8,
-            frame_address as *mut u8,
-            264,
-        );
+        core::ptr::copy_nonoverlapping(frame.as_ptr() as *const u8, frame_address as *mut u8, 264);
         core::ptr::write_bytes((frame_address + 264) as *mut u8, 0, 8);
         (frame_address as *mut u64).write(0);
     }
@@ -291,10 +287,7 @@ pub fn spawn_thread(
         priority,
         context,
         fp,
-        stack: MemoryRegion::new(
-            kernel_stack_start,
-            kernel_stack_start + TASK_STACK_SIZE,
-        ),
+        stack: MemoryRegion::new(kernel_stack_start, kernel_stack_start + TASK_STACK_SIZE),
         user_stack: MemoryRegion::new(0, 0),
         user_stack_generation: 0,
         user_stack_cow: Default::default(),
@@ -325,9 +318,7 @@ pub fn spawn_thread(
         kernel_stack::free(kernel_stack_start);
         return None;
     }
-    if child_settid
-        && child_tid != 0
-        && crate::user_memory::copy_to_user(&word, child_tid).is_err()
+    if child_settid && child_tid != 0 && crate::user_memory::copy_to_user(&word, child_tid).is_err()
     {
         kernel_stack::free(kernel_stack_start);
         return None;
@@ -461,7 +452,14 @@ pub fn spawn_user_with_argv_envp_and_cap(
     if current_task_mut().map_or(true, |task| !task.cap_table.has_capacity()) {
         return None;
     }
-    let task_id = spawn_inner(None, Some((program, argument)), Vec::new(), argv, envp, false)?;
+    let task_id = spawn_inner(
+        None,
+        Some((program, argument)),
+        Vec::new(),
+        argv,
+        envp,
+        false,
+    )?;
     let parent = current_task_mut()?;
     Some(parent.cap_table.insert(task_id, capability::CAP_ALL))
 }
@@ -561,9 +559,7 @@ pub(super) fn initial_self_rights(program: u64) -> Option<u32> {
         }
         // The UART driver owns the input path, including the Ctrl-Z console
         // stop request; without this right SYS_STOP_CONSOLE is denied.
-        user_program::HOWLER => {
-            capability::CAP_MMIO | capability::CAP_CONSOLE_GRANT
-        }
+        user_program::HOWLER => capability::CAP_MMIO | capability::CAP_CONSOLE_GRANT,
         user_program::NET_DRIVER => capability::CAP_MMIO | capability::CAP_PCI,
         user_program::NET_SERVER => capability::CAP_MMIO,
         // The shell hands device rights to the tasks it spawns by hand
@@ -592,4 +588,3 @@ pub(super) fn initial_self_rights(program: u64) -> Option<u32> {
     };
     Some(rights)
 }
-

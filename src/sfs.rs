@@ -38,11 +38,9 @@ const NAME_LONG_MARK: u8 = 0xFF;
 const ENTRY_NAME_BLOCK: usize = 5;
 const ENTRY_NAME_LEN: usize = 9;
 const DOUBLE_FIRST_SLOT: usize = DIRECT_BLOCKS + INDIRECT_POINTERS;
-const TRIPLE_FIRST_SLOT: usize =
-    DOUBLE_FIRST_SLOT + INDIRECT_POINTERS * INDIRECT_POINTERS;
+const TRIPLE_FIRST_SLOT: usize = DOUBLE_FIRST_SLOT + INDIRECT_POINTERS * INDIRECT_POINTERS;
 const INDIRECT_SQUARED: usize = INDIRECT_POINTERS * INDIRECT_POINTERS;
-const MAX_FILE_BLOCKS: usize =
-    TRIPLE_FIRST_SLOT + INDIRECT_SQUARED * INDIRECT_POINTERS;
+const MAX_FILE_BLOCKS: usize = TRIPLE_FIRST_SLOT + INDIRECT_SQUARED * INDIRECT_POINTERS;
 
 /// 512 cached blocks = 256 KiB. Enough for the inode table scan and a few
 /// directory/file blocks without rereading them on every step.
@@ -215,9 +213,7 @@ fn parse_superblock(block: &[u8; BLOCK_SIZE], device_blocks: u32) -> Option<Supe
     {
         return None;
     }
-    let bitmap_blocks = (total_blocks as usize)
-        .div_ceil(8)
-        .div_ceil(BLOCK_SIZE) as u32;
+    let bitmap_blocks = (total_blocks as usize).div_ceil(8).div_ceil(BLOCK_SIZE) as u32;
     let inode_blocks = ((inode_count as usize) * INODE_SIZE).div_ceil(BLOCK_SIZE) as u32;
     if bitmap_block.checked_add(bitmap_blocks)? > total_blocks
         || inode_table_block.checked_add(inode_blocks)? > total_blocks
@@ -696,8 +692,8 @@ impl Reader {
                 }
             }
         }
-        let inode_blocks = ((superblock.inode_count as usize) * INODE_SIZE)
-            .div_ceil(BLOCK_SIZE) as u32;
+        let inode_blocks =
+            ((superblock.inode_count as usize) * INODE_SIZE).div_ceil(BLOCK_SIZE) as u32;
         let mut used_inodes = 0u32;
         for index in 0..inode_blocks {
             let mut bytes = [0_u8; BLOCK_SIZE];
@@ -779,8 +775,7 @@ impl Reader {
                     continue;
                 }
                 for bit in 0..8 {
-                    let candidate =
-                        ((index as usize * BLOCK_SIZE + byte) * 8 + bit) as u32;
+                    let candidate = ((index as usize * BLOCK_SIZE + byte) * 8 + bit) as u32;
                     if candidate >= self.superblock.data_block_start
                         && candidate < total
                         && bytes[byte] & (1 << bit) == 0
@@ -810,8 +805,7 @@ impl Reader {
             .iter()
             .copied()
             .filter(|block| {
-                *block >= self.superblock.data_block_start
-                    && *block < self.superblock.total_blocks
+                *block >= self.superblock.data_block_start && *block < self.superblock.total_blocks
             })
             .collect();
         if sorted.is_empty() {
@@ -843,8 +837,8 @@ impl Reader {
     }
 
     fn allocate_inode(&self, kind: u32) -> Option<u32> {
-        let inode_blocks = ((self.superblock.inode_count as usize) * INODE_SIZE)
-            .div_ceil(BLOCK_SIZE) as u32;
+        let inode_blocks =
+            ((self.superblock.inode_count as usize) * INODE_SIZE).div_ceil(BLOCK_SIZE) as u32;
         for index in 0..inode_blocks {
             let block = self.superblock.inode_table_block + index;
             let mut bytes = [0_u8; BLOCK_SIZE];
@@ -1450,8 +1444,7 @@ impl Reader {
     }
 
     fn is_under(source: &[&str], destination: &[&str]) -> bool {
-        destination.len() > source.len()
-            && destination[..source.len()] == *source
+        destination.len() > source.len() && destination[..source.len()] == *source
     }
 
     /// Moves an entry without overwriting. Same-parent moves rename in place;
@@ -1476,7 +1469,10 @@ impl Reader {
         else {
             return false;
         };
-        if self.find_entry(destination_parent, destination_name).is_some() {
+        if self
+            .find_entry(destination_parent, destination_name)
+            .is_some()
+        {
             return false;
         }
         let Some(inode) = self.inode(child) else {
@@ -1553,7 +1549,12 @@ impl Reader {
         if self.dir_remove(source_parent, source_name).is_none() {
             return false;
         }
-        if !self.write_entry(destination_block, destination_slot, source_index, destination_name) {
+        if !self.write_entry(
+            destination_block,
+            destination_slot,
+            source_index,
+            destination_name,
+        ) {
             let _ = self.write_entry(source_block, source_slot, source_index, source_name);
             return false;
         }
@@ -1902,9 +1903,7 @@ pub fn load() -> bool {
         console::write_str("KSFS: superblock read failed\r\n");
         return false;
     }
-    let Some(superblock) =
-        parse_superblock(&superblock_bytes, device_blocks as u32)
-    else {
+    let Some(superblock) = parse_superblock(&superblock_bytes, device_blocks as u32) else {
         console::write_str("KSFS: bad superblock\r\n");
         return false;
     };
@@ -1923,7 +1922,9 @@ pub fn load() -> bool {
         STATE.lock().superblock = None;
         return false;
     }
-    let consistent = reader().map(|reader| verify_image(&reader)).unwrap_or(false);
+    let consistent = reader()
+        .map(|reader| verify_image(&reader))
+        .unwrap_or(false);
     if !consistent {
         console::write_str("KSFS: inconsistent image, refusing to mount\r\n");
         STATE.lock().superblock = None;
@@ -1966,22 +1967,38 @@ impl FileSystem for Sfs {
 
     fn remove_file(&mut self, path: &str) -> Result<(), ()> {
         let reader = reader().ok_or(())?;
-        if reader.remove(path, false) { Ok(()) } else { Err(()) }
+        if reader.remove(path, false) {
+            Ok(())
+        } else {
+            Err(())
+        }
     }
 
     fn remove_directory(&mut self, path: &str) -> Result<(), ()> {
         let reader = reader().ok_or(())?;
-        if reader.remove(path, true) { Ok(()) } else { Err(()) }
+        if reader.remove(path, true) {
+            Ok(())
+        } else {
+            Err(())
+        }
     }
 
     fn rename(&mut self, source: &str, destination: &str) -> Result<(), ()> {
         let reader = reader().ok_or(())?;
-        if reader.rename(source, destination) { Ok(()) } else { Err(()) }
+        if reader.rename(source, destination) {
+            Ok(())
+        } else {
+            Err(())
+        }
     }
 
     fn replace(&mut self, source: &str, destination: &str) -> Result<(), ()> {
         let reader = reader().ok_or(())?;
-        if reader.replace(source, destination) { Ok(()) } else { Err(()) }
+        if reader.replace(source, destination) {
+            Ok(())
+        } else {
+            Err(())
+        }
     }
 
     fn is_directory(&self, path: &str) -> Result<bool, ()> {
@@ -2022,9 +2039,7 @@ impl FileSystem for Sfs {
     ) -> Result<(usize, usize), ()> {
         let reader = reader().ok_or(())?;
         let index = reader.resolve(path).ok_or(())?;
-        reader
-            .write_file(index, offset, bytes, append)
-            .ok_or(())
+        reader.write_file(index, offset, bytes, append).ok_or(())
     }
 
     fn truncate(&mut self, path: &str, length: usize) -> Result<(), ()> {
@@ -2048,7 +2063,9 @@ impl FileSystem for Sfs {
     fn read_link(&self, path: &str) -> Result<String, ()> {
         let reader = reader().ok_or(())?;
         let target = reader.read_link(path).ok_or(())?;
-        core::str::from_utf8(&target).map(String::from).map_err(|_| ())
+        core::str::from_utf8(&target)
+            .map(String::from)
+            .map_err(|_| ())
     }
 
     fn lstat_kind(&self, path: &str) -> Result<u64, ()> {
@@ -2078,4 +2095,3 @@ impl FileSystem for Sfs {
         true
     }
 }
-

@@ -21,20 +21,20 @@ use crate::{
     wait_queue::WaitQueue,
 };
 
-/// Scheduler self-tests and stress harnesses (`scheduler/selftest.rs`).
-mod task;
 mod selftest;
-mod wait;
 mod spawn;
 mod switch;
+/// Scheduler self-tests and stress harnesses (`scheduler/selftest.rs`).
+mod task;
+mod wait;
 pub use selftest::*;
-pub use switch::{schedule, schedule_released, start};
-use switch::*;
-pub use wait::*;
 pub use spawn::*;
-use wait::{has_task_capacity, recover_console, take_zombie};
+use switch::*;
+pub use switch::{schedule, schedule_released, start};
 pub use task::*;
 use task::{MmapRegion, SharedMapping};
+pub use wait::*;
+use wait::{has_task_capacity, recover_console, take_zombie};
 
 const TASK_STACK_PAGES: usize = 4;
 const TASK_STACK_SIZE: usize = TASK_STACK_PAGES * PAGE_SIZE;
@@ -69,10 +69,10 @@ static READY_LOCAL_PICKS: [AtomicU64; smp::MAX_CPUS] = [
     AtomicU64::new(0),
     AtomicU64::new(0),
     AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
 ];
 #[cfg(all(feature = "smp", feature = "smp-selftest"))]
 static READY_STEAL_PICKS: [AtomicU64; smp::MAX_CPUS] = [
@@ -80,10 +80,10 @@ static READY_STEAL_PICKS: [AtomicU64; smp::MAX_CPUS] = [
     AtomicU64::new(0),
     AtomicU64::new(0),
     AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
 ];
 #[cfg(all(feature = "smp", feature = "smp-selftest"))]
 static READY_SCAN_PICKS: [AtomicU64; smp::MAX_CPUS] = [
@@ -91,10 +91,10 @@ static READY_SCAN_PICKS: [AtomicU64; smp::MAX_CPUS] = [
     AtomicU64::new(0),
     AtomicU64::new(0),
     AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
 ];
 #[cfg(all(feature = "smp", feature = "smp-selftest"))]
 static READY_PUSH_PICKS: [AtomicU64; smp::MAX_CPUS] = [
@@ -102,10 +102,10 @@ static READY_PUSH_PICKS: [AtomicU64; smp::MAX_CPUS] = [
     AtomicU64::new(0),
     AtomicU64::new(0),
     AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
 ];
 #[cfg(all(feature = "smp", feature = "smp-selftest"))]
 static READY_QUEUES_REPORTED: AtomicBool = AtomicBool::new(false);
@@ -281,10 +281,10 @@ static SCHED_PASS_ACTIVE: [core::sync::atomic::AtomicBool; smp::MAX_CPUS] = [
     core::sync::atomic::AtomicBool::new(false),
     core::sync::atomic::AtomicBool::new(false),
     core::sync::atomic::AtomicBool::new(false),
-core::sync::atomic::AtomicBool::new(false),
-core::sync::atomic::AtomicBool::new(false),
-core::sync::atomic::AtomicBool::new(false),
-core::sync::atomic::AtomicBool::new(false),
+    core::sync::atomic::AtomicBool::new(false),
+    core::sync::atomic::AtomicBool::new(false),
+    core::sync::atomic::AtomicBool::new(false),
+    core::sync::atomic::AtomicBool::new(false),
 ];
 
 /// Set once `init` has published the first task and `set_current_task`.
@@ -371,7 +371,6 @@ fn quarantine_dma_run(physical: usize, page_count: usize, generation: u32) -> bo
     true
 }
 
-
 // ---------------------------------------------------------------------------
 // In-flight DMA lease contract
 // ---------------------------------------------------------------------------
@@ -411,16 +410,9 @@ pub fn dma_range_in_flight(physical: usize, byte_len: usize) -> bool {
     DMA_LEASES.lock().range_busy(physical, byte_len)
 }
 
-
 // ---------------------------------------------------------------------------
 // SMP churn stress (selftest)
 // ---------------------------------------------------------------------------
-
-
-
-
-
-
 
 /// Frees quarantined runs whose grace window has elapsed. Runs with the kernel
 /// lock held from `reap_dead_tasks`; the frame-allocator lock is taken only
@@ -575,8 +567,8 @@ pub fn init() {
 
     #[cfg(not(feature = "demo-tasks"))]
     {
-        let silverd_id = spawn_user(user_program::SILVERD, 0)
-            .expect("silverd must be created at boot");
+        let silverd_id =
+            spawn_user(user_program::SILVERD, 0).expect("silverd must be created at boot");
         let _ = set_console_owner(silverd_id);
         crate::boot_metrics::log_milestone("SILVERD spawn");
     }
@@ -629,11 +621,8 @@ pub fn init() {
                 task.cap_table.insert(id, capability::CAP_MMIO);
                 // The capacity probe maps 0x0010_0000 as a device range; give
                 // it exactly that range, like a real driver's DT node.
-                task.cap_table.insert_region(
-                    id,
-                    capability::CAP_MMIO,
-                    Some((0x0010_0000, 0x1000)),
-                );
+                task.cap_table
+                    .insert_region(id, capability::CAP_MMIO, Some((0x0010_0000, 0x1000)));
             }
         }
         let _zombie_probe = spawn_user(user_program::DEMO, 43);
@@ -736,7 +725,6 @@ fn finish_init(first_id: u64) {
     SCHEDULER_READY.store(true, Ordering::Release);
 }
 
-
 fn current_task_mmap_regions() -> usize {
     current_task_mut()
         .map(|task| task.mmap_regions.len())
@@ -760,10 +748,6 @@ pub fn release_current_frames(count: usize) {
     }
 }
 
-
-
-
-
 /// Kernel-only scheduling class setter; there is no syscall for it (userspace
 /// tasks are always Normal). Kernel policy and the boot selftest use it.
 #[cfg(all(feature = "smp", feature = "smp-selftest"))]
@@ -780,10 +764,6 @@ pub fn set_task_priority(id: u64, priority: u8) -> bool {
     rebuild_ready_queues(manager);
     true
 }
-
-
-
-
 
 /// Runs one blocking scheduling step for a caller that does not necessarily
 /// hold the kernel lock yet. User tasks reach `yield_current`/`sleep` through
@@ -1134,7 +1114,6 @@ extern "C" fn remap_probe_task() -> ! {
     exit_current()
 }
 
-
 /// Read-only cross-CPU scheduling invariant snapshot, taken with the kernel
 /// lock held. Every `running_on`/`current_index` transition happens inside a
 /// BKL-protected scheduling pass, so the lock makes this a consistent cut.
@@ -1282,7 +1261,13 @@ pub fn current_tgid() -> u64 {
 pub fn group_leader(task: u64) -> u64 {
     scheduler_manager()
         .and_then(|manager| manager.tasks.iter().find(|entry| entry.id == task))
-        .map(|entry| if entry.is_thread { entry.tgid } else { entry.id })
+        .map(|entry| {
+            if entry.is_thread {
+                entry.tgid
+            } else {
+                entry.id
+            }
+        })
         .unwrap_or(task)
 }
 
@@ -1359,7 +1344,6 @@ pub fn current_personality() -> Personality {
         .unwrap_or(Personality::Native)
 }
 
-
 /// True when an online CPU is currently executing a task in `ttbr0`'s
 /// address space. The kernel lock must be held. `ttbr0 == 0` is the kernel
 /// context and never owns user tables.
@@ -1392,8 +1376,6 @@ pub fn space_is_running(ttbr0: usize) -> bool {
 pub fn current_task_ppid() -> Option<u64> {
     current_task_mut().and_then(|task| task.ppid)
 }
-
-
 
 /// Linux `getpid`: PID 1 for an init task, the thread-group id otherwise.
 pub fn current_linux_pid() -> u64 {
@@ -1665,12 +1647,19 @@ pub fn dump_physical_alias_report() {
     // Kernel-stack budget: arrays this large live in BSS, not on the
     // exception stack. Two CPUs faulting at once would race on them; the
     // report is a diagnostic, so a garbled line is acceptable.
-    static REPORTING: core::sync::atomic::AtomicBool =
-        core::sync::atomic::AtomicBool::new(false);
-    static mut SPAN_STORAGE: [PhysSpan; MAX_SPANS] =
-        [PhysSpan { start: 0, pages: 0, task_id: 0, label: "" }; MAX_SPANS];
-    static mut PAGE_STORAGE: [PhysSpan; MAX_PAGES] =
-        [PhysSpan { start: 0, pages: 0, task_id: 0, label: "" }; MAX_PAGES];
+    static REPORTING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    static mut SPAN_STORAGE: [PhysSpan; MAX_SPANS] = [PhysSpan {
+        start: 0,
+        pages: 0,
+        task_id: 0,
+        label: "",
+    }; MAX_SPANS];
+    static mut PAGE_STORAGE: [PhysSpan; MAX_PAGES] = [PhysSpan {
+        start: 0,
+        pages: 0,
+        task_id: 0,
+        label: "",
+    }; MAX_PAGES];
     if REPORTING.swap(true, Ordering::Acquire) {
         return; // another CPU is already printing a report
     }
@@ -1803,9 +1792,7 @@ pub fn dump_physical_alias_report() {
             let mut high = span_count;
             while low < high {
                 let middle = (low + high) / 2;
-                if spans[middle].start + spans[middle].pages * page_size
-                    <= entry.start
-                {
+                if spans[middle].start + spans[middle].pages * page_size <= entry.start {
                     low = middle + 1;
                 } else {
                     high = middle;
@@ -1822,9 +1809,7 @@ pub fn dump_physical_alias_report() {
     // Two single-frame mappings on the same physical page.
     if aliases < 24 {
         for index in 1..page_count {
-            if pages[index].start == pages[index - 1].start
-                && pages[index].start != 0
-            {
+            if pages[index].start == pages[index - 1].start && pages[index].start != 0 {
                 report(&mut aliases, &pages[index - 1], &pages[index]);
                 if aliases >= 24 {
                     break;
@@ -2003,7 +1988,9 @@ pub fn mmap_anonymous(length: usize, prot: u64) -> Option<usize> {
 /// Anonymous `MAP_FIXED`: place the mapping at an exact virtual address,
 /// replacing any existing mapping in the range.
 pub fn mmap_anonymous_at(length: usize, prot: u64, address: usize) -> Option<usize> {
-    with_group_owner(|task| task.mmap_region(length, prot, Some(address), None, None, false, false))?
+    with_group_owner(|task| {
+        task.mmap_region(length, prot, Some(address), None, None, false, false)
+    })?
 }
 
 /// Lazily-backed anonymous mapping for the Linux personality: the range is
@@ -2015,11 +2002,7 @@ pub fn mmap_anonymous_lazy(length: usize, prot: u64) -> Option<usize> {
 
 /// `MAP_FIXED` form of [`mmap_anonymous_lazy`].
 #[cfg(feature = "linux-abi")]
-pub fn mmap_anonymous_at_lazy(
-    length: usize,
-    prot: u64,
-    address: usize,
-) -> Option<usize> {
+pub fn mmap_anonymous_at_lazy(length: usize, prot: u64, address: usize) -> Option<usize> {
     with_group_owner(|task| task.mmap_region(length, prot, Some(address), None, None, true, false))?
 }
 
@@ -2032,23 +2015,14 @@ pub fn mmap_anonymous_lazy_shared(length: usize, prot: u64) -> Option<usize> {
 
 /// `MAP_FIXED` form of [`mmap_anonymous_lazy_shared`].
 #[cfg(feature = "linux-abi")]
-pub fn mmap_anonymous_at_lazy_shared(
-    length: usize,
-    prot: u64,
-    address: usize,
-) -> Option<usize> {
+pub fn mmap_anonymous_at_lazy_shared(length: usize, prot: u64, address: usize) -> Option<usize> {
     with_group_owner(|task| task.mmap_region(length, prot, Some(address), None, None, true, true))?
 }
 
 /// Maps a file-backed region for the current task. `fixed` implements Linux
 /// `MAP_FIXED`: any existing mapping in the range is replaced. `contents` is
 /// copied into the fresh frames (zero-filled after its end).
-pub fn mmap_file(
-    length: usize,
-    prot: u64,
-    fixed: Option<usize>,
-    contents: &[u8],
-) -> Option<usize> {
+pub fn mmap_file(length: usize, prot: u64, fixed: Option<usize>, contents: &[u8]) -> Option<usize> {
     with_group_owner(|task| task.mmap_file(length, prot, fixed, contents))?
 }
 
@@ -2056,12 +2030,7 @@ pub fn mmap_file(
 /// `fill(offset, buffer)`. This is the path a dynamic loader uses for large
 /// shared objects: it does not need a contiguous run and never reads the whole
 /// file into the kernel heap.
-pub fn mmap_file_paged<F>(
-    length: usize,
-    prot: u64,
-    fixed: Option<usize>,
-    fill: F,
-) -> Option<usize>
+pub fn mmap_file_paged<F>(length: usize, prot: u64, fixed: Option<usize>, fill: F) -> Option<usize>
 where
     F: FnMut(usize, &mut [u8]) -> bool,
 {
@@ -2118,9 +2087,9 @@ pub fn cow_fault(address: usize, esr: u64) -> bool {
     // the faults the handler could not recover (coverage: 0 none, 1 non-lazy
     // region, 2 lazy region, 3 lazy region with a zero prot).
     if result.is_none() || !result.unwrap_or(false) {
-        if let Some(task) = scheduler_manager().and_then(|manager| {
-            manager.tasks.iter().find(|task| task.id == current_tgid())
-        }) {
+        if let Some(task) = scheduler_manager()
+            .and_then(|manager| manager.tasks.iter().find(|task| task.id == current_tgid()))
+        {
             let page = address & !(PAGE_SIZE - 1);
             let mut coverage = 0_u64;
             let mut prot_seen = 0_u64;
@@ -2153,9 +2122,9 @@ pub fn cow_fault(address: usize, esr: u64) -> bool {
 #[cfg(feature = "linux-abi")]
 pub fn fault_coverage(address: usize) -> (u64, u64) {
     let page = address & !(PAGE_SIZE - 1);
-    let Some(task) = scheduler_manager().and_then(|manager| {
-        manager.tasks.iter().find(|task| task.id == current_tgid())
-    }) else {
+    let Some(task) = scheduler_manager()
+        .and_then(|manager| manager.tasks.iter().find(|task| task.id == current_tgid()))
+    else {
         return (0, 0);
     };
     for region in &task.mmap_regions {
@@ -2191,8 +2160,7 @@ pub fn region_cover_record(address: usize, coverage: u64, regions: u64, esr: u64
 /// context drop under contention; this buffer is read back by
 /// [`cow_diagnostic`] instead). Fault context holds the kernel lock, so a
 /// plain static is single-writer.
-static COW_REASON: core::sync::atomic::AtomicUsize =
-    core::sync::atomic::AtomicUsize::new(0);
+static COW_REASON: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 static mut COW_REASON_TEXT: [u8; 128] = [0_u8; 128];
 
 #[cfg(feature = "linux-abi")]
@@ -2232,16 +2200,14 @@ pub fn mmap_ring_record(kind: u64, address: usize, length: usize, prot: u64) {
     let task = current_task_id();
     unsafe {
         let ring = core::ptr::addr_of_mut!(MMAP_RING);
-        (*ring)[index % MMAP_RING_LEN] =
-            [kind, address as u64, length as u64, prot as u64, task];
+        (*ring)[index % MMAP_RING_LEN] = [kind, address as u64, length as u64, prot as u64, task];
     }
 }
 
 /// Successful lazy backings (page, prot, physical, task) - paired with
 /// LAZY_FAIL to tell 'map does not stick' from 'map never runs'.
 pub const LAZY_OK_LEN: usize = 64;
-pub static LAZY_OK_INDEX: core::sync::atomic::AtomicUsize =
-    core::sync::atomic::AtomicUsize::new(0);
+pub static LAZY_OK_INDEX: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 #[no_mangle]
 pub static mut LAZY_OK: [[u64; 6]; LAZY_OK_LEN] = [[0; 6]; LAZY_OK_LEN];
 
@@ -2255,7 +2221,13 @@ pub static LAZY_FAIL_INDEX: core::sync::atomic::AtomicUsize =
 pub static mut LAZY_FAIL: [[u64; 8]; LAZY_FAIL_LEN] = [[0; 8]; LAZY_FAIL_LEN];
 
 #[cfg(feature = "linux-abi")]
-pub fn lazy_fail_record(page: usize, reason: &[u8], mem_frames: usize, mmap_bytes: usize, regions: usize) {
+pub fn lazy_fail_record(
+    page: usize,
+    reason: &[u8],
+    mem_frames: usize,
+    mmap_bytes: usize,
+    regions: usize,
+) {
     let index = LAZY_FAIL_INDEX.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     let mut tag = [0_u8; 8];
     let take = reason.len().min(8);
@@ -2310,28 +2282,28 @@ pub fn cow_diagnostic(address: usize, buffer: &mut [u8]) -> usize {
     push(buffer, &mut length, b" tgid=");
     push_num(buffer, &mut length, current_tgid());
     let owner = current_tgid();
-    let covered = scheduler_manager().and_then(|manager| {
-        manager.tasks.iter().find(|task| task.id == owner)
-    }).and_then(|task| {
-        let image = task.linux_image.as_ref()?;
-        let page = address & !(PAGE_SIZE - 1);
-        image.runs.iter().find_map(|run| {
-            if page >= run.virtual_address
-                && page < run.virtual_address + run.page_count * PAGE_SIZE
-            {
-                let index = (page - run.virtual_address) / PAGE_SIZE;
-                Some((
-                    run.virtual_address as u64,
-                    run.page_count as u64,
-                    run.kinds[index] as u64,
-                    run.physical_start as u64,
-                    index as u64,
-                ))
-            } else {
-                None
-            }
-        })
-    });
+    let covered = scheduler_manager()
+        .and_then(|manager| manager.tasks.iter().find(|task| task.id == owner))
+        .and_then(|task| {
+            let image = task.linux_image.as_ref()?;
+            let page = address & !(PAGE_SIZE - 1);
+            image.runs.iter().find_map(|run| {
+                if page >= run.virtual_address
+                    && page < run.virtual_address + run.page_count * PAGE_SIZE
+                {
+                    let index = (page - run.virtual_address) / PAGE_SIZE;
+                    Some((
+                        run.virtual_address as u64,
+                        run.page_count as u64,
+                        run.kinds[index] as u64,
+                        run.physical_start as u64,
+                        index as u64,
+                    ))
+                } else {
+                    None
+                }
+            })
+        });
     match covered {
         Some((va, pages, kind, pa, index)) => {
             push(buffer, &mut length, b" run va=");
@@ -2365,8 +2337,7 @@ fn cow_copy_run(
     page_count: usize,
     old_generation: u32,
 ) -> Option<(usize, u32)> {
-    let (physical, generation) =
-        frame_allocator::alloc_user_contiguous_pages_tagged(page_count)?;
+    let (physical, generation) = frame_allocator::alloc_user_contiguous_pages_tagged(page_count)?;
     unsafe {
         core::ptr::copy_nonoverlapping(
             phys_to_virt(old_physical) as *const u8,
@@ -2426,8 +2397,8 @@ pub fn set_child_tid(child_id: u64, address: u64, value: u32, clear_on_exit: boo
     }
     mmu::switch_address_space(child_ttbr0);
     let writable = mmu::valid_user_slice_mut(address, 4);
-    let written = writable
-        && crate::user_memory::copy_to_user(&value.to_le_bytes(), address).is_ok();
+    let written =
+        writable && crate::user_memory::copy_to_user(&value.to_le_bytes(), address).is_ok();
     mmu::switch_address_space(parent_ttbr0);
     if !written {
         return false;
@@ -2479,11 +2450,8 @@ pub fn exec_linux_current(
     let image_frames = image.page_count();
     // The task keeps its kernel stack, fixed tables, private page and user
     // stack; only the image (and the heap/mmap tables, now empty) is charged.
-    let ledger_frames = TASK_STACK_PAGES
-        + mmu::SPACE_TABLE_FRAMES
-        + 1
-        + TASK_USER_STACK_PAGES
-        + image_frames;
+    let ledger_frames =
+        TASK_STACK_PAGES + mmu::SPACE_TABLE_FRAMES + 1 + TASK_USER_STACK_PAGES + image_frames;
     if !mem_policy::task_charge_ok(0, ledger_frames, task_frame_limit()) {
         return None;
     }
@@ -2556,10 +2524,8 @@ pub fn exec_linux_current(
         task.space_token = new_token;
         task.private_page = new_private;
         task.private_page_generation = new_private_generation;
-        task.user_stack = MemoryRegion::new(
-            new_stack_start,
-            new_stack_start + TASK_USER_STACK_SIZE,
-        );
+        task.user_stack =
+            MemoryRegion::new(new_stack_start, new_stack_start + TASK_USER_STACK_SIZE);
         task.user_stack_generation = new_stack_generation;
         task.user_stack_cow.clear();
         task.linux_image = Some(image);
@@ -2574,8 +2540,15 @@ pub fn exec_linux_current(
         // exec starts a fresh program: no vector state may survive from the
         // superseded image. The next EL0 exit restores these zeroes.
         task.fp = smp::FpState::zero();
-        unsafe { *smp::this_cpu().fp.get() = smp::FpState::zero(); }
-        (old_resources, old_stack, old_stack_generation, old_stack_cow)
+        unsafe {
+            *smp::this_cpu().fp.get() = smp::FpState::zero();
+        }
+        (
+            old_resources,
+            old_stack,
+            old_stack_generation,
+            old_stack_cow,
+        )
     };
 
     // TTBR0 must point at the new space before the old tables are retired.
@@ -2702,10 +2675,7 @@ pub fn fork_current_with_sp(
     // heap and mmap regions. The resume frame and TLS still come from the
     // caller.
     let parent_id = current_tgid();
-    let parent_index = manager
-        .tasks
-        .iter()
-        .position(|task| task.id == parent_id)?;
+    let parent_index = manager.tasks.iter().position(|task| task.id == parent_id)?;
 
     // Snapshot everything needed from the parent before mutating the table.
     let (
@@ -2733,12 +2703,14 @@ pub fn fork_current_with_sp(
         parent_fp,
     ) = {
         let parent = manager.tasks.get(parent_index)?;
-        if parent.personality != Personality::Linux || parent.user_image.is_some() { return None;
+        if parent.personality != Personality::Linux || parent.user_image.is_some() {
+            return None;
         }
         (
             match parent.linux_image.as_ref()?.share() {
                 Some(image) => image,
-                None => { return None;
+                None => {
+                    return None;
                 }
             },
             parent.user_stack,
@@ -2767,7 +2739,8 @@ pub fn fork_current_with_sp(
             unsafe { *smp::this_cpu().fp.get() },
         )
     };
-    if parent_stack.is_empty() { return None;
+    if parent_stack.is_empty() {
+        return None;
     }
 
     let mut parts = ForkParts {
@@ -2786,7 +2759,8 @@ pub fn fork_current_with_sp(
         parent_stack.start,
         TASK_USER_STACK_PAGES,
         parent_stack_generation,
-    ) { return None;
+    ) {
+        return None;
     }
     parts.stack = Some((parent_stack.start, parent_stack_generation));
     // A page the parent already broke out is a separate frame; share it
@@ -2797,13 +2771,15 @@ pub fn fork_current_with_sp(
         }
         parts.stack_cow.insert(offset, (page, generation));
     }
-    if !frame_allocator::share_page_tagged(parent_private, parent_private_generation) { return None;
+    if !frame_allocator::share_page_tagged(parent_private, parent_private_generation) {
+        return None;
     }
     parts.private = Some((parent_private, parent_private_generation));
 
     let mut heap = Vec::with_capacity(parent_heap.len());
     for &(page, generation) in &parent_heap {
-        if !frame_allocator::share_page_tagged(page, generation) { return None;
+        if !frame_allocator::share_page_tagged(page, generation) {
+            return None;
         }
         heap.push((page, generation));
     }
@@ -2965,14 +2941,9 @@ pub fn fork_current_with_sp(
     };
     // The child resumes through `silver_fork_bootstrap`, so its kernel stack
     // starts with a copy of the parent's SVC frame and a zero `x0`.
-    let frame_address =
-        phys_to_virt(kernel_stack_start + TASK_STACK_SIZE) - 272;
+    let frame_address = phys_to_virt(kernel_stack_start + TASK_STACK_SIZE) - 272;
     unsafe {
-        core::ptr::copy_nonoverlapping(
-            frame.as_ptr() as *const u8,
-            frame_address as *mut u8,
-            264,
-        );
+        core::ptr::copy_nonoverlapping(frame.as_ptr() as *const u8, frame_address as *mut u8, 264);
         core::ptr::write_bytes((frame_address + 264) as *mut u8, 0, 8);
         (frame_address as *mut u64).write(0);
     }
@@ -2988,7 +2959,8 @@ pub fn fork_current_with_sp(
         // and private frame are still this guard's to release.
         parts.stack = Some((stack_start, stack_generation));
         parts.private = Some((private_page, private_generation));
-        kernel_stack::free(kernel_stack_start); return None;
+        kernel_stack::free(kernel_stack_start);
+        return None;
     };
     parts.space = Some((token, mmu::asid_of(ttbr0) as u32));
     // The space owns the private page now; the stack is data, not a page
@@ -3012,11 +2984,13 @@ pub fn fork_current_with_sp(
     }
 
     if !mmu::install_linux_image(ttbr0, parts.image.as_ref()?) {
-        kernel_stack::free(kernel_stack_start); return None;
+        kernel_stack::free(kernel_stack_start);
+        return None;
     }
     let heap_physical: Vec<usize> = parts.heap.iter().map(|&(page, _)| page).collect();
     if !heap_physical.is_empty() && !mmu::map_shared_user_heap_pages(ttbr0, 0, &heap_physical) {
-        kernel_stack::free(kernel_stack_start); return None;
+        kernel_stack::free(kernel_stack_start);
+        return None;
     }
     for region in &parts.mmap {
         let mapped = if region.lazy {
@@ -3146,7 +3120,8 @@ pub fn fork_current_with_sp(
             ok
         };
         if !mapped {
-            kernel_stack::free(kernel_stack_start); return None;
+            kernel_stack::free(kernel_stack_start);
+            return None;
         }
     }
 
@@ -3169,7 +3144,8 @@ pub fn fork_current_with_sp(
                     mmu::PROT_READ,
                 ));
         if !pages_ok {
-            kernel_stack::free(kernel_stack_start); return None;
+            kernel_stack::free(kernel_stack_start);
+            return None;
         }
         for region in &parent_mmap {
             if region.shared.is_some() || region.file_shared {
@@ -3233,7 +3209,8 @@ pub fn fork_current_with_sp(
             }
         }
         if !mmu::protect_cow_image(parent.ttbr0, parts.image.as_ref()?) {
-            kernel_stack::free(kernel_stack_start); return None;
+            kernel_stack::free(kernel_stack_start);
+            return None;
         }
         parent.linux_image.as_mut()?.mark_data_cow();
     }
@@ -3241,7 +3218,8 @@ pub fn fork_current_with_sp(
     let child_id = manager.next_id;
     // Duplicate descriptors last: no fallible step may follow this.
     if !vfs::dup_owner(parent_id, child_id) {
-        kernel_stack::free(kernel_stack_start); return None;
+        kernel_stack::free(kernel_stack_start);
+        return None;
     }
     crate::linux_fd::fork_table(parent_id, child_id);
 
@@ -3335,9 +3313,7 @@ pub fn wait_child(pid: i64, nohang: bool) -> WaitChild {
     // waiting on a foreground command) while an unrelated background child
     // keeps running, so an unqualified wait polls for a zombie instead of
     // parking inside one child's wait_inner forever.
-    let matches = |task: &Task| {
-        task.ppid == Some(parent) && (pid <= 0 || task.id == pid as u64)
-    };
+    let matches = |task: &Task| task.ppid == Some(parent) && (pid <= 0 || task.id == pid as u64);
     loop {
         let Some(manager) = scheduler_manager() else {
             return WaitChild::NoChild;
@@ -3363,9 +3339,7 @@ pub fn wait_child(pid: i64, nohang: bool) -> WaitChild {
             if pid > 0 {
                 // A qualified wait blocks on that child specifically.
                 return match wait_inner(pid as u64, false, true) {
-                    Some(WaitEvent::Exited(status)) => {
-                        WaitChild::Exited(pid as u64, status)
-                    }
+                    Some(WaitEvent::Exited(status)) => WaitChild::Exited(pid as u64, status),
                     _ => WaitChild::NoChild,
                 };
             }
@@ -3484,17 +3458,14 @@ pub fn dma_grant_self(recipient_task_id: u64, base: usize, size: usize) -> bool 
     let saved_daif = interrupts::save_and_disable_irq();
     let mut granted = false;
     if let Some(manager) = scheduler_manager() {
-        let owns = manager
-            .tasks
-            .get(smp::current_index())
-            .is_some_and(|task| {
-                task.id == caller_id
-                    && task.dma_pages.iter().any(|&(run_base, page_count, _)| {
-                        run_base
-                            .checked_add(page_count * PAGE_SIZE)
-                            .is_some_and(|run_end| base >= run_base && end <= run_end)
-                    })
-            });
+        let owns = manager.tasks.get(smp::current_index()).is_some_and(|task| {
+            task.id == caller_id
+                && task.dma_pages.iter().any(|&(run_base, page_count, _)| {
+                    run_base
+                        .checked_add(page_count * PAGE_SIZE)
+                        .is_some_and(|run_end| base >= run_base && end <= run_end)
+                })
+        });
         if owns {
             if let Some(recipient) = manager.tasks.iter_mut().find(|task| {
                 task.id == recipient_task_id
@@ -3527,15 +3498,12 @@ pub fn mmio_grant(recipient_task_id: u64, base: usize, size: usize) -> bool {
     let saved_daif = interrupts::save_and_disable_irq();
     let mut granted = false;
     if let Some(manager) = scheduler_manager() {
-        let owns = manager
-            .tasks
-            .get(smp::current_index())
-            .is_some_and(|task| {
-                task.id == caller_id
-                    && task
-                        .cap_table
-                        .has_mmio_range(caller_id, base as u64, size as u64)
-            });
+        let owns = manager.tasks.get(smp::current_index()).is_some_and(|task| {
+            task.id == caller_id
+                && task
+                    .cap_table
+                    .has_mmio_range(caller_id, base as u64, size as u64)
+        });
         if owns {
             if let Some(recipient) = manager.tasks.iter_mut().find(|task| {
                 task.id == recipient_task_id
@@ -3569,10 +3537,7 @@ pub fn mmio_claim(base: usize, size: usize) -> bool {
         return false;
     };
     let task_id = task.id;
-    if !task
-        .cap_table
-        .has_self_rights(task_id, capability::CAP_PCI)
-    {
+    if !task.cap_table.has_self_rights(task_id, capability::CAP_PCI) {
         return false;
     }
     if !task.cap_table.has_capacity() {
@@ -3581,8 +3546,11 @@ pub fn mmio_claim(base: usize, size: usize) -> bool {
     if !crate::driver_resources::claim_mmio(task_id, base as u64, size as u64) {
         return false;
     }
-    task.cap_table
-        .insert_region(task_id, capability::CAP_MMIO, Some((base as u64, size as u64)));
+    task.cap_table.insert_region(
+        task_id,
+        capability::CAP_MMIO,
+        Some((base as u64, size as u64)),
+    );
     true
 }
 
@@ -3605,7 +3573,10 @@ pub fn cap_find_for_target(target: u64, rights: u32) -> u64 {
 pub fn current_task_can_lend_console() -> bool {
     current_task_mut().map_or(false, |task| {
         let id = task.id;
-        task.owns_console || task.cap_table.has_self_rights(id, capability::CAP_CONSOLE_GRANT)
+        task.owns_console
+            || task
+                .cap_table
+                .has_self_rights(id, capability::CAP_CONSOLE_GRANT)
     })
 }
 
@@ -3636,7 +3607,13 @@ pub fn current_task_has_rights(rights: u32) -> bool {
 pub fn current_resource_counts() -> Option<(usize, usize, usize, usize, usize)> {
     current_task_mut().map(|task| {
         let dma_pages = task.dma_pages.iter().map(|&(_, pages, _)| pages).sum();
-        (task.mem_frames, task.heap_pages.len(), task.mmap_bytes, dma_pages, task.cap_table.len())
+        (
+            task.mem_frames,
+            task.heap_pages.len(),
+            task.mmap_bytes,
+            dma_pages,
+            task.cap_table.len(),
+        )
     })
 }
 
@@ -4418,10 +4395,8 @@ pub fn debug_task_trace(task_id: u64, limit: usize) {
     // The ring is written by other CPUs. Read it through a raw pointer: a
     // shared reference to a mutable static would be UB even for a diagnostic
     // dump, and a torn record is acceptable here.
-    let ring = core::ptr::addr_of!(crate::linux_abi::TRACE_RING)
-        .cast::<[u64; 5]>();
-    let index = crate::linux_abi::TRACE_RING_INDEX
-        .load(core::sync::atomic::Ordering::Relaxed);
+    let ring = core::ptr::addr_of!(crate::linux_abi::TRACE_RING).cast::<[u64; 5]>();
+    let index = crate::linux_abi::TRACE_RING_INDEX.load(core::sync::atomic::Ordering::Relaxed);
     let mut shown = 0;
     let mut cursor = index;
     while shown < limit && cursor > 0 {
@@ -4554,7 +4529,6 @@ impl AuxvImage {
     }
 }
 
-
 /// Owned executable resources for one teardown. Split out of `Task` so
 /// `execve` can release the *old* address space after the task already points
 /// at the new one (the space must no longer be current when its tables are
@@ -4604,7 +4578,11 @@ fn release_space_resources(
             }
         }
         let unmapped = if region.lazy {
-            mmu::unmap_user_pages_at_lenient(resources.ttbr0, region.virtual_address, region.page_count)
+            mmu::unmap_user_pages_at_lenient(
+                resources.ttbr0,
+                region.virtual_address,
+                region.page_count,
+            )
         } else {
             mmu::unmap_user_pages_at(resources.ttbr0, region.virtual_address, region.page_count)
         };
@@ -4739,6 +4717,8 @@ extern "C" fn idle_task() -> ! {
     }
     interrupts::enable_irq();
     loop {
+        #[cfg(all(feature = "fog", not(feature = "fog-drm-test")))]
+        crate::osk::poll();
         interrupts::wait_for_irq();
     }
 }

@@ -13,17 +13,14 @@ static ARMED: AtomicU64 = AtomicU64::new(0);
 /// faults into `cow_fault` even on cores (QEMU TCG) that ignore DBGWCR.
 static SOFT_ADDRESS: AtomicU64 = AtomicU64::new(0);
 static SOFT_LENGTH: AtomicU64 = AtomicU64::new(0);
-static SOFT_HIT: core::sync::atomic::AtomicBool =
-    core::sync::atomic::AtomicBool::new(false);
+static SOFT_HIT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// Log mode: every write to the watched page is reported to the console and
 /// allowed through, and the page is re-protected on the next SVC. This is how
 /// a page-granular watch finds one guilty store without killing the writer on
 /// the first legitimate access.
-static SOFT_LOG_MODE: core::sync::atomic::AtomicBool =
-    core::sync::atomic::AtomicBool::new(false);
+static SOFT_LOG_MODE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// Pending re-protect captured when a logged hit was allowed through.
-static REPROTECT: core::sync::atomic::AtomicBool =
-    core::sync::atomic::AtomicBool::new(false);
+static REPROTECT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static REPROTECT_TTBR0: AtomicU64 = AtomicU64::new(0);
 static REPROTECT_PAGE: AtomicU64 = AtomicU64::new(0);
 static REPROTECT_PHYS: AtomicU64 = AtomicU64::new(0);
@@ -32,8 +29,7 @@ static REPROTECT_PROT: AtomicU64 = AtomicU64::new(0);
 /// fault path so `log_soft_hit` can report the exact store address and PC.
 static FAULT_FAR: AtomicU64 = AtomicU64::new(0);
 static FAULT_ELR: AtomicU64 = AtomicU64::new(0);
-static FAULT_VALID: core::sync::atomic::AtomicBool =
-    core::sync::atomic::AtomicBool::new(false);
+static FAULT_VALID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 const EC_WATCHPOINT_LOW: u64 = 0x34;
 

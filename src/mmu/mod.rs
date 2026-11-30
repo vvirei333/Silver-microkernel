@@ -31,50 +31,46 @@ mod table;
 mod user;
 
 #[allow(unused_imports)]
+pub(crate) use kernel::{ap_boot_mair, ap_boot_tcr};
+#[allow(unused_imports)]
 pub use kernel::{
-    init, install_kernel_stack_arena, kernel_page_is_mapped, set_kernel_stack_pages,
-    invalidate_range, kernel_ttbr1, flush_after_table_change, current_ttbr0,
-    clean_range_to_poc, ap_enable, switch_address_space,
+    ap_enable, clean_range_to_poc, current_ttbr0, flush_after_table_change, init,
+    install_kernel_stack_arena, invalidate_range, kernel_page_is_mapped, kernel_ttbr1,
+    set_kernel_stack_pages, switch_address_space,
 };
 #[allow(unused_imports)]
-pub use table::{
-    root_of, asid_of,
+pub use selftest::{
+    run_asid_self_test, run_dma_window_self_test, run_dma_zero_self_test, run_heap_table_self_test,
+    run_self_test, run_tlb_self_test,
 };
 #[allow(unused_imports)]
-pub use user::{
-    create_task_space, map_user_heap_pages, map_shared_user_heap_pages,
-    unmap_user_heap_page, map_user_pages_at, map_shared_user_pages_at,
-    map_shared_writable_pages_at, map_user_page_at, protect_user_pages_at,
-    protect_user_pages_at_lenient, protect_private_page, remap_private_page,
-    remap_user_pages_at, unmap_user_pages_at_lenient,
-    unmap_user_pages_at, range_mapped_by, revoke_phys_range, map_phys_to_user,
-    map_phys_nc_to_user, map_dma_to_user, map_dma_to_user_space,
-    map_shared_normal_to_user, map_shared_dma_to_user, destroy_task_space,
-    user_physical_address, user_page_is_mapped, valid_user_slice,
-    valid_user_slice_mut, SPACE_TABLE_FRAMES,
-};
+pub use table::{asid_of, root_of};
 #[cfg(feature = "smp")]
 #[allow(unused_imports)]
 pub use user::install_ap_identity;
-#[cfg(feature = "smp-selftest")]
-#[allow(unused_imports)]
-pub use user::replace_user_page;
 #[cfg(feature = "linux-abi")]
 #[allow(unused_imports)]
-pub use user::protect_cow_image;
+pub use user::install_linux_image;
 #[cfg(feature = "linux-abi")]
 #[allow(unused_imports)]
 pub use user::install_linux_run;
 #[cfg(feature = "linux-abi")]
 #[allow(unused_imports)]
-pub use user::install_linux_image;
+pub use user::protect_cow_image;
+#[cfg(feature = "smp-selftest")]
 #[allow(unused_imports)]
-pub use selftest::{
-    run_self_test, run_dma_window_self_test, run_tlb_self_test,
-    run_dma_zero_self_test, run_heap_table_self_test, run_asid_self_test
+pub use user::replace_user_page;
+#[allow(unused_imports)]
+pub use user::{
+    create_task_space, destroy_task_space, map_dma_to_user, map_dma_to_user_space,
+    map_phys_nc_to_user, map_phys_to_user, map_shared_dma_to_user, map_shared_normal_to_user,
+    map_shared_user_heap_pages, map_shared_user_pages_at, map_shared_writable_pages_at,
+    map_user_heap_pages, map_user_page_at, map_user_pages_at, protect_private_page,
+    protect_user_pages_at, protect_user_pages_at_lenient, range_mapped_by, remap_private_page,
+    remap_user_pages_at, revoke_phys_range, unmap_user_heap_page, unmap_user_pages_at,
+    unmap_user_pages_at_lenient, user_page_is_mapped, user_physical_address, valid_user_slice,
+    valid_user_slice_mut, SPACE_TABLE_FRAMES,
 };
-#[allow(unused_imports)]
-pub(crate) use kernel::{ap_boot_mair, ap_boot_tcr};
 
 const ENTRIES: usize = 512;
 const GRANULE: usize = 4096;
@@ -82,8 +78,7 @@ const TABLE_BYTES: usize = ENTRIES * 8;
 const BLOCK_2M: usize = 0x20_0000;
 const PHYSICAL_ADDRESS_LIMIT: usize = 1 << 40;
 /// L1 slot that maps the first DRAM gigabyte; identity (VA == PA) at the
-/// right index. On the tablet a second entry (`DRAM_L1_INDEX + 1`) maps the
-/// second gigabyte, so the frame-allocator region at 0xD510_0000 is covered.
+/// right index. One gigabyte is the whole mapped window on every target.
 const DRAM_L1_INDEX: usize = DRAM_BASE >> 30;
 
 const DESC_TABLE: u64 = 0b11;
@@ -132,7 +127,7 @@ static PAGE_TABLE_FRAMES: SpinLock<TableRegistry> = SpinLock::new(TableRegistry:
 pub const PRIVATE_WINDOW_VA: usize = 0x0000_0080_0000_0000;
 const PRIVATE_WINDOW_L0_INDEX: usize = (PRIVATE_WINDOW_VA >> 39) & 0x1FF;
 /// Physical base of the user address space (the 2 MB user ELF image loads here).
-/// In QEMU this is the DRAM base (0x4000_0000); on the tablet it is 0x8000_0000.
+/// QEMU and the Redmi both use the DRAM base (0x4000_0000).
 pub const USER_IMAGE_VA: usize = DRAM_BASE;
 /// A sparse, per-task heap window after the ELF image. The engine-linked
 /// browser image is larger than 2 MiB now, so the window starts at 8 MiB;
@@ -313,10 +308,7 @@ struct Table {
     entries: [u64; ENTRIES],
 }
 
-/// QEMU maps one DRAM gigabyte; the tablet needs two (0x8000_0000..0x1_0000_0000).
-#[cfg(feature = "tablet")]
-const TABLE_COUNT: usize = 8;
-#[cfg(not(feature = "tablet"))]
+/// One DRAM gigabyte needs one L2 table.
 const TABLE_COUNT: usize = 7;
 const EMPTY_TABLE: Table = Table {
     entries: [0; ENTRIES],
@@ -324,9 +316,7 @@ const EMPTY_TABLE: Table = Table {
 
 /// The assembly boot stub fills the first five tables before enabling the MMU.
 /// The sixth is zeroed with .bss and populated for PCI ECAM in `init`; the
-/// seventh maps the BCM2712 peripheral window. On the tablet the second DRAM
-/// gigabyte keeps its table at index six and the BCM window moves to the last
-/// slot.
+/// seventh maps the BCM2712 peripheral window.
 #[no_mangle]
 static mut TABLES: [Table; TABLE_COUNT] = [EMPTY_TABLE; TABLE_COUNT];
 
@@ -336,11 +326,6 @@ const INDEX_LEVEL1: usize = 2;
 const INDEX_LEVEL2_MMIO: usize = 3;
 const INDEX_LEVEL2_DRAM: usize = 4;
 const INDEX_LEVEL2_PCI: usize = 5;
-#[cfg(feature = "tablet")]
-const INDEX_LEVEL2_DRAM_HIGH: usize = 6;
-#[cfg(feature = "tablet")]
-const INDEX_LEVEL2_BCM: usize = 7;
-#[cfg(not(feature = "tablet"))]
 const INDEX_LEVEL2_BCM: usize = 6;
 
 /// Installs empty-low/high-kernel TTBRs. The boot stub has already enabled
@@ -356,8 +341,7 @@ static KERNEL_TTBR1: core::sync::atomic::AtomicUsize = core::sync::atomic::Atomi
 /// existing entry). Read from a pmemsave dump after the kill; the ring makes
 /// the "reason=map" LAZY_FAIL record specific.
 pub const MMU_FAIL_LEN: usize = 32;
-static MMU_FAIL_INDEX: core::sync::atomic::AtomicUsize =
-    core::sync::atomic::AtomicUsize::new(0);
+static MMU_FAIL_INDEX: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 #[no_mangle]
 pub static mut MMU_FAIL: [[u64; 4]; MMU_FAIL_LEN] = [[0; 4]; MMU_FAIL_LEN];
 

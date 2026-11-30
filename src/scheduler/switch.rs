@@ -458,10 +458,7 @@ pub(super) fn cpu_is_idle(manager: &TaskManager, cpu: usize) -> bool {
         return false;
     }
     let index = smp::current_index_of(cpu);
-    manager
-        .tasks
-        .get(index)
-        .is_some_and(|task| task.is_idle)
+    manager.tasks.get(index).is_some_and(|task| task.is_idle)
 }
 
 /// Moves one queued task from `from` to an idle peer, if the policy finds a
@@ -496,7 +493,11 @@ pub(super) fn push_migrate(manager: &mut TaskManager, from: usize) -> bool {
 /// on the kernel lock with no current task at that moment, so "really idle"
 /// cannot be observed from the boot CPU.
 #[cfg(feature = "smp")]
-pub(super) fn push_migrate_with(manager: &mut TaskManager, from: usize, idle: &[bool]) -> Option<usize> {
+pub(super) fn push_migrate_with(
+    manager: &mut TaskManager,
+    from: usize,
+    idle: &[bool],
+) -> Option<usize> {
     let from = from.min(smp::MAX_CPUS - 1);
     let cpus = idle.len().clamp(1, smp::MAX_CPUS);
     let mut loads = [0usize; smp::MAX_CPUS];
@@ -509,7 +510,11 @@ pub(super) fn push_migrate_with(manager: &mut TaskManager, from: usize, idle: &[
     Some(target)
 }
 
-pub(super) fn find_next_task(manager: &mut TaskManager, cpu: usize, scan_base: usize) -> Option<usize> {
+pub(super) fn find_next_task(
+    manager: &mut TaskManager,
+    cpu: usize,
+    scan_base: usize,
+) -> Option<usize> {
     // 1. This CPU's own queue — the common case, O(1).
     if let Some(index) = dequeue_ready(manager, cpu) {
         #[cfg(all(feature = "smp", feature = "smp-selftest"))]
@@ -556,4 +561,3 @@ pub(super) fn find_next_task(manager: &mut TaskManager, cpu: usize, scan_base: u
 
     None
 }
-

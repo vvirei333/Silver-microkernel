@@ -75,10 +75,10 @@ static CHURN_ON_CPU: [AtomicUsize; smp::MAX_CPUS] = [
     AtomicUsize::new(0),
     AtomicUsize::new(0),
     AtomicUsize::new(0),
-AtomicUsize::new(0),
-AtomicUsize::new(0),
-AtomicUsize::new(0),
-AtomicUsize::new(0),
+    AtomicUsize::new(0),
+    AtomicUsize::new(0),
+    AtomicUsize::new(0),
+    AtomicUsize::new(0),
 ];
 
 /// Spawns one churn task with an explicit high id, restoring `next_id` so a
@@ -360,8 +360,8 @@ pub fn run_mmap_split_selftest() -> bool {
     let split_regions = current_task_mmap_regions();
     let holes_gone = !mmu::user_page_is_mapped(ttbr0, base + page)
         && !mmu::user_page_is_mapped(ttbr0, base + 2 * page);
-    let ends_kept = mmu::user_page_is_mapped(ttbr0, base)
-        && mmu::user_page_is_mapped(ttbr0, base + 3 * page);
+    let ends_kept =
+        mmu::user_page_is_mapped(ttbr0, base) && mmu::user_page_is_mapped(ttbr0, base + 3 * page);
     // First-fit must put the next single page back into the hole.
     let refilled = mmap_anonymous(page, mmu::PROT_WRITE) == Some(base + page);
     let mut freed = refilled;
@@ -372,7 +372,6 @@ pub fn run_mmap_split_selftest() -> bool {
     }
     let empty = current_task_mem_frames() == Some(baseline);
     let ok = split && holes_gone && ends_kept && refilled && freed && empty;
-    #[cfg(not(feature = "tablet"))]
     {
         crate::console::write_str(if ok {
             "MMAP SPLIT PASS (regions="
@@ -444,7 +443,6 @@ pub fn run_cached_ledger_selftest() -> bool {
     };
     let charged_released = charged.free_pages_range(0, 1);
     let ok = uncharged_released == 0 && charged_released == 1;
-    #[cfg(not(feature = "tablet"))]
     {
         crate::console::write_str(if ok {
             "VM CACHE LEDGER PASS (uncharged=0 charged=1)\r\n"
@@ -480,8 +478,8 @@ pub fn run_task_ledger_selftest() -> bool {
     if reopened {
         release_current_frames(1);
     }
-    let ok = charged && refused && restored && reopened && current_task_mem_frames() == Some(before);
-    #[cfg(not(feature = "tablet"))]
+    let ok =
+        charged && refused && restored && reopened && current_task_mem_frames() == Some(before);
     {
         crate::console::write_str(if ok {
             "TASK LEDGER PASS (limit="
@@ -720,8 +718,7 @@ pub fn run_priority_selftest() -> bool {
                 age: 0,
             });
         }
-        ok &= aged_round > 0
-            && aged_round <= (sched_policy::AGING_PASSES as u32 * 2 + 1);
+        ok &= aged_round > 0 && aged_round <= (sched_policy::AGING_PASSES as u32 * 2 + 1);
     }
 
     // Restore the real queue and retire the probes.
@@ -786,8 +783,8 @@ pub fn run_push_selftest() -> bool {
     // parked on the kernel lock with no current task here, so observing real
     // idleness would make this test timing-dependent; the real `push_migrate`
     // path uses `cpu_is_idle` and is visible in the `push=` dispatch counter.
-    let Some(target) = (0..smp::MAX_CPUS)
-        .find(|&cpu| cpu != me && cpu < smp::cpu_count() && smp::cpu_online(cpu))
+    let Some(target) =
+        (0..smp::MAX_CPUS).find(|&cpu| cpu != me && cpu < smp::cpu_count() && smp::cpu_online(cpu))
     else {
         console::write_str("SMP SELFTEST: push SKIP (no online peer)\r\n");
         return true;

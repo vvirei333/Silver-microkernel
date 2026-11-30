@@ -14,7 +14,7 @@ use alloc::{format, vec, vec::Vec};
 use silver_microkernel::mem_policy;
 
 use crate::{
-    allocator, capability, channel, elf, frame_allocator, ipc, memory, mmu, mutex, console,
+    allocator, capability, channel, console, elf, frame_allocator, ipc, memory, mmu, mutex,
     scheduler, timer, user_memory, vfs,
 };
 
@@ -90,6 +90,11 @@ pub const SYS_DRIVER_BOUND: u64 = 104;
 /// dispatched: no window in which a fast child can run (and lose its output)
 /// before the parent hands it the console.
 pub const SYS_SPAWN_ARGS_CONSOLE: u64 = 105;
+
+/// Copies the kernel's human-readable platform identity into a user buffer.
+/// Silver userspace uses it for `fastfetch`; there is no path through Linux
+/// ABI, which has its own `/proc` view.
+pub const SYS_PLATFORM_INFO: u64 = 109;
 /// Irreversibly enter Capsicum-style capability mode. Path-based operations
 /// are refused from then on; already-open descriptors stay usable under their
 /// own rights. Returns 0 on success, `SYSCALL_ERROR` when no task is current.
@@ -205,7 +210,6 @@ struct FsUsageInfo {
     blocks: u64,
 }
 
-
 #[repr(C)]
 struct HealthInfo {
     version: u64,
@@ -282,8 +286,7 @@ extern "C" fn silver_handle_syscall(frame: *mut u64) {
     // writing this syscall's own result over it would replace the resumed
     // value with 0 (a `waitpid` would report 0 instead of the child pid).
     #[cfg(feature = "linux-abi")]
-    let restored_by_sigreturn = scheduler::current_personality()
-        == scheduler::Personality::Linux
+    let restored_by_sigreturn = scheduler::current_personality() == scheduler::Personality::Linux
         && number == crate::linux_abi::SYS_RT_SIGRETURN;
     #[cfg(not(feature = "linux-abi"))]
     let restored_by_sigreturn = false;
@@ -381,6 +384,7 @@ fn dispatch_for_personality(frame: &mut [u64; FRAME_QUADWORDS], number: u64) -> 
         }
         SYS_HEALTH => sys_health(frame[0]),
         SYS_LOG_DUMP => sys_log_dump(frame[0], frame[1]),
+        SYS_PLATFORM_INFO => sys_platform_info(frame[0], frame[1]),
         SYS_TASK_LIST => sys_task_list(frame[0], frame[1]),
         SYS_SPAWN_ARGS => sys_spawn_with_args(frame[0], frame[1], frame[2], frame[3]),
         SYS_SPAWN_ARGS_CONSOLE => {
@@ -484,11 +488,9 @@ fn dispatch_for_personality(frame: &mut [u64; FRAME_QUADWORDS], number: u64) -> 
             }
         }
         SYS_MAP_PHYS => sys_map_phys(frame[0], frame[1]),
-        SYS_MAP_PHYS_NC => {
-            scheduler::map_phys_nc_to_current(frame[0] as usize, frame[1] as usize)
-                .map(|address| address as u64)
-                .unwrap_or(SYSCALL_ERROR)
-        }
+        SYS_MAP_PHYS_NC => scheduler::map_phys_nc_to_current(frame[0] as usize, frame[1] as usize)
+            .map(|address| address as u64)
+            .unwrap_or(SYSCALL_ERROR),
         SYS_BIND_IRQ => {
             if frame[0] <= u64::from(u32::MAX) && scheduler::bind_irq(frame[0] as u32) {
                 0
@@ -657,8 +659,7 @@ fn sys_waitpid(pid: u64, status_ptr: u64) -> u64 {
     let Some(status) = scheduler::wait_status_for_pid(pid) else {
         return SYSCALL_ECHILD;
     };
-    if status_ptr != 0
-        && !mmu::valid_user_slice_mut(status_ptr, core::mem::size_of::<u64>() as u64)
+    if status_ptr != 0 && !mmu::valid_user_slice_mut(status_ptr, core::mem::size_of::<u64>() as u64)
     {
         // Nothing was written and the zombie is untouched: a retry with a
         // valid destination reports the same status exactly once.
@@ -812,18 +813,17 @@ fn sys_spawn_linux_path(path_ptr: u64) -> u64 {
         if verdict.is_err() {
             return SYSCALL_ERROR;
         }
-        let image =
-            match crate::linux_elf::load_linux_program_path(&cwd, path, LINUX_EXEC_LIMIT) {
-                Ok(image) => image,
-                Err(error) => {
-                    crate::console::write_str("LINUX: cannot load ");
-                    crate::console::write_str(path);
-                    crate::console::write_str(": ");
-                    crate::console::write_str(crate::linux_elf::error_name(error));
-                    crate::console::write_str("\r\n");
-                    return SYSCALL_ERROR;
-                }
-            };
+        let image = match crate::linux_elf::load_linux_program_path(&cwd, path, LINUX_EXEC_LIMIT) {
+            Ok(image) => image,
+            Err(error) => {
+                crate::console::write_str("LINUX: cannot load ");
+                crate::console::write_str(path);
+                crate::console::write_str(": ");
+                crate::console::write_str(crate::linux_elf::error_name(error));
+                crate::console::write_str("\r\n");
+                return SYSCALL_ERROR;
+            }
+        };
         let argv = vec![path.as_bytes().to_vec()];
         let envp = vec![
             b"PATH=/bin:/sbin:/usr/bin:/usr/sbin".to_vec(),
@@ -905,9 +905,7 @@ fn sys_fs_open(path_ptr: u64, flags: u64) -> u64 {
     with_path(path_ptr, |path| {
         // Opening for write is the consent point for later `SYS_FS_WRITE` on
         // this descriptor, so the scope check happens here once.
-        if flags & (vfs::OPEN_WRITE | vfs::OPEN_APPEND) != 0
-            && !write_path_allowed(&cwd, path)
-        {
+        if flags & (vfs::OPEN_WRITE | vfs::OPEN_APPEND) != 0 && !write_path_allowed(&cwd, path) {
             return SYSCALL_ERROR;
         }
         vfs::open(scheduler::current_task_id(), &cwd, path, flags).unwrap_or(SYSCALL_ERROR)
@@ -1010,9 +1008,7 @@ fn sys_fs_rename(source_ptr: u64, destination_ptr: u64) -> u64 {
     let cwd = scheduler::current_task_cwd();
     with_path(source_ptr, |source| {
         with_path(destination_ptr, |destination| {
-            if !write_path_allowed(&cwd, source)
-                || !write_path_allowed(&cwd, destination)
-            {
+            if !write_path_allowed(&cwd, source) || !write_path_allowed(&cwd, destination) {
                 return SYSCALL_ERROR;
             }
             if vfs::rename(&cwd, source, destination, scheduler::cwd_in_use).is_ok() {
@@ -1060,9 +1056,7 @@ fn sys_fs_replace(source_ptr: u64, destination_ptr: u64) -> u64 {
     let cwd = scheduler::current_task_cwd();
     with_path(source_ptr, |source| {
         with_path(destination_ptr, |destination| {
-            if !write_path_allowed(&cwd, source)
-                || !write_path_allowed(&cwd, destination)
-            {
+            if !write_path_allowed(&cwd, source) || !write_path_allowed(&cwd, destination) {
                 return SYSCALL_ERROR;
             }
             if vfs::replace(&cwd, source, destination).is_ok() {
@@ -1160,18 +1154,13 @@ fn sys_fs_read(fd: u64, buffer_ptr: u64, len: u64) -> u64 {
     }
     // Copyout and offset commit are one VFS transaction: an EFAULT leaves the
     // descriptor exactly where it was, so the next read retries the same bytes.
-    match vfs::read_with(
-        scheduler::current_task_id(),
-        fd,
-        len as usize,
-        |bytes| {
-            if bytes.is_empty() {
-                Ok(())
-            } else {
-                user_memory::copy_to_user(bytes, buffer_ptr).map_err(|_| ())
-            }
-        },
-    ) {
+    match vfs::read_with(scheduler::current_task_id(), fd, len as usize, |bytes| {
+        if bytes.is_empty() {
+            Ok(())
+        } else {
+            user_memory::copy_to_user(bytes, buffer_ptr).map_err(|_| ())
+        }
+    }) {
         Ok(count) => count as u64,
         Err(()) => SYSCALL_ERROR,
     }
@@ -1391,6 +1380,21 @@ fn sys_log_dump(ptr: u64, len: u64) -> u64 {
         return SYSCALL_ERROR;
     }
     count as u64
+}
+
+/// Copies the live platform description (for example `QCOM SM6225 (khaje)`)
+/// into the caller's buffer. Returns the byte count, or the syscall error when
+/// the buffer is too small or not user-writable.
+fn sys_platform_info(ptr: u64, capacity: u64) -> u64 {
+    let text = crate::platform::description();
+    let bytes = text.as_bytes();
+    if bytes.len() > capacity as usize {
+        return SYSCALL_ERROR;
+    }
+    if user_memory::copy_to_user(bytes, ptr).is_err() {
+        return SYSCALL_ERROR;
+    }
+    bytes.len() as u64
 }
 
 fn sys_print(ptr: u64, len: u64) -> u64 {

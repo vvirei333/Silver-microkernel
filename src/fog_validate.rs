@@ -176,9 +176,7 @@ unsafe fn scan_reg(
     if len == 0 {
         return (true, false, false);
     }
-    if (address_cells != 1 && address_cells != 2)
-        || (size_cells != 1 && size_cells != 2)
-    {
+    if (address_cells != 1 && address_cells != 2) || (size_cells != 1 && size_cells != 2) {
         return (false, false, false);
     }
     let entry = ((address_cells + size_cells) as usize) * 4;
@@ -190,7 +188,11 @@ unsafe fn scan_reg(
     let mut offset = 0;
     while offset < len {
         let address = read_cells(base, value + offset, address_cells);
-        let size = read_cells(base, value + offset + address_cells as usize * 4, size_cells);
+        let size = read_cells(
+            base,
+            value + offset + address_cells as usize * 4,
+            size_cells,
+        );
         if size != 0 {
             let end = match address.checked_add(size) {
                 Some(end) => end,
@@ -498,10 +500,7 @@ unsafe fn validate_relocation_inner(
                 depth -= 1;
             }
             FDT_PROP => {
-                if pos
-                    .checked_add(8)
-                    .map_or(true, |end| end > struct_end)
-                {
+                if pos.checked_add(8).map_or(true, |end| end > struct_end) {
                     return 0;
                 }
                 let len = read_be32(base, pos) as usize;
@@ -569,8 +568,7 @@ unsafe fn validate_relocation_inner(
                         // the container layout. Everything else is unrelated
                         // and is not scanned, so a /cpus 1/0 reg cannot
                         // reject the whole tree.
-                        let is_memory_node =
-                            (name_memory | device_type_memory) & bit != 0;
+                        let is_memory_node = (name_memory | device_type_memory) & bit != 0;
                         let layout = if depth == 2 && is_memory_node {
                             Some((root_address_cells, root_size_cells))
                         } else if reserved_depth != usize::MAX && depth > reserved_depth {
@@ -713,7 +711,11 @@ unsafe fn source_span_inside(
     let mut offset = 0;
     while offset < len {
         let address = read_cells(base, value + offset, address_cells);
-        let size = read_cells(base, value + offset + address_cells as usize * 4, size_cells);
+        let size = read_cells(
+            base,
+            value + offset + address_cells as usize * 4,
+            size_cells,
+        );
         if size != 0 {
             if let Some(end) = address.checked_add(size) {
                 if src_start >= address && src_end <= end {
@@ -765,12 +767,7 @@ mod tests {
         offset
     }
 
-    fn push_prop(
-        out: &mut Vec<u8>,
-        strings: &mut Vec<u8>,
-        name: &[u8],
-        value: &[u8],
-    ) {
+    fn push_prop(out: &mut Vec<u8>, strings: &mut Vec<u8>, name: &[u8], value: &[u8]) {
         let nameoff = string_offset(strings, name);
         push_u32(out, FDT_PROP);
         push_u32(out, value.len() as u32);
@@ -781,12 +778,7 @@ mod tests {
         }
     }
 
-    fn push_cells_prop(
-        structure: &mut Vec<u8>,
-        strings: &mut Vec<u8>,
-        name: &[u8],
-        cells: u32,
-    ) {
+    fn push_cells_prop(structure: &mut Vec<u8>, strings: &mut Vec<u8>, name: &[u8], cells: u32) {
         push_prop(structure, strings, name, &be32(cells));
     }
 
@@ -1113,13 +1105,7 @@ mod tests {
         out
     }
 
-    fn validate(
-        fdt: &[u8],
-        dst_start: u64,
-        dst_end: u64,
-        src_start: u64,
-        src_end: u64,
-    ) -> u64 {
+    fn validate(fdt: &[u8], dst_start: u64, dst_end: u64, src_start: u64, src_end: u64) -> u64 {
         unsafe {
             validate_relocation_inner(
                 fdt.as_ptr() as usize,
@@ -1732,8 +1718,9 @@ mod tests {
                                     if inside {
                                         destination_inside = true;
                                     }
-                                    if source_span_inside(base, value, len, 2, 2, src_start, src_end)
-                                    {
+                                    if source_span_inside(
+                                        base, value, len, 2, 2, src_start, src_end,
+                                    ) {
                                         source_inside = true;
                                     }
                                 }

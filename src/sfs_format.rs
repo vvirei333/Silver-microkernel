@@ -136,11 +136,7 @@ fn inode_offset(superblock: &Superblock, inode: u32) -> Option<usize> {
 
 /// `inode_offset` plus the image-bounds check, for callers that read the
 /// inode through [`u32_at`] instead of [`inode_get`].
-fn inode_offset_checked(
-    image: &[u8],
-    superblock: &Superblock,
-    inode: u32,
-) -> Option<usize> {
+fn inode_offset_checked(image: &[u8], superblock: &Superblock, inode: u32) -> Option<usize> {
     let offset = inode_offset(superblock, inode)?;
     if offset + INODE_SIZE > image.len() {
         return None;
@@ -184,11 +180,7 @@ impl Usage {
     }
 }
 
-pub fn inode_get(
-    image: &[u8],
-    superblock: &Superblock,
-    index: u32,
-) -> Option<InodeTuple> {
+pub fn inode_get(image: &[u8], superblock: &Superblock, index: u32) -> Option<InodeTuple> {
     let offset = inode_offset_checked(image, superblock, index)?;
     let kind = u32_at(image, offset);
     let size = u32_at(image, offset + 4);
@@ -206,11 +198,7 @@ pub fn inode_get(
 /// Resources owned by a single inode: the inode itself, its data blocks and
 /// its indirect/double-indirect tables. Directory payload blocks are counted
 /// as data; `usage_under` adds the entries reachable from them.
-pub fn usage_of_inode(
-    image: &[u8],
-    superblock: &Superblock,
-    index: u32,
-) -> Option<Usage> {
+pub fn usage_of_inode(image: &[u8], superblock: &Superblock, index: u32) -> Option<Usage> {
     let (kind, size, blocks, indirect, double) = inode_get(image, superblock, index)?;
     let limit = if kind == INODE_KIND_DIR {
         MAX_FILE_BLOCKS
@@ -343,11 +331,7 @@ fn bitmap_set(image: &mut [u8], superblock: &Superblock, block: u32, used: bool)
     }
 }
 
-pub fn flush_block(
-    image: &[u8],
-    disk: &mut dyn SfsDisk,
-    block: usize,
-) -> bool {
+pub fn flush_block(image: &[u8], disk: &mut dyn SfsDisk, block: usize) -> bool {
     let start = block * BLOCK_SIZE;
     if start + BLOCK_SIZE > image.len() {
         return false;
@@ -543,7 +527,8 @@ pub fn find_entry(
     }
     let (_, _, blocks, indirect, _) = inode_get(image, superblock, dir)?;
     for block_slot in 0..MAX_FILE_BLOCKS {
-        let Some(block) = inode_slot_block(image, superblock, &blocks, indirect, 0, block_slot) else {
+        let Some(block) = inode_slot_block(image, superblock, &blocks, indirect, 0, block_slot)
+        else {
             break;
         };
         let start = block_start(image, superblock, block)?;
@@ -622,7 +607,17 @@ fn shrink_dir_block(
     }
 
     free_blocks(image, superblock, &[removed]);
-    if !inode_put(image, superblock, disk, dir, INODE_KIND_DIR, 0, &direct, table, 0) {
+    if !inode_put(
+        image,
+        superblock,
+        disk,
+        dir,
+        INODE_KIND_DIR,
+        0,
+        &direct,
+        table,
+        0,
+    ) {
         return false;
     }
     flush_bitmap(image, superblock, disk);
@@ -641,12 +636,7 @@ fn find_free_inode(image: &[u8], superblock: &Superblock) -> Option<u32> {
 
 /// Clears one 32-byte directory slot in the image and flushes the owning
 /// block. Used by unlink/rmdir and by the rename rollback.
-fn clear_entry(
-    image: &mut [u8],
-    disk: &mut dyn SfsDisk,
-    block: usize,
-    slot: usize,
-) -> bool {
+fn clear_entry(image: &mut [u8], disk: &mut dyn SfsDisk, block: usize, slot: usize) -> bool {
     let entry = block * BLOCK_SIZE + slot * DIR_ENTRY_SIZE;
     if entry + DIR_ENTRY_SIZE > image.len() {
         return false;
@@ -674,7 +664,8 @@ pub fn add_entry(
 
     // 1. An existing block may still have a free slot.
     for block_slot in 0..MAX_FILE_BLOCKS {
-        let Some(block) = inode_slot_block(image, superblock, &blocks, indirect, 0, block_slot) else {
+        let Some(block) = inode_slot_block(image, superblock, &blocks, indirect, 0, block_slot)
+        else {
             break;
         };
         let start = block_start(image, superblock, block)?;
@@ -764,7 +755,17 @@ pub fn add_entry(
     if !flush_bitmap(image, superblock, disk) {
         return None;
     }
-    if !inode_put(image, superblock, disk, dir, INODE_KIND_DIR, 0, &blocks, indirect, 0) {
+    if !inode_put(
+        image,
+        superblock,
+        disk,
+        dir,
+        INODE_KIND_DIR,
+        0,
+        &blocks,
+        indirect,
+        0,
+    ) {
         return None;
     }
     flush_bitmap(image, superblock, disk);
@@ -773,12 +774,7 @@ pub fn add_entry(
 
 /// Clears the directory entry `find_entry` located, without shrinking.
 /// Returns false when the flush fails; the entry stays visible on disk.
-fn clear_dir_entry(
-    image: &mut [u8],
-    disk: &mut dyn SfsDisk,
-    block: usize,
-    slot: usize,
-) -> bool {
+fn clear_dir_entry(image: &mut [u8], disk: &mut dyn SfsDisk, block: usize, slot: usize) -> bool {
     clear_entry(image, disk, block, slot)
 }
 
@@ -796,7 +792,17 @@ pub fn create_inode(
         return None;
     }
     if add_entry(image, superblock, disk, parent, name, index).is_none() {
-        let _ = inode_put(image, superblock, disk, index, INODE_KIND_FREE, 0, &empty, 0, 0);
+        let _ = inode_put(
+            image,
+            superblock,
+            disk,
+            index,
+            INODE_KIND_FREE,
+            0,
+            &empty,
+            0,
+            0,
+        );
         return None;
     }
     flush_bitmap(image, superblock, disk);
@@ -823,11 +829,7 @@ pub fn truncate(
 }
 
 /// Reads every byte of an inode into a fresh buffer (append/offset rewrite).
-pub fn read_inode_bytes(
-    image: &[u8],
-    superblock: &Superblock,
-    index: u32,
-) -> Option<Vec<u8>> {
+pub fn read_inode_bytes(image: &[u8], superblock: &Superblock, index: u32) -> Option<Vec<u8>> {
     let (_, size, blocks, indirect, double) = inode_get(image, superblock, index)?;
     let mut data = Vec::with_capacity(size as usize);
     let mut position = 0usize;
@@ -900,7 +902,8 @@ pub fn overwrite_in_place(
         let take = (BLOCK_SIZE - within).min(end - position);
         let mut sector = [0_u8; BLOCK_SIZE];
         sector[..BLOCK_SIZE].copy_from_slice(&image[start..start + BLOCK_SIZE]);
-        sector[within..within + take].copy_from_slice(&bytes[position - offset..position - offset + take]);
+        sector[within..within + take]
+            .copy_from_slice(&bytes[position - offset..position - offset + take]);
         image[start..start + BLOCK_SIZE].copy_from_slice(&sector);
         if !disk.write_sector(block as u64, &sector) {
             return false;
@@ -1031,11 +1034,7 @@ pub fn store(
             let Some(table_start) = block_start(image, superblock, table) else {
                 return false;
             };
-            put_u32(
-                image,
-                table_start + (within % INDIRECT_POINTERS) * 4,
-                block,
-            );
+            put_u32(image, table_start + (within % INDIRECT_POINTERS) * 4, block);
         }
     }
 
@@ -1063,8 +1062,7 @@ pub fn store(
     }
 
     for slot in 0..blocks_needed {
-        let Some(block) =
-            inode_slot_block(image, superblock, &blocks, indirect, double, slot)
+        let Some(block) = inode_slot_block(image, superblock, &blocks, indirect, double, slot)
         else {
             return false;
         };
@@ -1150,8 +1148,10 @@ pub fn replace_entry(
     let Ok(destination_parts) = split_path(destination) else {
         return false;
     };
-    let (Some((&source_name, source_parent_parts)), Some((&destination_name, destination_parent_parts))) =
-        (source_parts.split_last(), destination_parts.split_last())
+    let (
+        Some((&source_name, source_parent_parts)),
+        Some((&destination_name, destination_parent_parts)),
+    ) = (source_parts.split_last(), destination_parts.split_last())
     else {
         return false;
     };
@@ -1161,7 +1161,8 @@ pub fn replace_entry(
     let Some(destination_parent) = resolve_dir(image, superblock, destination_parent_parts) else {
         return false;
     };
-    let Some((source_block, source_slot)) = find_entry(image, superblock, source_parent, source_name)
+    let Some((source_block, source_slot)) =
+        find_entry(image, superblock, source_parent, source_name)
     else {
         return false;
     };
@@ -1170,22 +1171,38 @@ pub fn replace_entry(
     else {
         return false;
     };
-    let source_index =
-        u32_at(image, source_block * BLOCK_SIZE + source_slot * DIR_ENTRY_SIZE);
-    let destination_index =
-        u32_at(image, destination_block * BLOCK_SIZE + destination_slot * DIR_ENTRY_SIZE);
+    let source_index = u32_at(
+        image,
+        source_block * BLOCK_SIZE + source_slot * DIR_ENTRY_SIZE,
+    );
+    let destination_index = u32_at(
+        image,
+        destination_block * BLOCK_SIZE + destination_slot * DIR_ENTRY_SIZE,
+    );
     let Some((source_kind, _, _, _, _)) = inode_get(image, superblock, source_index) else {
         return false;
     };
-    let Some((destination_kind, destination_size, destination_blocks, destination_indirect, destination_double)) =
-        inode_get(image, superblock, destination_index)
+    let Some((
+        destination_kind,
+        destination_size,
+        destination_blocks,
+        destination_indirect,
+        destination_double,
+    )) = inode_get(image, superblock, destination_index)
     else {
         return false;
     };
     if source_kind != INODE_KIND_FILE || destination_kind != INODE_KIND_FILE {
         return false;
     }
-    if !remove_dir_entry(image, superblock, disk, source_parent, source_block, source_slot) {
+    if !remove_dir_entry(
+        image,
+        superblock,
+        disk,
+        source_parent,
+        source_block,
+        source_slot,
+    ) {
         return false;
     }
     // Publish the new inode under the old destination name.
@@ -1319,8 +1336,7 @@ pub fn fsck(image: &[u8], superblock: &Superblock) -> Result<FsckReport, ()> {
         // Directory entries must point at live inodes other than the owner.
         if kind == INODE_KIND_DIR {
             for slot in 0..MAX_FILE_BLOCKS {
-                let Some(block) =
-                    inode_slot_block(image, superblock, &blocks, indirect, 0, slot)
+                let Some(block) = inode_slot_block(image, superblock, &blocks, indirect, 0, slot)
                 else {
                     break;
                 };
@@ -1344,8 +1360,11 @@ pub fn fsck(image: &[u8], superblock: &Superblock) -> Result<FsckReport, ()> {
     let data_total = (superblock.total_blocks - superblock.data_block_start) as usize;
     report.leaks = (0..data_total)
         .filter(|&block| {
-            bitmap_used(image, superblock, superblock.data_block_start + block as u32)
-                && !referenced[block]
+            bitmap_used(
+                image,
+                superblock,
+                superblock.data_block_start + block as u32,
+            ) && !referenced[block]
         })
         .count();
     Ok(report)
@@ -1465,7 +1484,17 @@ mod tests {
     /// A minimal root directory inode (kind DIR, no blocks).
     fn seed_root(image: &mut [u8], sb: &Superblock, disk: &mut MemDisk) {
         let empty = [0_u32; DIRECT_BLOCKS];
-        assert!(inode_put(image, sb, disk, sb.root_inode, INODE_KIND_DIR, 0, &empty, 0, 0));
+        assert!(inode_put(
+            image,
+            sb,
+            disk,
+            sb.root_inode,
+            INODE_KIND_DIR,
+            0,
+            &empty,
+            0,
+            0
+        ));
     }
 
     fn block_count_used(image: &[u8], sb: &Superblock) -> usize {
@@ -1538,16 +1567,29 @@ mod tests {
     fn create_write_read_round_trip() {
         let (mut image, mut disk, sb) = make_image(128);
         seed_root(&mut image, &sb, &mut disk);
-        let index = create_inode(&mut image, &sb, &mut disk, sb.root_inode, "hello", INODE_KIND_FILE).unwrap();
+        let index = create_inode(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "hello",
+            INODE_KIND_FILE,
+        )
+        .unwrap();
         let empty = [0_u32; DIRECT_BLOCKS];
         let payload: Vec<u8> = (0..1000).map(|i| i as u8).collect();
-        assert!(store(&mut image, &sb, &mut disk, index, &payload, &empty, 0, 0, 0));
+        assert!(store(
+            &mut image, &sb, &mut disk, index, &payload, &empty, 0, 0, 0
+        ));
         let (_, size, _, _, _) = inode_get(&image, &sb, index).unwrap();
         assert_eq!(size, 1000);
         let read_back = read_inode_bytes(&image, &sb, index).unwrap();
         assert_eq!(read_back, payload);
         // lookup finds it with the right size/kind.
-        assert_eq!(lookup(&image, &sb, "hello").unwrap(), (index, INODE_KIND_FILE, 1000));
+        assert_eq!(
+            lookup(&image, &sb, "hello").unwrap(),
+            (index, INODE_KIND_FILE, 1000)
+        );
         // The device copy matches the image buffer.
         assert!(disk.synced_with(&image));
     }
@@ -1556,20 +1598,34 @@ mod tests {
     fn append_extends_and_overwrite_replaces_bytes() {
         let (mut image, mut disk, sb) = make_image(128);
         seed_root(&mut image, &sb, &mut disk);
-        let index = create_inode(&mut image, &sb, &mut disk, sb.root_inode, "f", INODE_KIND_FILE).unwrap();
+        let index = create_inode(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "f",
+            INODE_KIND_FILE,
+        )
+        .unwrap();
         let empty = [0_u32; DIRECT_BLOCKS];
         let first = vec![1_u8; 600];
-        assert!(store(&mut image, &sb, &mut disk, index, &first, &empty, 0, 0, 0));
+        assert!(store(
+            &mut image, &sb, &mut disk, index, &first, &empty, 0, 0, 0
+        ));
         let (_, size, blocks, indirect, double) = inode_get(&image, &sb, index).unwrap();
         // Append 100 bytes.
         let mut content = first.clone();
         content.extend_from_slice(&[2_u8; 100]);
-        assert!(store(&mut image, &sb, &mut disk, index, &content, &blocks, indirect, double, size));
+        assert!(store(
+            &mut image, &sb, &mut disk, index, &content, &blocks, indirect, double, size
+        ));
         assert_eq!(read_inode_bytes(&image, &sb, index).unwrap(), content);
         // Positioned overwrite in the middle: bytes change, size does not.
         let (_, size2, blocks2, indirect2, double2) = inode_get(&image, &sb, index).unwrap();
         let patch = [9_u8; 7];
-        assert!(overwrite_in_place(&mut image, &sb, &mut disk, index, 5, &patch));
+        assert!(overwrite_in_place(
+            &mut image, &sb, &mut disk, index, 5, &patch
+        ));
         let mut expected = content.clone();
         expected[5..12].copy_from_slice(&patch);
         assert_eq!(read_inode_bytes(&image, &sb, index).unwrap(), expected);
@@ -1583,20 +1639,55 @@ mod tests {
     fn overwrite_in_place_refuses_growth() {
         let (mut image, mut disk, sb) = make_image(128);
         seed_root(&mut image, &sb, &mut disk);
-        let index = create_inode(&mut image, &sb, &mut disk, sb.root_inode, "g", INODE_KIND_FILE).unwrap();
+        let index = create_inode(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "g",
+            INODE_KIND_FILE,
+        )
+        .unwrap();
         let empty = [0_u32; DIRECT_BLOCKS];
-        assert!(store(&mut image, &sb, &mut disk, index, &vec![1_u8; 10], &empty, 0, 0, 0));
+        assert!(store(
+            &mut image,
+            &sb,
+            &mut disk,
+            index,
+            &vec![1_u8; 10],
+            &empty,
+            0,
+            0,
+            0
+        ));
         // Offset+len past the size must be refused (caller falls back).
-        assert!(!overwrite_in_place(&mut image, &sb, &mut disk, index, 5, &[0_u8; 10]));
+        assert!(!overwrite_in_place(
+            &mut image,
+            &sb,
+            &mut disk,
+            index,
+            5,
+            &[0_u8; 10]
+        ));
         // Even exactly at the boundary: growth is not an in-place op.
-        assert!(!overwrite_in_place(&mut image, &sb, &mut disk, index, 10, &[0_u8; 1]));
+        assert!(!overwrite_in_place(
+            &mut image, &sb, &mut disk, index, 10, &[0_u8; 1]
+        ));
     }
 
     #[test]
     fn append_does_not_leak_blocks() {
         let (mut image, mut disk, sb) = make_image(128);
         seed_root(&mut image, &sb, &mut disk);
-        let index = create_inode(&mut image, &sb, &mut disk, sb.root_inode, "log", INODE_KIND_FILE).unwrap();
+        let index = create_inode(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "log",
+            INODE_KIND_FILE,
+        )
+        .unwrap();
         let empty = [0_u32; DIRECT_BLOCKS];
         let mut current: Vec<u8> = Vec::new();
         for round in 0..13 {
@@ -1609,9 +1700,22 @@ mod tests {
             } else {
                 (blocks, indirect, double, size)
             };
-            assert!(store(&mut image, &sb, &mut disk, index, &current, &old_blocks, old_indirect, old_double, old_size));
+            assert!(store(
+                &mut image,
+                &sb,
+                &mut disk,
+                index,
+                &current,
+                &old_blocks,
+                old_indirect,
+                old_double,
+                old_size
+            ));
             // One directory block + the file's own blocks, nothing leaked.
-            assert_eq!(block_count_used(&image, &sb), 1 + current.len().div_ceil(BLOCK_SIZE));
+            assert_eq!(
+                block_count_used(&image, &sb),
+                1 + current.len().div_ceil(BLOCK_SIZE)
+            );
         }
     }
 
@@ -1623,7 +1727,15 @@ mod tests {
         // image has 32 inodes and the root takes one, so 30 files fit.
         let names: Vec<String> = (0..30).map(|i| format!("entry{i:02}")).collect();
         for name in &names {
-            assert!(create_inode(&mut image, &sb, &mut disk, sb.root_inode, name, INODE_KIND_FILE).is_some());
+            assert!(create_inode(
+                &mut image,
+                &sb,
+                &mut disk,
+                sb.root_inode,
+                name,
+                INODE_KIND_FILE
+            )
+            .is_some());
         }
         // All 40 resolve.
         for name in &names {
@@ -1632,7 +1744,14 @@ mod tests {
         // Removing all of them shrinks the directory back and frees blocks.
         for name in &names {
             let (block, slot) = find_entry(&image, &sb, sb.root_inode, name).unwrap();
-            assert!(remove_dir_entry(&mut image, &sb, &mut disk, sb.root_inode, block, slot));
+            assert!(remove_dir_entry(
+                &mut image,
+                &sb,
+                &mut disk,
+                sb.root_inode,
+                block,
+                slot
+            ));
         }
         assert_eq!(block_count_used(&image, &sb), 0);
         for name in &names {
@@ -1644,13 +1763,36 @@ mod tests {
     fn rename_moves_entry_between_directories_with_rollback() {
         let (mut image, mut disk, sb) = make_image(256);
         seed_root(&mut image, &sb, &mut disk);
-        let sub = create_inode(&mut image, &sb, &mut disk, sb.root_inode, "sub", INODE_KIND_DIR).unwrap();
-        let file = create_inode(&mut image, &sb, &mut disk, sb.root_inode, "a.txt", INODE_KIND_FILE).unwrap();
+        let sub = create_inode(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "sub",
+            INODE_KIND_DIR,
+        )
+        .unwrap();
+        let file = create_inode(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "a.txt",
+            INODE_KIND_FILE,
+        )
+        .unwrap();
 
         // Cross-directory rename: add to "sub", clear from root.
         let (block, slot) = find_entry(&image, &sb, sb.root_inode, "a.txt").unwrap();
         assert!(add_entry(&mut image, &sb, &mut disk, sub, "b.txt", file).is_some());
-        assert!(remove_dir_entry(&mut image, &sb, &mut disk, sb.root_inode, block, slot));
+        assert!(remove_dir_entry(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            block,
+            slot
+        ));
         assert!(lookup(&image, &sb, "a.txt").is_none());
         assert_eq!(lookup(&image, &sb, "sub/b.txt").unwrap().0, file);
 
@@ -1673,11 +1815,21 @@ mod tests {
     fn truncate_frees_all_blocks_including_double_indirect() {
         let (mut image, mut disk, sb) = make_image(256);
         seed_root(&mut image, &sb, &mut disk);
-        let index = create_inode(&mut image, &sb, &mut disk, sb.root_inode, "big", INODE_KIND_FILE).unwrap();
+        let index = create_inode(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "big",
+            INODE_KIND_FILE,
+        )
+        .unwrap();
         // 6 blocks: 4 direct + 1 indirect table + 2 indirect data.
         let payload = vec![7_u8; 6 * BLOCK_SIZE];
         let empty = [0_u32; DIRECT_BLOCKS];
-        assert!(store(&mut image, &sb, &mut disk, index, &payload, &empty, 0, 0, 0));
+        assert!(store(
+            &mut image, &sb, &mut disk, index, &payload, &empty, 0, 0, 0
+        ));
         // 6 data blocks + 1 indirect table + 1 directory block.
         assert_eq!(block_count_used(&image, &sb), 8);
         assert!(truncate(&mut image, &sb, &mut disk, index));
@@ -1696,11 +1848,8 @@ mod tests {
         let bitmap_blocks = total.div_ceil(8).div_ceil(BLOCK_SIZE);
         let inode_table_block = 1 + bitmap_blocks;
         let data_start = inode_table_block + (32 * INODE_SIZE).div_ceil(BLOCK_SIZE);
-        let (mut image, mut disk, sb) = make_image_with_geometry(
-            total,
-            inode_table_block as u32,
-            data_start as u32,
-        );
+        let (mut image, mut disk, sb) =
+            make_image_with_geometry(total, inode_table_block as u32, data_start as u32);
         assert!(superblock(&image).is_ok());
         let block = 20000u32;
         bitmap_set(&mut image, &sb, block, true);
@@ -1723,11 +1872,8 @@ mod tests {
         let bitmap_blocks = total.div_ceil(8).div_ceil(BLOCK_SIZE);
         let inode_table_block = 1 + bitmap_blocks;
         let data_start = inode_table_block + (32 * INODE_SIZE).div_ceil(BLOCK_SIZE);
-        let (mut image, mut disk, sb) = make_image_with_geometry(
-            total,
-            inode_table_block as u32,
-            data_start as u32,
-        );
+        let (mut image, mut disk, sb) =
+            make_image_with_geometry(total, inode_table_block as u32, data_start as u32);
         seed_root(&mut image, &sb, &mut disk);
         assert!(total - data_start > MAX_FILE_BLOCKS);
         let report = fsck(&image, &sb).unwrap();
@@ -1737,9 +1883,27 @@ mod tests {
     fn fsck_reports_counts() {
         let (mut image, mut disk, sb) = make_image(128);
         seed_root(&mut image, &sb, &mut disk);
-        let file = create_inode(&mut image, &sb, &mut disk, sb.root_inode, "f", INODE_KIND_FILE).unwrap();
+        let file = create_inode(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "f",
+            INODE_KIND_FILE,
+        )
+        .unwrap();
         let empty = [0_u32; DIRECT_BLOCKS];
-        assert!(store(&mut image, &sb, &mut disk, file, &vec![1_u8; 600], &empty, 0, 0, 0));
+        assert!(store(
+            &mut image,
+            &sb,
+            &mut disk,
+            file,
+            &vec![1_u8; 600],
+            &empty,
+            0,
+            0,
+            0
+        ));
         let report = fsck(&image, &sb).unwrap();
         // root + the file's entry holder? Root is 1 dir; file's dir block is
         // the root's own block. So 1 dir, 1 file, 0 leaks.
@@ -1751,16 +1915,62 @@ mod tests {
     fn fsck_refuses_cross_link() {
         let (mut image, mut disk, sb) = make_image(128);
         seed_root(&mut image, &sb, &mut disk);
-        let a = create_inode(&mut image, &sb, &mut disk, sb.root_inode, "a", INODE_KIND_FILE).unwrap();
-        let b = create_inode(&mut image, &sb, &mut disk, sb.root_inode, "b", INODE_KIND_FILE).unwrap();
+        let a = create_inode(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "a",
+            INODE_KIND_FILE,
+        )
+        .unwrap();
+        let b = create_inode(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "b",
+            INODE_KIND_FILE,
+        )
+        .unwrap();
         let empty = [0_u32; DIRECT_BLOCKS];
-        assert!(store(&mut image, &sb, &mut disk, a, &vec![1_u8; 100], &empty, 0, 0, 0));
-        assert!(store(&mut image, &sb, &mut disk, b, &vec![2_u8; 100], &empty, 0, 0, 0));
+        assert!(store(
+            &mut image,
+            &sb,
+            &mut disk,
+            a,
+            &vec![1_u8; 100],
+            &empty,
+            0,
+            0,
+            0
+        ));
+        assert!(store(
+            &mut image,
+            &sb,
+            &mut disk,
+            b,
+            &vec![2_u8; 100],
+            &empty,
+            0,
+            0,
+            0
+        ));
         // Cross-link: point b's first block at a's first block.
         let (_, _, a_blocks, _, _) = inode_get(&image, &sb, a).unwrap();
         let (_, size, _, _, _) = inode_get(&image, &sb, b).unwrap();
         let mut disk2 = MemDisk::new(128);
-        assert!(inode_put(&mut image, &sb, &mut disk2, b, INODE_KIND_FILE, size, &a_blocks, 0, 0));
+        assert!(inode_put(
+            &mut image,
+            &sb,
+            &mut disk2,
+            b,
+            INODE_KIND_FILE,
+            size,
+            &a_blocks,
+            0,
+            0
+        ));
         assert!(fsck(&image, &sb).is_err());
     }
 
@@ -1768,9 +1978,27 @@ mod tests {
     fn fsck_refuses_referenced_but_free() {
         let (mut image, mut disk, sb) = make_image(128);
         seed_root(&mut image, &sb, &mut disk);
-        let a = create_inode(&mut image, &sb, &mut disk, sb.root_inode, "a", INODE_KIND_FILE).unwrap();
+        let a = create_inode(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "a",
+            INODE_KIND_FILE,
+        )
+        .unwrap();
         let empty = [0_u32; DIRECT_BLOCKS];
-        assert!(store(&mut image, &sb, &mut disk, a, &vec![1_u8; 100], &empty, 0, 0, 0));
+        assert!(store(
+            &mut image,
+            &sb,
+            &mut disk,
+            a,
+            &vec![1_u8; 100],
+            &empty,
+            0,
+            0,
+            0
+        ));
         // Unmark the file's block in the bitmap (inode still references it).
         let (_, _, blocks, _, _) = inode_get(&image, &sb, a).unwrap();
         bitmap_set(&mut image, &sb, blocks[0], false);
@@ -1781,9 +2009,27 @@ mod tests {
     fn fsck_counts_leaks_but_allows() {
         let (mut image, mut disk, sb) = make_image(128);
         seed_root(&mut image, &sb, &mut disk);
-        let a = create_inode(&mut image, &sb, &mut disk, sb.root_inode, "a", INODE_KIND_FILE).unwrap();
+        let a = create_inode(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "a",
+            INODE_KIND_FILE,
+        )
+        .unwrap();
         let empty = [0_u32; DIRECT_BLOCKS];
-        assert!(store(&mut image, &sb, &mut disk, a, &vec![1_u8; 100], &empty, 0, 0, 0));
+        assert!(store(
+            &mut image,
+            &sb,
+            &mut disk,
+            a,
+            &vec![1_u8; 100],
+            &empty,
+            0,
+            0,
+            0
+        ));
         // Clear the inode's block reference: the block becomes a leak (used,
         // referenced by nobody) — the safe crash direction, not an error.
         let (_, _, blocks, _, _) = inode_get(&image, &sb, a).unwrap();
@@ -1791,7 +2037,17 @@ mod tests {
         let mut disk2 = MemDisk::new(128);
         // Size 0 too: a nonzero size with an empty tree is the
         // "size past tree" corruption, refused separately below.
-        assert!(inode_put(&mut image, &sb, &mut disk2, a, INODE_KIND_FILE, 0, &cleared, 0, 0));
+        assert!(inode_put(
+            &mut image,
+            &sb,
+            &mut disk2,
+            a,
+            INODE_KIND_FILE,
+            0,
+            &cleared,
+            0,
+            0
+        ));
         let report = fsck(&image, &sb).unwrap();
         assert_eq!(report.leaks, 1);
         let _ = blocks;
@@ -1803,13 +2059,31 @@ mod tests {
         seed_root(&mut image, &sb, &mut disk);
         // Bad kind on a free inode slot.
         let mut disk2 = MemDisk::new(128);
-        assert!(inode_put(&mut image, &sb, &mut disk2, 1, 7, 0, &[0_u32; DIRECT_BLOCKS], 0, 0));
+        assert!(inode_put(
+            &mut image,
+            &sb,
+            &mut disk2,
+            1,
+            7,
+            0,
+            &[0_u32; DIRECT_BLOCKS],
+            0,
+            0
+        ));
         assert!(fsck(&image, &sb).is_err());
 
         // Dangling directory entry: entry points past the inode count.
         let (mut image, mut disk, sb) = make_image(128);
         seed_root(&mut image, &sb, &mut disk);
-        assert!(add_entry(&mut image, &sb, &mut disk, sb.root_inode, "ghost", sb.inode_count + 5).is_some());
+        assert!(add_entry(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "ghost",
+            sb.inode_count + 5
+        )
+        .is_some());
         assert!(fsck(&image, &sb).is_err());
     }
 
@@ -1817,15 +2091,43 @@ mod tests {
     fn fsck_refuses_file_size_past_tree() {
         let (mut image, mut disk, sb) = make_image(128);
         seed_root(&mut image, &sb, &mut disk);
-        let a = create_inode(&mut image, &sb, &mut disk, sb.root_inode, "a", INODE_KIND_FILE).unwrap();
+        let a = create_inode(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "a",
+            INODE_KIND_FILE,
+        )
+        .unwrap();
         let empty = [0_u32; DIRECT_BLOCKS];
-        assert!(store(&mut image, &sb, &mut disk, a, &vec![1_u8; 100], &empty, 0, 0, 0));
+        assert!(store(
+            &mut image,
+            &sb,
+            &mut disk,
+            a,
+            &vec![1_u8; 100],
+            &empty,
+            0,
+            0,
+            0
+        ));
         // Claim 3 blocks of size with only 1 allocated.
         let (_, _, blocks, _, _) = inode_get(&image, &sb, a).unwrap();
         let mut padded = blocks;
         padded[1] = 0; // hole where size says data must be
         let mut disk2 = MemDisk::new(128);
-        assert!(inode_put(&mut image, &sb, &mut disk2, a, INODE_KIND_FILE, 3 * BLOCK_SIZE as u32, &padded, 0, 0));
+        assert!(inode_put(
+            &mut image,
+            &sb,
+            &mut disk2,
+            a,
+            INODE_KIND_FILE,
+            3 * BLOCK_SIZE as u32,
+            &padded,
+            0,
+            0
+        ));
         assert!(fsck(&image, &sb).is_err());
     }
 
@@ -1834,11 +2136,47 @@ mod tests {
         let (mut image, mut disk, sb) = make_image(128);
         seed_root(&mut image, &sb, &mut disk);
         let empty = [0_u32; DIRECT_BLOCKS];
-        let a = create_inode(&mut image, &sb, &mut disk, sb.root_inode, "a", INODE_KIND_FILE).unwrap();
-        assert!(store(&mut image, &sb, &mut disk, a, &vec![1_u8; 1000], &empty, 0, 0, 0));
-        let sub = create_inode(&mut image, &sb, &mut disk, sb.root_inode, "sub", INODE_KIND_DIR).unwrap();
+        let a = create_inode(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "a",
+            INODE_KIND_FILE,
+        )
+        .unwrap();
+        assert!(store(
+            &mut image,
+            &sb,
+            &mut disk,
+            a,
+            &vec![1_u8; 1000],
+            &empty,
+            0,
+            0,
+            0
+        ));
+        let sub = create_inode(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "sub",
+            INODE_KIND_DIR,
+        )
+        .unwrap();
         let b = create_inode(&mut image, &sb, &mut disk, sub, "b", INODE_KIND_FILE).unwrap();
-        assert!(store(&mut image, &sb, &mut disk, b, &vec![2_u8; 10], &empty, 0, 0, 0));
+        assert!(store(
+            &mut image,
+            &sb,
+            &mut disk,
+            b,
+            &vec![2_u8; 10],
+            &empty,
+            0,
+            0,
+            0
+        ));
 
         // root + a + sub + b; root block + sub block + two a blocks + one b block.
         let usage = usage_under(&image, &sb, "").unwrap();
@@ -1847,7 +2185,14 @@ mod tests {
         assert_eq!(usage.metadata_blocks, 0);
 
         let only_a = usage_under(&image, &sb, "a").unwrap();
-        assert_eq!(only_a, Usage { inodes: 1, data_blocks: 2, metadata_blocks: 0 });
+        assert_eq!(
+            only_a,
+            Usage {
+                inodes: 1,
+                data_blocks: 2,
+                metadata_blocks: 0
+            }
+        );
     }
 
     #[test]
@@ -1855,8 +2200,26 @@ mod tests {
         let (mut image, mut disk, sb) = make_image(512);
         seed_root(&mut image, &sb, &mut disk);
         let empty = [0_u32; DIRECT_BLOCKS];
-        let big = create_inode(&mut image, &sb, &mut disk, sb.root_inode, "big", INODE_KIND_FILE).unwrap();
-        assert!(store(&mut image, &sb, &mut disk, big, &vec![7_u8; 72 * 1024], &empty, 0, 0, 0));
+        let big = create_inode(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "big",
+            INODE_KIND_FILE,
+        )
+        .unwrap();
+        assert!(store(
+            &mut image,
+            &sb,
+            &mut disk,
+            big,
+            &vec![7_u8; 72 * 1024],
+            &empty,
+            0,
+            0,
+            0
+        ));
 
         let usage = usage_under(&image, &sb, "big").unwrap();
         assert_eq!(usage.inodes, 1);
@@ -1870,17 +2233,56 @@ mod tests {
         let (mut image, mut disk, sb) = make_image(128);
         seed_root(&mut image, &sb, &mut disk);
         let empty = [0_u32; DIRECT_BLOCKS];
-        let a = create_inode(&mut image, &sb, &mut disk, sb.root_inode, "a", INODE_KIND_FILE).unwrap();
-        let b = create_inode(&mut image, &sb, &mut disk, sb.root_inode, "b", INODE_KIND_FILE).unwrap();
-        assert!(store(&mut image, &sb, &mut disk, a, b"new-content", &empty, 0, 0, 0));
-        assert!(store(&mut image, &sb, &mut disk, b, &vec![9_u8; 3 * BLOCK_SIZE], &empty, 0, 0, 0));
+        let a = create_inode(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "a",
+            INODE_KIND_FILE,
+        )
+        .unwrap();
+        let b = create_inode(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "b",
+            INODE_KIND_FILE,
+        )
+        .unwrap();
+        assert!(store(
+            &mut image,
+            &sb,
+            &mut disk,
+            a,
+            b"new-content",
+            &empty,
+            0,
+            0,
+            0
+        ));
+        assert!(store(
+            &mut image,
+            &sb,
+            &mut disk,
+            b,
+            &vec![9_u8; 3 * BLOCK_SIZE],
+            &empty,
+            0,
+            0,
+            0
+        ));
         let before = usage_under(&image, &sb, "").unwrap();
         assert!(replace_entry(&mut image, &sb, &mut disk, "a", "b"));
         assert!(lookup(&image, &sb, "a").is_none());
         let (index, kind, size) = lookup(&image, &sb, "b").unwrap();
         assert_eq!(kind, INODE_KIND_FILE);
         assert_eq!(size, b"new-content".len() as u32);
-        assert_eq!(read_inode_bytes(&image, &sb, index).unwrap(), b"new-content");
+        assert_eq!(
+            read_inode_bytes(&image, &sb, index).unwrap(),
+            b"new-content"
+        );
         let after = usage_under(&image, &sb, "").unwrap();
         assert_eq!(after.inodes, before.inodes - 1);
         assert!(after.data_blocks < before.data_blocks);
@@ -1892,14 +2294,34 @@ mod tests {
         let (mut image, mut disk, sb) = make_image(128);
         seed_root(&mut image, &sb, &mut disk);
         let empty = [0_u32; DIRECT_BLOCKS];
-        let a = create_inode(&mut image, &sb, &mut disk, sb.root_inode, "a", INODE_KIND_FILE).unwrap();
-        assert!(store(&mut image, &sb, &mut disk, a, &vec![1_u8; 1000], &empty, 0, 0, 0));
+        let a = create_inode(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "a",
+            INODE_KIND_FILE,
+        )
+        .unwrap();
+        assert!(store(
+            &mut image,
+            &sb,
+            &mut disk,
+            a,
+            &vec![1_u8; 1000],
+            &empty,
+            0,
+            0,
+            0
+        ));
         let before = usage_under(&image, &sb, "").unwrap();
 
         // Device dies while publishing a larger replacement.
         disk.fail_from = Some(sb.data_block_start as u64 + 2);
         let payload = vec![2_u8; 5 * BLOCK_SIZE];
-        assert!(!store(&mut image, &sb, &mut disk, a, &payload, &empty, 0, 0, 0));
+        assert!(!store(
+            &mut image, &sb, &mut disk, a, &payload, &empty, 0, 0, 0
+        ));
 
         // The published inode is still the old one; failed allocations are
         // either released or leaked, never charged to the live file.
@@ -1909,7 +2331,9 @@ mod tests {
 
         // Recovery: the same allocator can still publish a new version.
         disk.fail_from = None;
-        assert!(store(&mut image, &sb, &mut disk, a, &payload, &empty, 0, 0, 0));
+        assert!(store(
+            &mut image, &sb, &mut disk, a, &payload, &empty, 0, 0, 0
+        ));
         assert!(fsck(&image, &sb).is_ok());
         assert_eq!(read_inode_bytes(&image, &sb, a).unwrap(), payload);
     }
@@ -1918,14 +2342,24 @@ mod tests {
     fn device_failure_leaves_allocator_consistent() {
         let (mut image, mut disk, sb) = make_image(128);
         seed_root(&mut image, &sb, &mut disk);
-        let index = create_inode(&mut image, &sb, &mut disk, sb.root_inode, "f", INODE_KIND_FILE).unwrap();
+        let index = create_inode(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            "f",
+            INODE_KIND_FILE,
+        )
+        .unwrap();
         // Device dies mid-store: store must fail and the bitmap it flushed
         // must be re-readable: no phantom "free" blocks referenced by a
         // published inode (crash-safety direction: leak, never cross-link).
         disk.fail_from = Some(sb.data_block_start as u64 + 2);
         let empty = [0_u32; DIRECT_BLOCKS];
         let payload = vec![1_u8; 5 * BLOCK_SIZE];
-        assert!(!store(&mut image, &sb, &mut disk, index, &payload, &empty, 0, 0, 0));
+        assert!(!store(
+            &mut image, &sb, &mut disk, index, &payload, &empty, 0, 0, 0
+        ));
         // The inode must not reference more blocks than the device accepted.
         let (_, size, blocks, indirect, double) = inode_get(&image, &sb, index).unwrap();
         if size == 0 {
@@ -1941,9 +2375,27 @@ mod tests {
         // past the image: find_entry / add_entry must return None, not panic.
         let wild = [sb.data_block_start - 1, u32::MAX, 0, 0];
         seed_root(&mut image, &sb, &mut disk);
-        assert!(inode_put(&mut image, &sb, &mut disk, sb.root_inode, INODE_KIND_DIR, 0, &wild, 0, 0));
+        assert!(inode_put(
+            &mut image,
+            &sb,
+            &mut disk,
+            sb.root_inode,
+            INODE_KIND_DIR,
+            0,
+            &wild,
+            0,
+            0
+        ));
         assert!(find_entry(&image, &sb, sb.root_inode, "x").is_none());
-        assert!(add_entry(&mut image, &sb, &mut MemDisk::new(64), sb.root_inode, "x", 1).is_none());
+        assert!(add_entry(
+            &mut image,
+            &sb,
+            &mut MemDisk::new(64),
+            sb.root_inode,
+            "x",
+            1
+        )
+        .is_none());
         assert!(read_dir(&image, &sb).is_none());
     }
 

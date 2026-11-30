@@ -24,17 +24,14 @@ impl MemoryRegion {
 
 pub const PAGE_SIZE: usize = 4096;
 
-#[cfg(all(feature = "tablet", feature = "fog"))]
-compile_error!("Features 'tablet' and 'fog' are mutually exclusive");
-
 /// QEMU `virt`: one 1 GiB DRAM bank at 0x4000_0000. A GTK3 Phosh session
 /// maps ~120 MiB of libraries, then needs several 5 MiB GDK shm pools; at
 /// 256 MiB the kernel reserve left no room for them. The kernel linear map
 /// already covers a full gigabyte, so this is the largest window the current
 /// page tables can address without a second L2 table.
-#[cfg(all(not(feature = "tablet"), not(feature = "fog")))]
+#[cfg(not(feature = "fog"))]
 pub const DRAM_BASE: usize = 0x4000_0000;
-#[cfg(all(not(feature = "tablet"), not(feature = "fog")))]
+#[cfg(not(feature = "fog"))]
 pub const DRAM_SIZE: usize = 1024 * 1024 * 1024;
 
 /// Redmi 10C (SM6225 "khaje"): DRAM starts at 0x4000_0000. The boot-page
@@ -46,28 +43,6 @@ pub const DRAM_SIZE: usize = 1024 * 1024 * 1024;
 pub const DRAM_BASE: usize = 0x4000_0000;
 #[cfg(feature = "fog")]
 pub const DRAM_SIZE: usize = 0x4000_0000;
-/// Tablet (SM8650): ABL loads the kernel at 0xA800_0000 inside a fragmented
-/// 12 GiB LPDDR5X map. The first DDR region is 2 GiB starting at 0x8000_0000,
-/// so that is what the MMU covers and what DRAM spans here.
-///
-/// CAUTION: the chunk 0xA240_0000..0xD4E2_3000 is also System RAM but holds
-/// the loaded kernel image and ABL's own structures — nothing may hand those
-/// frames out. The frame allocator therefore uses the first clean System RAM
-/// chunk after it (0xD510_0000..0xD800_0000), never `kernel_image.end..DRAM.end`.
-#[cfg(feature = "tablet")]
-pub const DRAM_BASE: usize = 0x8000_0000;
-#[cfg(feature = "tablet")]
-pub const DRAM_SIZE: usize = 0x8000_0000;
-/// First System RAM chunk after the forbidden 0xA240_0000..0xD4E2_3000 region.
-/// Its end 0xD800_0000 is the end of the contiguous chunk (`d5100000-d7ffffff`
-/// in /proc/iomem), not of DRAM.
-/// The first 16 MiB after D510_0000 is the cont_splash framebuffer (panel
-/// scanout, 1600x2560x4); frames start above it so the kernel never paints
-/// over the screen and the boot progress bars stay visible.
-#[cfg(feature = "tablet")]
-pub const FRAME_ALLOC_START: usize = 0xD620_0000;
-#[cfg(feature = "tablet")]
-pub const FRAME_ALLOC_END: usize = 0xD800_0000;
 pub const DRAM_END: usize = DRAM_BASE + DRAM_SIZE;
 pub const DRAM: MemoryRegion = MemoryRegion::new(DRAM_BASE, DRAM_END);
 
@@ -132,13 +107,10 @@ pub fn current() -> MemoryMap {
     let kernel_stack = MemoryRegion::new(stack_bottom, stack_top);
 
     // QEMU: DRAM is one contiguous bank, so everything after the image is free.
-    // Tablet: the space after the image is the forbidden ABL/kernel chunk; the
-    // allocator takes the clean System RAM chunk after it instead.
-    #[cfg(feature = "tablet")]
-    let available = MemoryRegion::new(FRAME_ALLOC_START, FRAME_ALLOC_END);
+    // Fog: the live FDT proves the allocator window before it is used.
     #[cfg(feature = "fog")]
     let available = fog_available();
-    #[cfg(all(not(feature = "tablet"), not(feature = "fog")))]
+    #[cfg(not(feature = "fog"))]
     let available = MemoryRegion::new(kernel_image.end, DRAM.end);
     MemoryMap {
         dram: DRAM,

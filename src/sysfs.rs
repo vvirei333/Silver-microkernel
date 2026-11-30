@@ -58,57 +58,162 @@ pub struct Entry {
 }
 
 const SYS_ROOT: &[Entry] = &[
-    Entry { name: "class", kind: DT_DIR },
-    Entry { name: "dev", kind: DT_DIR },
-    Entry { name: "devices", kind: DT_DIR },
+    Entry {
+        name: "class",
+        kind: DT_DIR,
+    },
+    Entry {
+        name: "dev",
+        kind: DT_DIR,
+    },
+    Entry {
+        name: "devices",
+        kind: DT_DIR,
+    },
 ];
-const CLASS_ROOT: &[Entry] = &[Entry { name: "input", kind: DT_DIR }];
-const DEV_ROOT: &[Entry] = &[Entry { name: "char", kind: DT_DIR }];
-const DEVICES_ROOT: &[Entry] = &[Entry { name: "virtual", kind: DT_DIR }];
-const VIRTUAL_ROOT: &[Entry] = &[Entry { name: "input", kind: DT_DIR }];
+const CLASS_ROOT: &[Entry] = &[Entry {
+    name: "input",
+    kind: DT_DIR,
+}];
+const DEV_ROOT: &[Entry] = &[Entry {
+    name: "char",
+    kind: DT_DIR,
+}];
+const DEVICES_ROOT: &[Entry] = &[Entry {
+    name: "virtual",
+    kind: DT_DIR,
+}];
+const VIRTUAL_ROOT: &[Entry] = &[Entry {
+    name: "input",
+    kind: DT_DIR,
+}];
 const CHAR_ROOT: &[Entry] = &[
-    Entry { name: "226:0", kind: DT_REG },
-    Entry { name: "226:128", kind: DT_REG },
-    Entry { name: "13:64", kind: DT_REG },
+    Entry {
+        name: "226:0",
+        kind: DT_REG,
+    },
+    Entry {
+        name: "226:128",
+        kind: DT_REG,
+    },
+    Entry {
+        name: "13:64",
+        kind: DT_REG,
+    },
 ];
 const CHAR_ROOT_TWO: &[Entry] = &[
-    Entry { name: "226:0", kind: DT_REG },
-    Entry { name: "226:128", kind: DT_REG },
-    Entry { name: "13:64", kind: DT_REG },
-    Entry { name: "13:65", kind: DT_REG },
+    Entry {
+        name: "226:0",
+        kind: DT_REG,
+    },
+    Entry {
+        name: "226:128",
+        kind: DT_REG,
+    },
+    Entry {
+        name: "13:64",
+        kind: DT_REG,
+    },
+    Entry {
+        name: "13:65",
+        kind: DT_REG,
+    },
 ];
 const CHAR_ENTRIES: &[Entry] = &[
-    Entry { name: "dev", kind: DT_REG },
-    Entry { name: "uevent", kind: DT_REG },
-    Entry { name: "subsystem", kind: DT_REG },
-    Entry { name: "device", kind: DT_REG },
+    Entry {
+        name: "dev",
+        kind: DT_REG,
+    },
+    Entry {
+        name: "uevent",
+        kind: DT_REG,
+    },
+    Entry {
+        name: "subsystem",
+        kind: DT_REG,
+    },
+    Entry {
+        name: "device",
+        kind: DT_REG,
+    },
 ];
 const EVENT_ENTRIES: &[Entry] = &[
-    Entry { name: "dev", kind: DT_REG },
-    Entry { name: "name", kind: DT_REG },
-    Entry { name: "uevent", kind: DT_REG },
-    Entry { name: "subsystem", kind: DT_REG },
-    Entry { name: "device", kind: DT_REG },
+    Entry {
+        name: "dev",
+        kind: DT_REG,
+    },
+    Entry {
+        name: "name",
+        kind: DT_REG,
+    },
+    Entry {
+        name: "uevent",
+        kind: DT_REG,
+    },
+    Entry {
+        name: "subsystem",
+        kind: DT_REG,
+    },
+    Entry {
+        name: "device",
+        kind: DT_REG,
+    },
 ];
 const INPUT0_ENTRIES: &[Entry] = &[
-    Entry { name: "name", kind: DT_REG },
-    Entry { name: "uevent", kind: DT_REG },
-    Entry { name: "event0", kind: DT_DIR },
+    Entry {
+        name: "name",
+        kind: DT_REG,
+    },
+    Entry {
+        name: "uevent",
+        kind: DT_REG,
+    },
+    Entry {
+        name: "event0",
+        kind: DT_DIR,
+    },
 ];
 const INPUT1_ENTRIES: &[Entry] = &[
-    Entry { name: "name", kind: DT_REG },
-    Entry { name: "uevent", kind: DT_REG },
-    Entry { name: "event1", kind: DT_DIR },
+    Entry {
+        name: "name",
+        kind: DT_REG,
+    },
+    Entry {
+        name: "uevent",
+        kind: DT_REG,
+    },
+    Entry {
+        name: "event1",
+        kind: DT_DIR,
+    },
 ];
-const INPUT_ROOT_ONE: &[Entry] = &[Entry { name: "input0", kind: DT_DIR }];
+const INPUT_ROOT_ONE: &[Entry] = &[Entry {
+    name: "input0",
+    kind: DT_DIR,
+}];
 const INPUT_ROOT_TWO: &[Entry] = &[
-    Entry { name: "input0", kind: DT_DIR },
-    Entry { name: "input1", kind: DT_DIR },
+    Entry {
+        name: "input0",
+        kind: DT_DIR,
+    },
+    Entry {
+        name: "input1",
+        kind: DT_DIR,
+    },
 ];
-const CLASS_INPUT_ONE: &[Entry] = &[Entry { name: "event0", kind: DT_DIR }];
+const CLASS_INPUT_ONE: &[Entry] = &[Entry {
+    name: "event0",
+    kind: DT_DIR,
+}];
 const CLASS_INPUT_TWO: &[Entry] = &[
-    Entry { name: "event0", kind: DT_DIR },
-    Entry { name: "event1", kind: DT_DIR },
+    Entry {
+        name: "event0",
+        kind: DT_DIR,
+    },
+    Entry {
+        name: "event1",
+        kind: DT_DIR,
+    },
 ];
 
 const UDEV_INPUT0: &[u8] = b"I:1\n\
@@ -136,7 +241,9 @@ fn minor_of(text: &str) -> Option<u32> {
         return None;
     }
     let minor = minor.parse::<u32>().ok()?;
-    if minor == CARD_MINOR || minor == RENDER_MINOR {
+    if minor == CARD_MINOR && crate::display::available() {
+        Some(minor)
+    } else if minor == RENDER_MINOR && crate::display::render_available() {
         Some(minor)
     } else {
         None
@@ -314,9 +421,18 @@ pub fn lookup(path: &str) -> Option<Node> {
         return udev_data(rest);
     }
     Some(match path {
-        "/sys" | "/sys/class" | "/sys/dev" | "/sys/dev/char" | "/sys/devices"
-        | "/sys/devices/virtual" | "/sys/devices/virtual/input" | "/run" | "/run/udev"
-        | "/run/udev/data" | "/sfs/run/udev" | "/sfs/run/udev/data" => Node::Dir,
+        "/sys"
+        | "/sys/class"
+        | "/sys/dev"
+        | "/sys/dev/char"
+        | "/sys/devices"
+        | "/sys/devices/virtual"
+        | "/sys/devices/virtual/input"
+        | "/run"
+        | "/run/udev"
+        | "/run/udev/data"
+        | "/sfs/run/udev"
+        | "/sfs/run/udev/data" => Node::Dir,
         _ => return None,
     })
 }
@@ -348,8 +464,9 @@ pub fn entries(path: &str) -> &'static [Entry] {
         },
         "/sys/devices/virtual/input/input0" => INPUT0_ENTRIES,
         "/sys/devices/virtual/input/input1" => INPUT1_ENTRIES,
-        "/sys/devices/virtual/input/input0/event0"
-        | "/sys/devices/virtual/input/input1/event1" => EVENT_ENTRIES,
+        "/sys/devices/virtual/input/input0/event0" | "/sys/devices/virtual/input/input1/event1" => {
+            EVENT_ENTRIES
+        }
         "/sys/class/input/event0" | "/sys/class/input/event1" => EVENT_ENTRIES,
         _ => {
             if path.starts_with("/sys/dev/char/") {

@@ -16,8 +16,8 @@
 //! The waiter list is plain data protected by the caller's mutex plus the
 //! IRQ mask (single-CPU kernel) — no blocking lock of its own.
 
-use alloc::sync::Arc;
 use crate::{interrupts, mutex::MutexGuard, scheduler, timer, wait_queue::WaitQueue};
+use alloc::sync::Arc;
 
 pub struct Condvar {
     waiters: WaitQueue,
@@ -83,10 +83,7 @@ impl Condvar {
         let mutex = guard.mutex();
         let saved_daif = interrupts::save_and_disable_irq();
         drop(guard);
-        scheduler::block_current_on(
-            &self.waiters,
-            scheduler::WaitLink::Immortal(&self.waiters),
-        );
+        scheduler::block_current_on(&self.waiters, scheduler::WaitLink::Immortal(&self.waiters));
         interrupts::restore_irq(saved_daif);
 
         mutex.lock()

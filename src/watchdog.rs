@@ -36,60 +36,60 @@ static WATCHED: [AtomicBool; smp::MAX_CPUS] = [
     AtomicBool::new(false),
     AtomicBool::new(false),
     AtomicBool::new(false),
-AtomicBool::new(false),
-AtomicBool::new(false),
-AtomicBool::new(false),
-AtomicBool::new(false),
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+    AtomicBool::new(false),
 ];
 static BEAT: [AtomicU64; smp::MAX_CPUS] = [
     AtomicU64::new(0),
     AtomicU64::new(0),
     AtomicU64::new(0),
     AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
 ];
 static LAST_BEAT: [AtomicU64; smp::MAX_CPUS] = [
     AtomicU64::new(0),
     AtomicU64::new(0),
     AtomicU64::new(0),
     AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
-AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
 ];
 static STALE: [AtomicU32; smp::MAX_CPUS] = [
     AtomicU32::new(0),
     AtomicU32::new(0),
     AtomicU32::new(0),
     AtomicU32::new(0),
-AtomicU32::new(0),
-AtomicU32::new(0),
-AtomicU32::new(0),
-AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
 ];
 static REPORTED: [AtomicBool; smp::MAX_CPUS] = [
     AtomicBool::new(false),
     AtomicBool::new(false),
     AtomicBool::new(false),
     AtomicBool::new(false),
-AtomicBool::new(false),
-AtomicBool::new(false),
-AtomicBool::new(false),
-AtomicBool::new(false),
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+    AtomicBool::new(false),
 ];
 static BKL_WAITING: [AtomicBool; smp::MAX_CPUS] = [
     AtomicBool::new(false),
     AtomicBool::new(false),
     AtomicBool::new(false),
     AtomicBool::new(false),
-AtomicBool::new(false),
-AtomicBool::new(false),
-AtomicBool::new(false),
-AtomicBool::new(false),
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+    AtomicBool::new(false),
 ];
 
 /// One checker at a time; a contended check is simply skipped because the
@@ -134,7 +134,10 @@ pub fn set_bkl_waiting(cpu: usize, waiting: bool) {
 /// every watched CPU.
 pub fn on_timer_tick(cpu: usize) {
     note_progress(cpu);
-    if !WATCHED.get(cpu).is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+    if !WATCHED
+        .get(cpu)
+        .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    {
         return;
     }
     if timer::cpu_ticks(cpu) % CHECK_EVERY_TICKS == 0 {

@@ -11,7 +11,6 @@
 // `global_asm!` invocation that tests them: separate invocations have no
 // defined order, and an incremental rebuild could place `.if FOG_BUILD`
 // before its `.set`.
-const RAM_LOG_MARKS_FLAG: u32 = if cfg!(feature = "tablet") { 1 } else { 0 };
 #[cfg(all(not(feature = "std"), target_arch = "aarch64"))]
 const FOG_BUILD_FLAG: u32 = if cfg!(feature = "fog") { 1 } else { 0 };
 #[cfg(all(not(feature = "std"), target_arch = "aarch64"))]
@@ -20,14 +19,12 @@ const FOG_RELOC_FLAG: u32 = if cfg!(feature = "fog-reloc") { 1 } else { 0 };
 #[cfg(all(not(feature = "std"), target_arch = "aarch64"))]
 core::arch::global_asm!(
     r#"
-    .set RAM_LOG_MARKS, {ram_log_marks}
     .set FOG_BUILD, {fog_build}
     .set FOG_RELOC, {fog_reloc}
     // The boot-stub paint ladder is gone with the graphics subsystem; the
     // flag stays so the historical `.if FOG_PAINT` blocks assemble away.
     .set FOG_PAINT, 0
 "#,
-    ram_log_marks = const RAM_LOG_MARKS_FLAG,
     fog_build = const FOG_BUILD_FLAG,
     fog_reloc = const FOG_RELOC_FLAG,
 );
@@ -55,10 +52,10 @@ core::arch::global_asm!(
     // 0x38 and image_size at 0x10 before it will decompress/jump. Without it
     // a raw objcopy binary is not recognized and the device lands in the
     // Qualcomm crashdump. code0 branches over the 64-byte header into _start.
-    // The tablet/QEMU images are not self-relocating (they are linked at
-    // 0xA8000000 / 0x4008_0000). The fog stub records the observed hand-over
-    // PC in BOOT_PARAMS and, by default, parks on a mismatch; the explicit
-    // `fog-reloc` feature enables the checked copy to __kernel_link_pa.
+    // QEMU images are not self-relocating (they are linked at 0x4008_0000).
+    // The fog stub records the observed hand-over PC in BOOT_PARAMS and, by
+    // default, parks on a mismatch; the explicit `fog-reloc` feature enables
+    // the checked copy to __kernel_link_pa.
     _head:
         b       1f                          // 0x00 code0: jump past header
         .word   0                           // 0x04 code1
@@ -113,30 +110,6 @@ _start:
     // cont_splash region with white. MMU is off: physical stores, VA == PA.
     // If ANY of the three appears on screen, the payload executes and the
     // panel scans out that slot; silence means GRUB never jumped into us.
-.if RAM_LOG_MARKS
-    ldr x18, =0xD5100000        // frame 0
-    bl 19f
-    ldr x18, =0xD60B0000        // frame 1
-    bl 19f
-    ldr x18, =0xD7060000        // frame 2
-    bl 19f
-    b 20f
-19: mov w15, #0xFF00          // GREEN band (Kimi step 7): 0xFF00FF00
-    movk w15, #0xFF00, lsl #16
-    mov x16, #64               // 64 rows
-    mov x17, #6400             // stride bytes (1600*4)
-1:  mov x14, x18
-    mov x13, #400              // 1600 px / 4 px per word? 1600*4B = 6400B = 800 words
-    mov x13, #800
-2:  str w15, [x14], #4
-    sub x13, x13, #1
-    cbnz x13, 2b
-    add x18, x18, x17
-    sub x16, x16, #1
-    cbnz x16, 1b
-    ret
-20:
-.endif
 
     // --- K1: MEASURE before touching anything -----------------------------
     // adr gives the real PC (the address ABL actually loaded us at, which may
@@ -530,34 +503,6 @@ _start:
 .endif
 .endif
 
-    // --- K3: RECORD the measurement into both ramoops zones ---------------
-    // Live layout (module params + the 4 MiB hole in /proc/iomem):
-    // console 0xA2000000..0xA2200000, pmsg 0xA2200000..0xA2400000. Both get a
-    // valid persistent_ram header so pstore exposes the block verbatim:
-    //   +0x20 M0: PC at entry   +0x28 M1: CurrentEL   +0x30 M2: SCTLR raw
-    //   +0x38 M3: zero after .bss zeroing   +0x40 M4: zero after tables
-    //   +0x48 DTB pointer from the handover (x0; 0 on QEMU)
-    //   +0x50 DTB totalsize (BE u32 from the DTB header, host order here)
-    .macro PROBE base
-    ldr x18, =\base
-    ldr x19, =0x43474239        // persistent_ram sig
-    str x19, [x18]
-    str wzr, [x18, #4]          // start = 0
-    mov w19, #0x58
-    str w19, [x18, #8]          // size: header + M0..M4 + DTB ptr + DTB size
-    str x9,  [x18, #0x20]       // M0: PC
-    str x10, [x18, #0x28]       // M1: CurrentEL
-    str x11, [x18, #0x30]       // M2: SCTLR_EL1 at entry
-    str x0,  [x18, #0x48]       // Kimi step 5: DTB pointer from linuxdirect
-    dc cvac, x18
-    dsb sy
-    .endm
-
-.if RAM_LOG_MARKS
-    PROBE 0xA2000000
-    PROBE 0xA2200000
-.endif
-
     // --- Kimi steps 2-4: stack, image_size, full-image cache flush ---------
     // The final kernel stack lives in the image's NOLOAD .stack section,
     // after .bss; the zeroing loop below therefore never touches it. Reach it
@@ -582,96 +527,6 @@ _start:
     ic iallu
     dsb sy
     isb
-
-    // --- Kimi step 6: M0 ASCII stamp "SILVER PC=XXXXXXXX EL=n\n" -----------
-    // Written after the PROBE header (sig/start/size/M0-M2/DTB are already
-    // in place) into both zones, as printable text in console-ramoops-0 and
-    // pmsg-ramoops-0. x9/x10 are copies: PROBE stored the raw values above.
-.if RAM_LOG_MARKS
-    mov x20, x9
-    mov x21, x10
-    .macro M0TXT base, pc, el
-    ldr x18, =\base
-    movz x13, #0x4953           // "SILVER P" (8 bytes, LE)
-    movk x13, #0x564C, lsl #16
-    movk x13, #0x5245, lsl #32
-    movk x13, #0x5020, lsl #48
-    str x13, [x18, #0x20]
-    movz w13, #0x3D43           // "C="
-    str w13, [x18, #0x28]
-    mov x16, #8
-    add x15, x18, #0x2A         // hex digits start here
-22: lsr x13, \pc, #60
-    cmp x13, #10
-    blt 23f
-    add x13, x13, #55           // 'A'-10
-    b 24f
-23: add x13, x13, #48           // '0'
-24: strb w13, [x15], #1
-    lsl \pc, \pc, #4
-    sub x16, x16, #1
-    cbnz x16, 22b
-    movz w13, #0x4520           // " EL=" (LE: 20 45 4C 3D)
-    movk w13, #0x3D4C, lsl #16
-    str w13, [x15]
-    add x15, x15, #4
-    lsr x13, \el, #2
-    add x13, x13, #48
-    strb w13, [x15], #1
-    mov w13, #10                // '\n'
-    strb w13, [x15], #1
-    mov x14, x18                // clean the stamped 0x80 bytes to PoC
-    add x13, x18, #0x80
-25: dc cvac, x14
-    add x14, x14, #64
-    cmp x14, x13
-    b.lo 25b
-    dsb sy
-    .endm
-    M0TXT 0xA2000000, x20, x21
-    M0TXT 0xA2200000, x20, x21
-.endif
-
-    // --- Kimi step 6: DTB — copy to fixed physical scratch 0xA4000000 -----
-    // kexec purgatory (and ABL) pass the physical DTB in x0. BSS is
-    // linked-address dependent and wrong until the relink, so the copy goes
-    // to fixed free DRAM instead; it works no matter where we were loaded.
-    // The original x0 pointer is already in the marker zones (+0x48).
-.if RAM_LOG_MARKS
-    cbz x0, 27f                 // no DTB (QEMU -kernel): skip
-    ldr w13, [x0, #4]
-    rev w13, w13                // DTB totalsize: big-endian u32 at +4
-    // A zero, tiny or unaligned totalsize would make the copy below wrap or
-    // read past the source. This is device-controlled input before any FDT
-    // validation, so fail closed (skip the copy) instead of trusting it.
-    cbz x13, 27f
-    cmp x13, #8
-    b.lo 27f
-    tst x13, #3
-    b.ne 27f
-    mov x14, #0xA400
-    lsl x14, x14, #16           // dst = 0xA4000000 (free DRAM, nobody's)
-    mov x15, x0                 // src
-    mov x16, x14
-    mov x17, x13
-    mov x12, #0x100
-    lsl x12, x12, #20           // 1 MiB cap
-    cmp x17, x12
-    b.ls 26f
-    mov x17, x12
-26: ldr w11, [x15], #4
-    str w11, [x16], #4
-    sub x17, x17, #4
-    cbnz x17, 26b
-    ldr x18, =0xA2000000        // record totalsize at +0x50 of both zones
-    str w13, [x18, #0x50]
-    dc cvac, x18
-    ldr x18, =0xA2200000
-    str w13, [x18, #0x50]
-    dc cvac, x18
-    dsb sy
-27:
-.endif
 
     mrs x2, CurrentEL
     lsr x2, x2, #2
@@ -753,15 +608,6 @@ _start:
     cmp x3, x4
     b.lo 2b
 3:
-.if RAM_LOG_MARKS
-    // M3: .bss (and the page tables inside it) are zeroed.
-    ldr x18, =0xA2000000
-    str xzr, [x18, #0x38]
-    ldr x18, =0xA2200000
-    str xzr, [x18, #0x38]
-    dc cvac, x18
-    dsb sy
-.endif
     // TABLES layout (see mmu.rs):
     //   +0     low TTBR0 L0 (identity map during this boot stub only)
     //   +4096  high TTBR1 L0
@@ -833,17 +679,6 @@ _start:
     dsb ish
     isb
 
-.if RAM_LOG_MARKS
-    // M4: the boot page tables are built and the MMU is on; the zones are now
-    // reachable only through the high alias. Clean to the PoC.
-    ldr x18, =0xFFFF0000A2000000
-    str xzr, [x18, #0x40]
-    dc cvac, x18
-    ldr x18, =0xFFFF0000A2200000
-    str xzr, [x18, #0x40]
-    dc cvac, x18
-    dsb sy
-.endif
 
     // The identity alias is still live here, so the next fetch is safe.
     // Jump to the linked high PC and never execute kernel code low again.
@@ -878,29 +713,8 @@ mini_vectors:
     .endr
 
 mini_handler:
-    // The ramoops marker is only safe on the tablet, where 0xA2040000 is a
-    // known reserved DRAM zone. On fog/QEMU that address is not proven to be
-    // RAM at all, so an early abort must park without touching memory.
-.if RAM_LOG_MARKS
-    mrs x8, CurrentEL
-    mrs x9, esr_el1
-    mrs x10, far_el1
-    mrs x11, elr_el1
-    ldr x12, =0xA2040000        // ramoops pmsg zone (from the device DTB)
-    ldr x13, =0x43474239        // persistent_ram sig
-    str x13, [x12]
-    str wzr, [x12, #4]          // start = 0
-    mov w13, #0x100             // size = 256 bytes of evidence
-    str w13, [x12, #8]
-    ldr x13, =0x21435845        // 'E','X','C','!' little-endian: text "EXC!" at +0x40
-    str w13, [x12, #0x40]
-    str x8, [x12, #0x48]        // CurrentEL
-    str x9, [x12, #0x50]        // ESR_EL1
-    str x10, [x12, #0x58]       // FAR_EL1
-    str x11, [x12, #0x60]       // ELR_EL1
-    dc cvac, x12
-    dsb sy
-.endif
+    // An early abort must park without touching memory: no ramoops address is
+    // proven to be RAM at this point on any target.
 9:
     wfe
     b 9b

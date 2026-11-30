@@ -1,9 +1,8 @@
 //! Qualcomm GENI SE (Serial Engine) UART driver — polled TX/RX.
 //!
-//! SM8650 and SM6225 both expose a GENI UART, but at different addresses:
-//! `0x0089_C000` (SE15, tablet) and `0x04A9_0000` (SE4, khaje). The base is
-//! therefore configured at runtime from the live FDT; nothing here assumes a
-//! board address. If no base could be proved, the driver stays disabled and
+//! The Redmi 10C (SM6225 khaje) exposes its console GENI UART at SE4
+//! (`0x04A9_0000`). The base is configured at runtime from the live FDT;
+//! nothing here assumes a board address. If no base could be proved, the driver stays disabled and
 //! every access is a no-op instead of a bus abort.
 //!
 //! Unlike the PL011 on QEMU `virt`, the GENI UART is driven by a small state
@@ -128,7 +127,10 @@ pub fn init_at(base_phys: usize) {
     write_reg(SE_GENI_S_IRQ_CLEAR, 0xFFFF_FFFF);
 
     // FIFO (not DMA) mode.
-    write_reg(SE_GENI_DMA_MODE_EN, read_reg(SE_GENI_DMA_MODE_EN) & !GENI_DMA_MODE_EN);
+    write_reg(
+        SE_GENI_DMA_MODE_EN,
+        read_reg(SE_GENI_DMA_MODE_EN) & !GENI_DMA_MODE_EN,
+    );
 
     // 8-bit chars, 4 bytes per FIFO word, byte 0 transmitted first.
     write_reg(SE_GENI_TX_PACKING_CFG0, PACKING_CFG0_VALUE);
@@ -158,11 +160,6 @@ pub fn init_at(base_phys: usize) {
     // FIFO until it is aborted.
     start_read();
     READY.store(true, Ordering::Release);
-}
-
-/// Tablet default, kept for the existing SM8650 path.
-pub fn init() {
-    init_at(0x0089_C000);
 }
 
 /// Physical base proved by the FDT/boot path, or zero when the UART is off.

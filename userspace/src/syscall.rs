@@ -56,6 +56,7 @@ const SYS_MMIO_CLAIM: u64 = 103;
 const SYS_DRIVER_BOUND: u64 = 104;
 /// Spawn with the console handed to the child inside the spawn itself.
 const SYS_SPAWN_ARGS_CONSOLE: u64 = 105;
+const SYS_PLATFORM_INFO: u64 = 109;
 const SYS_MAP_PHYS: u64 = 62;
 const SYS_MAP_PHYS_NC: u64 = 96;
 const SYS_BIND_IRQ: u64 = 63;
@@ -237,6 +238,23 @@ pub fn read() -> Option<u8> {
 
 pub fn uptime_ticks() -> u64 {
     unsafe { syscall0(SYS_UPTIME) }
+}
+
+/// Copies the kernel's live platform identity (`QCOM SM6225 (khaje)`,
+/// `QEMU VIRT / AArch64`, ...) into `buffer` and returns it as text.
+pub fn platform_name(buffer: &mut [u8]) -> Option<&str> {
+    let length = unsafe {
+        syscall2(
+            SYS_PLATFORM_INFO,
+            buffer.as_mut_ptr() as u64,
+            buffer.len() as u64,
+        )
+    };
+    if length == SYSCALL_ERROR {
+        return None;
+    }
+    let length = usize::try_from(length).ok()?;
+    core::str::from_utf8(buffer.get(..length)?).ok()
 }
 
 /// Reads the always-on system counter (`CNTPCT_EL0`) straight from EL0.
@@ -635,11 +653,7 @@ pub fn spawn_with_args(program: u64, argument: u64, arguments: &str) -> Option<u
 /// Preferable to `spawn_with_args` + `console_set` for foreground commands: the
 /// child is Ready as soon as the spawn returns, so a timer tick before the
 /// handoff can let a fast command finish with its output discarded.
-pub fn spawn_with_args_console(
-    program: u64,
-    argument: u64,
-    arguments: &str,
-) -> Option<u64> {
+pub fn spawn_with_args_console(program: u64, argument: u64, arguments: &str) -> Option<u64> {
     if arguments.len() > 192 {
         return None;
     }
@@ -702,12 +716,7 @@ const MAX_SPAWN_ARGS: usize = 32;
 /// Spawns an embedded program with a versioned `argv`/`envp` block. The block
 /// is built on the caller's stack; the kernel validates it before spawning.
 /// The legacy `spawn_with_args` flat blob is untouched.
-pub fn spawn_with_argsv(
-    program: u64,
-    argument: u64,
-    argv: &[&str],
-    envp: &[&str],
-) -> Option<u64> {
+pub fn spawn_with_argsv(program: u64, argument: u64, argv: &[&str], envp: &[&str]) -> Option<u64> {
     let mut block = [0_u8; SPAWN_BLOCK_MAX];
     let len = build_spawn_block(&mut block, argv, envp)?;
     let result = unsafe {

@@ -8,8 +8,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 /// Fallback counter frequency when `cntfrq_el0` reads zero (some firmware
-/// leaves it unset). 0x124F800 == 19.2 MHz, the SM8650 arch-timer rate from
-/// the tablet's DTB (`arch_timer { clock-frequency = <0x124f800> }`).
+/// leaves it unset). 0x124F800 == 19.2 MHz, the SM6225 arch-timer rate.
 const FALLBACK_FREQUENCY_HZ: u64 = 0x124F800;
 
 static FREQUENCY_HZ: AtomicU64 = AtomicU64::new(FALLBACK_FREQUENCY_HZ);

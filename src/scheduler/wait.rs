@@ -111,7 +111,10 @@ fn exit_current_with_status_and_signal(raw_status: u64, signal: Option<u8>) -> !
         // The status survives the Dead -> Zombie transition in `reap`; the
         // executable resources are released there, after this CPU has left
         // the context (see `reap_dead_tasks`).
-        task.exit_status = Some(ExitStatus { code: status, signal });
+        task.exit_status = Some(ExitStatus {
+            code: status,
+            signal,
+        });
     }
     if let Some(manager) = scheduler_manager() {
         recover_console(manager, id);
@@ -528,7 +531,10 @@ fn exit_group_inner(status: u64, signal: Option<u8>) -> ! {
                 task.state = TaskState::Dead;
                 release_bound_irq(task);
                 task.exit_status = Some(if task.id == tgid {
-                    ExitStatus { code: status, signal }
+                    ExitStatus {
+                        code: status,
+                        signal,
+                    }
                 } else {
                     ExitStatus::exited(1)
                 });
@@ -567,4 +573,3 @@ fn exit_group_inner(status: u64, signal: Option<u8>) -> ! {
     }
     exit_current_with_status_and_signal(status, signal)
 }
-
