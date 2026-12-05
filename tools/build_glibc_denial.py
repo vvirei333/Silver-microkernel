@@ -20,6 +20,7 @@ Usage:
 """
 import subprocess
 import sys
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,7 +34,10 @@ from build_alpine_phosh_direct import (  # noqa: E402
     data_tar, first_component_exists, member_path, unpack,
 )
 
-TARGET = ROOT / "build" / "werewolf-alpine-glibc-denial.img"
+TARGET = Path(os.environ.get(
+    "SILVER_DENIAL_TARGET",
+    str(ROOT / "build" / "werewolf-alpine-glibc-denial.img"),
+))
 SIZE_MIB = 2048
 INODES = 49152
 
@@ -98,6 +102,12 @@ echo "ICUPROBE begin"
 /sfs/icuprobe
 echo "ICUPROBE end ($?)"
 
+# Prove the synthetic DRM node and VT path immediately before deniald. This
+# separates a kernel open/seat failure from the compositor's atomic/KMS path.
+echo "DRMOPEN begin"
+/sfs/drmopen
+echo "DRMOPEN end ($?)"
+
 echo "DENIAL: starting deniald"
 # External Wayland client probe: commits a shm buffer against deniald's own
 # compositor to see whether the render pipeline reacts to a client at all.
@@ -124,9 +134,20 @@ export LIBGL_DEBUG=verbose
 # (~193 MiB per thread); with 8 CPUs that exhausts the guest mmap window and
 # the transfer worker dies on a NULL deref. Two threads fit comfortably.
 export LP_NUM_THREADS=1
+# Direct scanout is on by default since Denial 0.6.13. Silver's KMS path has a
+# single primary plane and no overlay/IN_FORMATS contract yet, so compose every
+# frame until the plane probe is implemented. Observe mode is the next step.
+export DENIAL_PLANES=off
 # The console drops bytes under load; the file keeps the full stderr and the
 # quiet `cat` after exit replays it over serial.
-LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu /usr/bin/deniald --flutter-bundle /usr/lib/denial/flutter --wayland --no-xwayland --software-rendering > /tmp/deniald.log 2>&1
+if [ -e /dev/dri/renderD128 ]; then
+    RENDER_ARGS="--render-device /dev/dri/renderD128"
+    echo "DENIAL: using virtio render node"
+else
+    RENDER_ARGS="--software-rendering"
+    echo "DENIAL: using Mesa software rendering"
+fi
+LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu /usr/bin/deniald --flutter-bundle /usr/lib/denial/flutter --device /dev/dri/card0 $RENDER_ARGS --wayland --no-xwayland --start-locked > /tmp/deniald.log 2>&1
 echo "DENIAL: deniald exited ($?)"
 # Let the abort/fault console flood subside before replaying stderr.
 sleep 2
@@ -218,6 +239,16 @@ def main() -> int:
                     image.write_file_at(destination, payload)
                     files += 1
 
+    # Optional locally rebuilt compositor for RAM-only QEMU experiments. The
+    # release packages remain the default; this does not alter source packages.
+    deniald_override = os.environ.get("SILVER_DENIALD_BIN")
+    if deniald_override:
+        deniald_path = Path(deniald_override)
+        if not deniald_path.is_file():
+            sys.exit(f"SILVER_DENIALD_BIN does not exist: {deniald_path}")
+        image.write_file_at("/usr/bin/deniald", deniald_path.read_bytes())
+        print(f"  local deniald staged from {deniald_path}")
+
     # glibc loader: PT_INTERP is /lib/ld-linux-aarch64.so.1, the file lives
     # in the Debian multiarch directory.
     image.write_link_at("/lib/ld-linux-aarch64.so.1",
@@ -306,6 +337,10 @@ def main() -> int:
     if wl_client.exists():
         image.write_file_at("/wl-client", wl_client.read_bytes())
         print("  wl-client staged at /sfs/wl-client")
+    drm_open = ROOT / "build/drmopen"
+    if drm_open.exists():
+        image.write_file_at("/drmopen", drm_open.read_bytes())
+        print("  drmopen staged at /sfs/drmopen")
     image.write_file_at("/var/lib/dbus/machine-id", (MACHINE_ID + "\n").encode())
     # busybox applet links: unpack() captured the applet list when it wrote
     # /etc/busybox-paths.d/busybox; replay it like apk's trigger would.

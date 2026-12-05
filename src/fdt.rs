@@ -229,6 +229,41 @@ trait Visitor<'a> {
     fn end(&mut self, path: &str);
 }
 
+/// One event from [`Fdt::walk_events`]. `'p` is the callback borrow; `'a` is
+/// the DTB blob, so property values can outlive the path string.
+pub enum NodeEvent<'p, 'a> {
+    Begin { path: &'p str, name: &'p str },
+    Property {
+        path: &'p str,
+        name: &'p str,
+        value: &'a [u8],
+    },
+    End { path: &'p str },
+}
+
+/// Adapts a plain callback to the private visitor trait.
+struct EventSink<'a, 'f, F> {
+    sink: &'f mut F,
+    _marker: core::marker::PhantomData<&'a ()>,
+}
+
+impl<'a, 'f, F> Visitor<'a> for EventSink<'a, 'f, F>
+where
+    F: for<'p> FnMut(NodeEvent<'p, 'a>),
+{
+    fn begin(&mut self, path: &str, name: &str) {
+        (self.sink)(NodeEvent::Begin { path, name });
+    }
+
+    fn property(&mut self, path: &str, name: &str, value: &'a [u8]) {
+        (self.sink)(NodeEvent::Property { path, name, value });
+    }
+
+    fn end(&mut self, path: &str) {
+        (self.sink)(NodeEvent::End { path });
+    }
+}
+
 impl<'a> Fdt<'a> {
     /// Validates and wraps a DTB. Returns `None` for any structural problem.
     pub fn new(data: &'a [u8]) -> Option<Self> {
@@ -484,6 +519,44 @@ impl<'a> Fdt<'a> {
         };
         let _ = self.walk(&mut finder);
         finder.count
+    }
+
+    /// Streams the tree to `sink` in document order. This is the generic
+    /// escape hatch for drivers that bind by a property no typed helper covers
+    /// (`compatible`, `reg`, `interrupts`, `*-gpios`, panel geometry, ...).
+    ///
+    /// Paths are constructed on the walker's stack, so they are only valid for
+    /// the duration of the callback; property values borrow the DTB for `'a`.
+    /// The walk fails closed on a malformed tree, exactly like the typed
+    /// visitors: a partial device description is never returned as complete.
+    pub fn walk_events<F>(&self, sink: &mut F) -> Option<()>
+    where
+        F: for<'p> FnMut(NodeEvent<'p, 'a>),
+    {
+        let mut wrapper = EventSink {
+            sink,
+            _marker: core::marker::PhantomData,
+        };
+        self.walk(&mut wrapper)
+    }
+
+    /// The first `/reserved-memory` direct child whose node name starts with
+    /// one of `prefixes`, as a physical region. Qualcomm names the boot
+    /// framebuffer `cont_splash_region@...` (downstream) or `splash@...`
+    /// (mainline); matching the node name keeps that vendor difference in the
+    /// tree instead of in the kernel.
+    pub fn reserved_region_starting(&self, prefixes: &[&str]) -> Option<Region> {
+        let mut finder = NamedReservedFinder {
+            prefixes,
+            address_cells: 1,
+            size_cells: 1,
+            in_reserved: false,
+            depth: 0,
+            child_match: false,
+            found: None,
+        };
+        let _ = self.walk(&mut finder);
+        finder.found
     }
 
     /// PCI host bridges the tree enables, in tree order.
@@ -1044,6 +1117,88 @@ impl<'a, 'o> Visitor<'a> for ReservedRegions<'o> {
             self.in_reserved = false;
         } else if self.in_reserved && path.starts_with("/reserved-memory/") {
             self.depth = self.depth.saturating_sub(1);
+        }
+    }
+}
+
+/// Finds a direct `/reserved-memory` child by node-name prefix and parses its
+/// first `reg` entry using the reservation node's own cell layout.
+struct NamedReservedFinder<'a> {
+    prefixes: &'a [&'a str],
+    address_cells: u32,
+    size_cells: u32,
+    in_reserved: bool,
+    /// 0 while inside `/reserved-memory` itself, 1 in a direct child, and
+    /// higher inside grandchildren.
+    depth: usize,
+    child_match: bool,
+    found: Option<Region>,
+}
+
+impl<'a, 't> Visitor<'a> for NamedReservedFinder<'t> {
+    fn begin(&mut self, path: &str, name: &str) {
+        if path == "/reserved-memory" {
+            self.in_reserved = true;
+            self.depth = 0;
+            self.child_match = false;
+        } else if self.in_reserved && self.depth == 0 {
+            self.depth = 1;
+            self.child_match = self.prefixes.iter().any(|prefix| name.starts_with(prefix));
+        } else if self.in_reserved {
+            self.depth += 1;
+        }
+    }
+
+    fn property(&mut self, path: &str, name: &str, value: &'a [u8]) {
+        if !self.in_reserved {
+            return;
+        }
+        if path == "/reserved-memory" {
+            match name {
+                "#address-cells" => {
+                    if let Some(cells) = read_be32(value, 0) {
+                        if cells <= MAX_CELLS {
+                            self.address_cells = cells;
+                        }
+                    }
+                }
+                "#size-cells" => {
+                    if let Some(cells) = read_be32(value, 0) {
+                        if cells <= MAX_CELLS {
+                            self.size_cells = cells;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        if self.depth == 1 && self.child_match && self.found.is_none() && name == "reg" {
+            let mut regions = [Region::default(); 1];
+            let mut count = 0usize;
+            if parse_regions(
+                value,
+                self.address_cells,
+                self.size_cells,
+                &mut regions,
+                &mut count,
+            ) && count > 0
+            {
+                self.found = Some(regions[0]);
+            }
+        }
+    }
+
+    fn end(&mut self, path: &str) {
+        if path == "/reserved-memory" {
+            self.in_reserved = false;
+            self.depth = 0;
+            self.child_match = false;
+        } else if self.in_reserved {
+            self.depth = self.depth.saturating_sub(1);
+            if self.depth == 0 {
+                self.child_match = false;
+            }
         }
     }
 }
@@ -2589,6 +2744,167 @@ mod tests {
         let fdt = Fdt::new(&blob).unwrap();
         let mut regions = [Region::default(); 1];
         assert_eq!(fdt.reserved_regions(&mut regions), None);
+    }
+
+    #[test]
+    fn walk_events_streams_paths_and_properties() {
+        let blob = sample_dtb().build();
+        let fdt = Fdt::new(&blob).unwrap();
+        let mut nodes = 0usize;
+        let mut depth = 0usize;
+        let mut model_ok = false;
+        let mut saw_uart = false;
+        fdt.walk_events(&mut |event| match event {
+            super::NodeEvent::Begin { .. } => {
+                nodes += 1;
+                depth += 1;
+            }
+            super::NodeEvent::Property { path, name, value } => {
+                if path == "/" && name == "model" {
+                    model_ok = core::str::from_utf8(value)
+                        .map(|text| text.starts_with("Xiaomi"))
+                        .unwrap_or(false);
+                }
+                if path.contains("serial@4a9000") && name == "compatible" {
+                    saw_uart = true;
+                }
+            }
+            super::NodeEvent::End { .. } => depth -= 1,
+        })
+        .unwrap();
+        assert!(nodes > 8);
+        assert!(model_ok);
+        assert!(saw_uart);
+        assert_eq!(depth, 0);
+    }
+
+    #[test]
+    fn reserved_region_matches_a_node_name_prefix() {
+        let blob = sample_dtb().build();
+        let fdt = Fdt::new(&blob).unwrap();
+        assert_eq!(
+            fdt.reserved_region_starting(&["cont_splash", "splash"]),
+            Some(Region::new(0x5c00_0000, 0x5cf0_0000))
+        );
+        assert_eq!(fdt.reserved_region_starting(&["ramoops"]), None);
+    }
+
+    #[test]
+    fn simplefb_uses_splash_reservation_and_panel_geometry() {
+        let mut dtb = Dtb::new();
+        dtb.begin("");
+        dtb.prop_str("compatible", "qcom,khaje-idp");
+        dtb.begin("reserved-memory");
+        dtb.prop_u32("#address-cells", 1);
+        dtb.prop_u32("#size-cells", 1);
+        dtb.begin("cont_splash_region@5c000000");
+        dtb.prop_reg1("reg", 0x5c00_0000, 0x00f0_0000);
+        dtb.end();
+        dtb.end();
+        dtb.begin("panel");
+        dtb.prop_u32("qcom,mdss-dsi-panel-width", 720);
+        dtb.prop_u32("qcom,mdss-dsi-panel-height", 1650);
+        dtb.end();
+        dtb.end();
+        let blob = dtb.build();
+        let info = crate::simplefb::from_fdt(&blob).expect("panel description");
+        assert_eq!(info.base, 0x5c00_0000);
+        assert_eq!(info.width, 720);
+        assert_eq!(info.height, 1650);
+        assert_eq!(info.stride, 720);
+    }
+
+    #[test]
+    fn simplefb_reads_a_portable_simple_framebuffer_node() {
+        let mut dtb = Dtb::new();
+        dtb.begin("");
+        dtb.begin("framebuffer@70000000");
+        dtb.prop_str("compatible", "simple-framebuffer");
+        dtb.prop_reg1("reg", 0x7000_0000, 0x0200_0000);
+        dtb.prop_u32("width", 1080);
+        dtb.prop_u32("height", 2400);
+        dtb.prop_u32("stride", 1088);
+        dtb.end();
+        dtb.end();
+        let blob = dtb.build();
+        let info = crate::simplefb::from_fdt(&blob).expect("simplefb description");
+        assert_eq!(info.base, 0x7000_0000);
+        assert_eq!(info.width, 1080);
+        assert_eq!(info.height, 2400);
+        assert_eq!(info.stride, 1088);
+    }
+
+    #[test]
+    fn simplefb_selects_the_panel_named_by_the_bootloader() {
+        let mut dtb = Dtb::new();
+        dtb.begin("");
+        dtb.begin("reserved-memory");
+        dtb.prop_u32("#address-cells", 1);
+        dtb.prop_u32("#size-cells", 1);
+        dtb.begin("cont_splash_region@5c000000");
+        dtb.prop_reg1("reg", 0x5c00_0000, 0x00f0_0000);
+        dtb.end();
+        dtb.end();
+        // A different panel variant appears first in tree order.
+        dtb.begin("panel@1");
+        dtb.prop_str("compatible", "qcom,mdss_dsi_panel_other_fhd_video");
+        dtb.prop_u32("qcom,mdss-dsi-panel-width", 1080);
+        dtb.prop_u32("qcom,mdss-dsi-panel-height", 2400);
+        dtb.end();
+        // The bootloader-lit panel.
+        dtb.begin("panel@2");
+        dtb.prop_str("compatible", "qcom,mdss_dsi_panel_c3q_43_03_0b_fhdp_video");
+        dtb.prop_u32("qcom,mdss-dsi-panel-width", 720);
+        dtb.prop_u32("qcom,mdss-dsi-panel-height", 1650);
+        dtb.end();
+        dtb.begin("chosen");
+        dtb.prop_str(
+            "bootargs",
+            "console=ttyMSM0 msm_drm.dsi_display0=qcom,mdss_dsi_panel_c3q_43_03_0b_fhdp_video: \
+             androidboot.lcmtype=dsi_panel_c3q_43_03_0b_fhdp_video_display",
+        );
+        dtb.end();
+        dtb.end();
+        let blob = dtb.build();
+        let info = crate::simplefb::from_fdt(&blob).expect("selected panel");
+        assert_eq!(info.width, 720);
+        assert_eq!(info.height, 1650);
+        assert_eq!(info.base, 0x5c00_0000);
+    }
+
+    #[test]
+    fn simplefb_keeps_the_first_panel_without_a_bootloader_name() {
+        let mut dtb = Dtb::new();
+        dtb.begin("");
+        dtb.begin("reserved-memory");
+        dtb.prop_u32("#address-cells", 1);
+        dtb.prop_u32("#size-cells", 1);
+        dtb.begin("splash@5c000000");
+        dtb.prop_reg1("reg", 0x5c00_0000, 0x00f0_0000);
+        dtb.end();
+        dtb.end();
+        dtb.begin("panel@1");
+        dtb.prop_str("compatible", "qcom,panel-a");
+        dtb.prop_u32("qcom,mdss-dsi-panel-width", 720);
+        dtb.prop_u32("qcom,mdss-dsi-panel-height", 1650);
+        dtb.end();
+        dtb.end();
+        let blob = dtb.build();
+        let info = crate::simplefb::from_fdt(&blob).expect("first panel");
+        assert_eq!(info.width, 720);
+    }
+
+    #[test]
+    fn simplefb_requires_a_base_and_geometry() {
+        let mut dtb = Dtb::new();
+        dtb.begin("");
+        dtb.begin("panel");
+        dtb.prop_u32("qcom,mdss-dsi-panel-width", 720);
+        dtb.prop_u32("qcom,mdss-dsi-panel-height", 1650);
+        dtb.end();
+        dtb.end();
+        let blob = dtb.build();
+        assert!(crate::simplefb::from_fdt(&blob).is_none());
     }
 
     #[test]

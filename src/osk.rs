@@ -13,7 +13,7 @@ use silver_microkernel::simplefb::{Canvas, Info};
 
 use crate::console;
 use crate::fb_log;
-use crate::fts_touch;
+use crate::nvt_touch;
 use crate::memory;
 
 #[path = "../userspace/src/font5x7.rs"]
@@ -213,7 +213,9 @@ fn same_key(a: Key, b: Key) -> bool {
 }
 
 fn with_canvas(action: impl FnOnce(&mut Canvas, &Info)) {
-    let info = silver_microkernel::simplefb::FOG_PANEL;
+    let Some(info) = crate::display::panel() else {
+        return;
+    };
     if info.width == 0 || info.height <= PANEL_H || info.stride < info.width {
         return;
     }
@@ -288,7 +290,9 @@ fn on_key(key: Key) {
 }
 
 fn on_tap(x: u16, y: u16) {
-    let info = silver_microkernel::simplefb::FOG_PANEL;
+    let Some(info) = crate::display::panel() else {
+        return;
+    };
     let x = x as usize;
     let y = y as usize;
     if !VISIBLE.load(Ordering::Acquire) {
@@ -329,7 +333,7 @@ pub fn init() {
         return;
     }
     console::write_str("OSK: init\r\n");
-    let ready = fts_touch::init();
+    let ready = nvt_touch::init();
     TOUCH_READY.store(ready, Ordering::Release);
     if !ready {
         console::write_str("TOUCH: keyboard overlay is visible but input is offline\r\n");
@@ -339,7 +343,7 @@ pub fn init() {
     // be typed on, and a RAM-only image still returns to Android on its own.
     #[cfg(feature = "fog-auto-reset")]
     if ready {
-        crate::fog::arm_auto_reset(120);
+        crate::fog::arm_auto_reset(30);
     }
     redraw();
 }
@@ -353,7 +357,32 @@ pub fn poll() {
         init();
         return;
     }
-    if let Some((x, y)) = fts_touch::poll() {
+    status_line();
+    if let Some((x, y)) = nvt_touch::poll() {
         on_tap(x, y);
     }
+}
+
+static LAST_STATUS: AtomicUsize = AtomicUsize::new(0);
+
+/// One line every three seconds: touch binding and the auto-reset countdown.
+/// On a phone with no UART this is the only way to see whether the tree bound
+/// the controller, so it stays until the diagnostic image resets.
+fn status_line() {
+    let now = crate::timer::ticks() as usize;
+    let last = LAST_STATUS.load(Ordering::Relaxed);
+    if now.wrapping_sub(last) < 300 {
+        return;
+    }
+    LAST_STATUS.store(now, Ordering::Relaxed);
+    console::write_str("STATUS touch=");
+    console::write_dec_u64(TOUCH_READY.load(Ordering::Acquire) as u64);
+    console::write_str(" dt=");
+    console::write_dec_u64(nvt_touch::bound_from_dt() as u64);
+    if let Some(seconds) = crate::fog::auto_reset_remaining() {
+        console::write_str(" reset=");
+        console::write_dec_u64(seconds);
+        console::write_str("s");
+    }
+    console::write_str("\r\n");
 }

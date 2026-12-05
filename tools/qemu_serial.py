@@ -12,6 +12,7 @@ Usage:
         --send "linuxrun /sfs/sbin/init" --wait "WAYLAND SOCKET OK" --timeout 300
 """
 import argparse
+import os
 import socket
 import subprocess
 import sys
@@ -21,22 +22,76 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 KERNEL = (ROOT / "target/aarch64-unknown-none/release/silver_microkernel")
-import os
 PORT = int(os.environ.get("WEREWOLF_SERIAL_PORT", "4444"))
+MONITOR_PORT = int(os.environ.get("WEREWOLF_MONITOR_PORT", "4445"))
 
 
-def boot(image: Path, kernel: Path, memory: str, extra: list[str]) -> subprocess.Popen:
+def boot(
+    image: Path,
+    kernel: Path,
+    memory: str,
+    extra: list[str],
+    virgl: bool = False,
+    monitor: bool = False,
+) -> subprocess.Popen:
     command = [
         "qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a72",
         "-smp", "2", "-m", memory,
         "-kernel", str(kernel),
         "-drive", f"file={image},format=raw,if=none,id=hd",
         "-device", "virtio-blk-pci,drive=hd",
-        "-display", "none", "-monitor", "none",
-        "-serial", f"tcp:127.0.0.1:{PORT},server=on,wait=off",
-    ] + extra
+    ]
+    if virgl:
+        command += [
+            "-device", "virtio-gpu-gl-pci,xres=1024,yres=768",
+            "-display", "egl-headless",
+        ]
+    else:
+        command += ["-display", "none"]
+    if monitor:
+        command += [
+            "-monitor", f"tcp:127.0.0.1:{MONITOR_PORT},server=on,wait=off",
+        ]
+    else:
+        command += ["-monitor", "none"]
+    command += ["-serial", f"tcp:127.0.0.1:{PORT},server=on,wait=off"] + extra
     return subprocess.Popen(command, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
+
+
+def screendump(path: Path) -> str:
+    deadline = time.time() + 10
+    last: OSError | None = None
+    while time.time() < deadline:
+        try:
+            sock = socket.create_connection(("127.0.0.1", MONITOR_PORT), timeout=2)
+            break
+        except OSError as error:
+            last = error
+            time.sleep(0.1)
+    else:
+        raise RuntimeError(f"cannot connect to QEMU monitor: {last}")
+    with sock:
+        sock.settimeout(2)
+        try:
+            sock.recv(65536)  # monitor banner and prompt
+        except socket.timeout:
+            pass
+        escaped = str(path.resolve()).replace('"', '\\"')
+        sock.sendall(f'screendump "{escaped}"\n'.encode())
+        chunks = bytearray()
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            try:
+                data = sock.recv(4096)
+            except socket.timeout:
+                break
+            if not data:
+                break
+            chunks.extend(data)
+            if b"(qemu)" in data:
+                break
+        return chunks.decode("utf-8", "replace")
 
 
 class Serial:
@@ -89,11 +144,16 @@ def main() -> int:
                         help="per-marker timeout in seconds")
     parser.add_argument("--extra", action="append", default=[],
                         help="extra QEMU arguments (verbatim)")
+    parser.add_argument("--virgl", action="store_true",
+                        help="attach virtio-gpu-gl-pci with egl-headless")
+    parser.add_argument("--screendump", type=Path,
+                        help="capture the current QEMU display after the final marker")
     parser.add_argument("--once", action="store_true",
                         help="exit after the last marker instead of streaming")
     args = parser.parse_args()
 
-    proc = boot(args.image, args.kernel, args.memory, args.extra)
+    proc = boot(args.image, args.kernel, args.memory, args.extra,
+                virgl=args.virgl, monitor=args.screendump is not None)
     try:
         serial = Serial()
         if not serial.wait(b"howl>", 120):
@@ -110,6 +170,9 @@ def main() -> int:
                     print(serial.tail())
                     return 1
                 print(f"MARKER HIT: {marker}", flush=True)
+        if args.screendump is not None:
+            print(screendump(args.screendump), flush=True)
+            print(f"SCREENSHOT: {args.screendump}", flush=True)
         # keep streaming until Ctrl+C for interactive debugging sessions
         while not args.once:
             serial.pump()

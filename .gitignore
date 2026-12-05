@@ -20,3 +20,12 @@ __pycache__/
 
 # Release bundles (scripts/make_release.sh)
 dist/
+
+# Redmi bring-up scratch: extracted icon trees, temporary tarballs, the
+# vendor/GPL FocalTech reference driver and its firmware blob. They stay on
+# disk for reading, never in the MIT kernel history.
+/$dir/
+/$tmp/
+redmi10c_poc/fts_driver/
+firmware/focaltech_ts_fw_xinli.bin
+port_trace.txt

@@ -18,11 +18,15 @@ FEATURES="no_std,fog"
 IMAGE_NAME="boot.img"
 RELOC=0
 AUTORESET=0
+RAMLOG=0
+BUILTIN_PANEL=0
 for argument in "$@"; do
     case "$argument" in
         --reloc) RELOC=1 ;;
         --autoreset) AUTORESET=1 ;;
-        *) echo "usage: $0 [--reloc] [--autoreset]" >&2; exit 1 ;;
+        --ramlog) RAMLOG=1 ;;
+        --panel-builtin) BUILTIN_PANEL=1 ;;
+        *) echo "usage: $0 [--reloc] [--autoreset] [--ramlog] [--panel-builtin]" >&2; exit 1 ;;
     esac
 done
 
@@ -35,6 +39,14 @@ fi
 if [ "$AUTORESET" -eq 1 ]; then
     FEATURES="${FEATURES},fog-auto-reset"
     IMAGE_NAME="${IMAGE_NAME}-reset"
+fi
+if [ "$RAMLOG" -eq 1 ]; then
+    FEATURES="${FEATURES},fog-ram-log"
+    IMAGE_NAME="${IMAGE_NAME}-log"
+fi
+if [ "$BUILTIN_PANEL" -eq 1 ]; then
+    FEATURES="${FEATURES},fog-panel-builtin"
+    IMAGE_NAME="${IMAGE_NAME}-panelbase"
 fi
 IMAGE_NAME="${IMAGE_NAME}.img"
 

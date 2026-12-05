@@ -38,6 +38,9 @@ linux-abi-trace = ["linux-abi"]
 # Minimal GDB remote stub on the second PL011 (QEMU -serial #2).
 gdb-stub = []
 fog = []
+# Bisect switch: ignore the live tree's framebuffer description and use the
+# built-in SM6225 panel. Only for diagnosing a tree-described panel.
+fog-panel-builtin = ["fog"]
 # Explicit opt-in for the fog image's self-relocation to `__kernel_link_pa`.
 # Standard fog builds stay at the address ABL chose and park when it differs
 # from the link address; enabling this requires an independently proven free

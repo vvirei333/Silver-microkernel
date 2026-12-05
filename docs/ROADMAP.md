@@ -95,6 +95,28 @@ work:
   feature flags. The Legion Y700 tablet target is abandoned.
 - RISC-V: considered, not started, no claims.
 
+## Redmi 10C hardware track — FT roadmap
+
+The Redmi 10C (`rain`, SM6225) is now the active hardware validation target.
+Its incremental device milestones and acceptance checks are tracked in
+[`REDMI_FT_ROADMAP.md`](REDMI_FT_ROADMAP.md). The FT stages start with
+repeatable RAM boot and reusable DT-based device discovery, continue through
+touch and read-only SFS/rootfs, then WerewolfOS console and Denial, and end
+with a recoverable stable device release. Persistent partition changes are
+deferred until the earlier RAM milestones and recovery procedure are proven.
+
+This changes the Redmi status above from parked to active bring-up; completion
+claims remain tied to saved hardware evidence for each FT stage.
+
+The shared product principles and long-term direction are summarized in
+[`PROJECT_VISION.md`](PROJECT_VISION.md).
+
+SFS development will keep the current SFS1 boot format compatible while
+designing SFS2 around checksummed copy-on-write metadata, atomic root updates,
+snapshots, reflinks and offline scrub. The staged design and validation ladder
+are in [`SFS2_DESIGN.md`](SFS2_DESIGN.md); SFS2 writes remain later than the
+RAM-rootfs and read-only device-storage milestones.
+
 ## Explicitly not on the roadmap
 
 - Gaming/Steam compatibility: no plans this cycle.

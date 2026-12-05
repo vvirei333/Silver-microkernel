@@ -464,7 +464,7 @@ unsafe fn buffer_for_offset(offset: usize) -> Option<&'static mut Dumb> {
 /// Presents `entry` on scanout 0 and reports completion.
 unsafe fn present(entry: &mut Dumb) -> bool {
     let length = entry.pitch as usize * entry.height as usize;
-    if crate::display::is_fog() {
+    if crate::display::panel().is_some() {
         return crate::display::present(entry.pa, length, entry.width, entry.height, entry.pitch);
     }
     if entry.resource == 0 {
@@ -1930,6 +1930,11 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
                         }
                         0
                     }
+                    // Not a dumb handle: it belongs to the virtgpu render
+                    // node. Fall through so render_ioctl can export it;
+                    // returning ENOENT here is what made GBM report an
+                    // invalid fd for every virgl buffer.
+                    Err(2) => return None,
                     Err(code) => errno_of(code),
                 }
             }
@@ -1948,7 +1953,8 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
                         }
                         0
                     }
-                    Err(code) => errno_of(code),
+                    // Let the render-node handler try a virtgpu resource fd.
+                    Err(_) => return None,
                 }
             }
             DRM_IOCTL_MODE_ATOMIC => {

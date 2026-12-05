@@ -43,6 +43,293 @@ pub const FOG_PANEL: Info = Info {
     format: PixelFormat::Argb8888,
 };
 
+/// Resolves the boot framebuffer from the live device tree.
+///
+/// Two descriptions are accepted, both vendor-neutral:
+///
+/// * a `simple-framebuffer` node with `reg` + `width` + `height` (+ optional
+///   `stride`), the portable binding;
+/// * an MDP/DSI `cont_splash` reservation for the base and the panel node's
+///   `qcom,mdss-dsi-panel-width`/`-height` for the geometry. That is how the
+///   Qualcomm bootloader describes a phone panel: the scanout memory lives in
+///   `/reserved-memory`, the pixel geometry in the panel node.
+///
+/// Returns `None` when the tree does not describe a usable framebuffer; the
+/// caller then decides whether a board-specific fallback is warranted.
+pub fn from_fdt(data: &[u8]) -> Option<Info> {
+    let tree = crate::fdt::Fdt::new(data)?;
+    // A phone tree carries every panel variant the kernel supports. The
+    // bootloader names the one it actually lit in `/chosen/bootargs`
+    // (`msm_drm.dsi_display0=...`, `androidboot.lcmtype=...`); pick that node
+    // instead of the first panel in tree order.
+    let selection = active_panel_name(tree.chosen_bootargs());
+    let lcm = active_lcm_name(tree.chosen_bootargs());
+    let mut found = FramebufferFinder {
+        selection,
+        lcm,
+        ..FramebufferFinder::default()
+    };
+    tree.walk_events(&mut |event| match event {
+        crate::fdt::NodeEvent::Begin { name, .. } => found.begin(name),
+        crate::fdt::NodeEvent::Property { name, value, .. } => found.property(name, value),
+        crate::fdt::NodeEvent::End { .. } => found.end(),
+    })?;
+
+    let splash = tree.reserved_region_starting(&["cont_splash", "cont-splash", "splash"]);
+    let base = found.simple_base.or_else(|| splash.map(|region| region.start))?;
+    let (width, height, stride) = if found.simple_base.is_some() {
+        (found.simple_width, found.simple_height, found.simple_stride)
+    } else {
+        (found.panel_width, found.panel_height, 0)
+    };
+    if base == 0 || width == 0 || height == 0 {
+        return None;
+    }
+    let stride = if stride == 0 { width } else { stride };
+    if stride < width {
+        return None;
+    }
+    let info = Info {
+        base,
+        width: width as usize,
+        height: height as usize,
+        stride: stride as usize,
+        format: PixelFormat::Argb8888,
+    };
+    // Reject a description whose rows could never fit the address space, or
+    // one whose geometry does not fit inside the splash reservation.
+    let bytes = info.bytes()?;
+    if width > 4096 || height > 8192 {
+        return None;
+    }
+    if found.simple_base.is_none() {
+        if let Some(region) = splash {
+            if bytes as u64 > region.end.saturating_sub(region.start) {
+                return None;
+            }
+        }
+    }
+    Some(info)
+}
+
+#[derive(Clone, Copy, Default)]
+struct NodeAggregate {
+    simplefb: bool,
+    panel: bool,
+    selected: bool,
+    base: u64,
+    width: u32,
+    height: u32,
+    stride: u32,
+}
+
+/// The panel the bootloader says it lit, from `/chosen/bootargs`.
+fn active_panel_name(bootargs: Option<&str>) -> Option<&str> {
+    for token in bootargs?.split_whitespace() {
+        if let Some(value) = token.strip_prefix("msm_drm.dsi_display0=") {
+            let value = value.split(':').next().unwrap_or(value);
+            let value = value.strip_prefix("qcom,").unwrap_or(value);
+            if !value.is_empty() {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+fn active_lcm_name(bootargs: Option<&str>) -> Option<&str> {
+    for token in bootargs?.split_whitespace() {
+        if let Some(value) = token.strip_prefix("androidboot.lcmtype=") {
+            let value = value.split(':').next().unwrap_or(value);
+            if !value.is_empty() {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+/// Compares names ignoring case, `qcom,`, dashes/underscores and a trailing
+/// `_display` (the lcmtype suffix). Vendor trees spell the same panel with
+/// dashes in `compatible` and underscores in the bootloader command line.
+fn name_matches(text: &str, wanted: &str) -> bool {
+    let text = text.strip_prefix("qcom,").unwrap_or(text);
+    let wanted = wanted.strip_prefix("qcom,").unwrap_or(wanted);
+    let wanted_base = wanted.strip_suffix("_display").unwrap_or(wanted);
+    normalized_eq(text, wanted) || normalized_eq(text, wanted_base)
+}
+
+fn normalized_eq(a: &str, b: &str) -> bool {
+    let mut left = a
+        .bytes()
+        .filter(|byte| byte.is_ascii_alphanumeric())
+        .map(|byte| byte.to_ascii_lowercase());
+    let mut right = b
+        .bytes()
+        .filter(|byte| byte.is_ascii_alphanumeric())
+        .map(|byte| byte.to_ascii_lowercase());
+    loop {
+        match (left.next(), right.next()) {
+            (None, None) => return true,
+            (Some(a), Some(b)) if a == b => {}
+            _ => return false,
+        }
+    }
+}
+
+/// Collects the first usable framebuffer/panel description in one walk.
+struct FramebufferFinder<'a> {
+    /// `msm_drm.dsi_display0` compatible tail, when the bootloader published it.
+    selection: Option<&'a str>,
+    /// `androidboot.lcmtype` node label, when published.
+    lcm: Option<&'a str>,
+    depth: usize,
+    nodes: [NodeAggregate; 24],
+    simple_base: Option<u64>,
+    simple_width: u32,
+    simple_height: u32,
+    simple_stride: u32,
+    panel_width: u32,
+    panel_height: u32,
+}
+
+impl Default for FramebufferFinder<'_> {
+    fn default() -> Self {
+        Self {
+            selection: None,
+            lcm: None,
+            depth: 0,
+            nodes: [NodeAggregate::default(); 24],
+            simple_base: None,
+            simple_width: 0,
+            simple_height: 0,
+            simple_stride: 0,
+            panel_width: 0,
+            panel_height: 0,
+        }
+    }
+}
+
+impl FramebufferFinder<'_> {
+    fn begin(&mut self, name: &str) {
+        if self.depth < self.nodes.len() {
+            let selected = self.selection.map_or(false, |wanted| name_matches(name, wanted))
+                || self.lcm.map_or(false, |wanted| name_matches(name, wanted));
+            self.nodes[self.depth] = NodeAggregate {
+                selected,
+                ..NodeAggregate::default()
+            };
+        }
+        self.depth = (self.depth + 1).min(self.nodes.len());
+    }
+
+    fn property(&mut self, name: &str, value: &[u8]) {
+        let Some(node) = self.depth.checked_sub(1).and_then(|i| self.nodes.get_mut(i)) else {
+            return;
+        };
+        match name {
+            "compatible" => {
+                let mut rest = value;
+                while let Some(text) = next_dt_string(&mut rest) {
+                    if text.contains("simple-framebuffer") {
+                        node.simplefb = true;
+                    }
+                    if self.selection.map_or(false, |name| name_matches(text, name))
+                        || self.lcm.map_or(false, |name| name_matches(text, name))
+                    {
+                        node.selected = true;
+                    }
+                }
+            }
+            "label" => {
+                if let Some(text) = first_dt_string(value) {
+                    if self.selection.map_or(false, |name| name_matches(text, name))
+                        || self.lcm.map_or(false, |name| name_matches(text, name))
+                    {
+                        node.selected = true;
+                    }
+                }
+            }
+            "reg" if node.base == 0 => {
+                if let Some(base) = first_reg_address(value) {
+                    node.base = base;
+                }
+            }
+            "width" => node.width = read_be32(value, 0).unwrap_or(0),
+            "height" => node.height = read_be32(value, 0).unwrap_or(0),
+            "stride" => node.stride = read_be32(value, 0).unwrap_or(0),
+            "qcom,mdss-dsi-panel-width" => {
+                node.panel = true;
+                node.width = read_be32(value, 0).unwrap_or(0);
+            }
+            "qcom,mdss-dsi-panel-height" => {
+                node.panel = true;
+                node.height = read_be32(value, 0).unwrap_or(0);
+            }
+            _ => {}
+        }
+    }
+
+    fn end(&mut self) {
+        let Some(index) = self.depth.checked_sub(1) else {
+            return;
+        };
+        self.depth = index;
+        let node = self.nodes[index];
+        if node.simplefb && node.base != 0 && self.simple_base.is_none() && node.width != 0 {
+            self.simple_base = Some(node.base);
+            self.simple_width = node.width;
+            self.simple_height = node.height;
+            self.simple_stride = node.stride;
+        }
+        if node.panel && node.width != 0 && node.height != 0 {
+            let has_selection = self.selection.is_some() || self.lcm.is_some();
+            if node.selected || (!has_selection && self.panel_width == 0) {
+                self.panel_width = node.width;
+                self.panel_height = node.height;
+            }
+        }
+    }
+}
+
+fn first_dt_string(value: &[u8]) -> Option<&str> {
+    let end = value.iter().position(|&byte| byte == 0)?;
+    core::str::from_utf8(&value[..end]).ok()
+}
+
+fn next_dt_string<'a>(rest: &mut &'a [u8]) -> Option<&'a str> {
+    if rest.is_empty() {
+        return None;
+    }
+    let end = rest.iter().position(|&byte| byte == 0)?;
+    let text = core::str::from_utf8(&rest[..end]).ok()?;
+    *rest = &rest[end + 1..];
+    Some(text)
+}
+
+fn read_be32(value: &[u8], offset: usize) -> Option<u32> {
+    let bytes = value.get(offset..offset + 4)?;
+    Some(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+/// First `reg` address, accepting the 2/2 and 1/1 cell layouts.
+fn first_reg_address(value: &[u8]) -> Option<u64> {
+    if value.len() >= 16 {
+        let bytes: [u8; 8] = value[0..8].try_into().ok()?;
+        let address = u64::from_be_bytes(bytes);
+        if address != 0 {
+            return Some(address);
+        }
+    }
+    if value.len() >= 8 {
+        let address = u32::from_be_bytes([value[0], value[1], value[2], value[3]]) as u64;
+        if address != 0 {
+            return Some(address);
+        }
+    }
+    None
+}
+
 /// A window into a packed 32-bit framebuffer. Writes outside `width`/`height`
 /// are ignored; the stride padding is never touched.
 pub struct Canvas<'a> {

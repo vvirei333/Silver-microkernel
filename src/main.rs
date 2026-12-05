@@ -65,7 +65,7 @@ mod gdb;
 #[cfg(not(feature = "std"))]
 mod geni_uart;
 #[cfg(all(not(feature = "std"), feature = "fog", not(feature = "fog-drm-test")))]
-mod fts_touch;
+mod nvt_touch;
 #[cfg(all(not(feature = "std"), feature = "fog", not(feature = "fog-drm-test")))]
 mod osk;
 #[cfg(not(feature = "std"))]
@@ -222,8 +222,27 @@ pub extern "C" fn kernel_main() -> ! {
     #[cfg(feature = "fog")]
     {
         // Put the panel up before the banner so the memory map, device bindings
-        // and ramoops reservation are visible on a phone with no UART.
-        crate::fb_log::init(silver_microkernel::simplefb::FOG_PANEL);
+        // and ramoops reservation are visible on a phone with no UART. The
+        // framebuffer comes from the live tree; the built-in panel is only a
+        // last-resort fallback for a tree that omits it, and that is logged.
+        #[cfg(feature = "fog-panel-builtin")]
+        let panel = {
+            console::write_str("PANEL: built-in SM6225 panel (bisect build)\r\n");
+            Some(silver_microkernel::simplefb::FOG_PANEL)
+        };
+        #[cfg(not(feature = "fog-panel-builtin"))]
+        let panel = fog::dtb_slice(&boot_params)
+            .and_then(silver_microkernel::simplefb::from_fdt)
+            .or_else(|| {
+                console::write_str(
+                    "PANEL: tree has no framebuffer, using built-in SM6225 panel\r\n",
+                );
+                Some(silver_microkernel::simplefb::FOG_PANEL)
+            });
+        if let Some(panel) = panel {
+            crate::display::set_panel(panel);
+            crate::fb_log::init(panel);
+        }
         fog::log_banner(&boot_params, &fog_info);
         console::write_str("SILVER MMU OK\r\n");
         if !fog_info.valid || fog_info.memory.is_empty() {

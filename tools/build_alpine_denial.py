@@ -68,6 +68,9 @@ seatd -g root >/tmp/seatd.log 2>&1 &
 sleep 1
 
 echo "DENIAL: starting deniald"
+# Compose every frame: Silver exposes one primary plane, not the overlay set
+# Denial probes for direct scanout (on by default since 0.6.13).
+export DENIAL_PLANES=off
 /usr/bin/deniald
 echo "DENIAL: deniald exited ($?)"
 ( sleep 5; echo "--- dmesg-style check ---"; ls /dev/dri; ls /dev/input 2>/dev/null; echo "--- end ---" ) &

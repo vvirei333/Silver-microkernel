@@ -58,6 +58,11 @@ const EV_SYN: u16 = 0x00;
 const EV_KEY: u16 = 0x01;
 const EV_ABS: u16 = 0x03;
 
+/// Single-touch codes for a kernel-owned touchscreen.
+const ABS_X: u16 = 0x00;
+const ABS_Y: u16 = 0x01;
+const BTN_TOUCH: u16 = 0x14a;
+
 /// Event types enumerated by `EVIOCGBIT`/`VIRTIO_INPUT_CFG_EV_BITS`.
 const EV_TYPE_COUNT: usize = 32;
 /// 1024 bits, the widest bitmap a virtio-input config read returns.
@@ -102,6 +107,9 @@ struct Queue {
 
 struct Device {
     queue: Queue,
+    /// True for a kernel-owned device (the touch controller on a phone):
+    /// its events are pushed by a driver, not read from a virtio used ring.
+    virtual_device: bool,
     name: [u8; 64],
     name_len: u8,
     props: [u8; 32],
@@ -123,6 +131,7 @@ impl Device {
     fn new(queue: Queue) -> Self {
         Device {
             queue,
+            virtual_device: false,
             name: [0; 64],
             name_len: 0,
             props: [0; 32],
@@ -142,6 +151,79 @@ impl Device {
             uevent: [0; 256],
             uevent_len: 0,
         }
+    }
+
+    /// A single-touch evdev device backed by a kernel driver. The binding is
+    /// a direct absolute pointer (`INPUT_PROP_DIRECT`), which is what libinput
+    /// treats as a touchscreen rather than a tablet.
+    fn new_virtual(name: &str, max_x: i32, max_y: i32) -> Self {
+        let mut device = Device::new(Queue {
+            bar: 0,
+            descriptors: 0,
+            available: 0,
+            used: 0,
+            notify: 0,
+            last_used: 0,
+            buffers_va: 0,
+            buffers_pa: 0,
+        });
+        device.virtual_device = true;
+
+        let bytes = name.as_bytes();
+        let length = bytes.len().min(device.name.len());
+        device.name[..length].copy_from_slice(&bytes[..length]);
+        device.name_len = length as u8;
+        device.sysfs_name[..length].copy_from_slice(&bytes[..length]);
+        device.sysfs_name[length] = b'\n';
+        device.sysfs_name_len = (length + 1) as u8;
+
+        let mut uevent_len = 0usize;
+        push_bytes(
+            &mut device.uevent,
+            &mut uevent_len,
+            b"MAJOR=13\nMINOR=64\nDEVNAME=input/event0\nPRODUCT=0/0/0/0\nNAME=\"",
+        );
+        push_bytes(&mut device.uevent, &mut uevent_len, &bytes[..length]);
+        push_bytes(&mut device.uevent, &mut uevent_len, b"\"\n");
+        device.uevent_len = uevent_len as u16;
+
+        // INPUT_PROP_DIRECT (bit 0).
+        device.props[0] |= 0x01;
+
+        let set = |bits: &mut [u8; EV_BITS_BYTES], code: u16| {
+            if (code as usize) < EV_BITS_BYTES * 8 {
+                bits[code as usize / 8] |= 1 << (code % 8);
+            }
+        };
+        // EVIOCGBIT(0): the event types the node supports.
+        set(&mut device.ev[EV_SYN as usize], EV_SYN);
+        set(&mut device.ev[EV_SYN as usize], EV_KEY);
+        set(&mut device.ev[EV_SYN as usize], EV_ABS);
+        device.ev_size[EV_SYN as usize] = 1;
+
+        set(&mut device.ev[EV_KEY as usize], BTN_TOUCH);
+        device.ev_size[EV_KEY as usize] = (BTN_TOUCH as usize / 8 + 1) as u8;
+
+        set(&mut device.ev[EV_ABS as usize], ABS_X);
+        set(&mut device.ev[EV_ABS as usize], ABS_Y);
+        device.ev_size[EV_ABS as usize] = (ABS_Y as usize / 8 + 1) as u8;
+        device.abs[ABS_X as usize] = AbsInfo {
+            value: 0,
+            min: 0,
+            max: max_x,
+            fuzz: 0,
+            flat: 0,
+            resolution: 0,
+        };
+        device.abs[ABS_Y as usize] = AbsInfo {
+            value: 0,
+            min: 0,
+            max: max_y,
+            fuzz: 0,
+            flat: 0,
+            resolution: 0,
+        };
+        device
     }
 
     fn has_event(&self, kind: u16) -> bool {
@@ -166,6 +248,8 @@ static TAILS: [AtomicUsize; MAX_DEVICES] = [AtomicUsize::new(0), AtomicUsize::ne
 
 static mut DEVICES: [Option<Device>; MAX_DEVICES] = [None, None];
 static COUNT: AtomicUsize = AtomicUsize::new(0);
+/// Slot of the kernel touch controller, or `usize::MAX` when absent.
+static TOUCH_INDEX: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 static ZERO_BITS: [u8; EV_BITS_BYTES] = [0; EV_BITS_BYTES];
 
@@ -561,6 +645,42 @@ pub fn count() -> usize {
     COUNT.load(Ordering::Acquire)
 }
 
+/// Registers the kernel touch controller as the next `/dev/input/eventN`.
+/// Returns false when there is no free slot or a touch device already exists.
+pub fn register_touch(name: &str, max_x: i32, max_y: i32) -> bool {
+    let index = COUNT.load(Ordering::Acquire);
+    if index >= MAX_DEVICES || TOUCH_INDEX.load(Ordering::Acquire) != usize::MAX {
+        return false;
+    }
+    let entry = Device::new_virtual(name, max_x, max_y);
+    unsafe {
+        let devices = core::ptr::addr_of_mut!(DEVICES);
+        (*devices)[index] = Some(entry);
+    }
+    TOUCH_INDEX.store(index, Ordering::Release);
+    COUNT.store(index + 1, Ordering::Release);
+    console::write_str("INPUT: touch event");
+    console::write_dec_u64(index as u64);
+    console::write_str(" ");
+    console::write_str(name);
+    console::write_str("\r\n");
+    true
+}
+
+/// Queues one evdev record from a kernel-owned input driver.
+pub fn push_touch_event(kind: u16, code: u16, value: i32) {
+    let index = TOUCH_INDEX.load(Ordering::Acquire);
+    if index >= MAX_DEVICES {
+        return;
+    }
+    unsafe {
+        if let Some(entry) = device(index) {
+            record_state(entry, kind, code, value);
+        }
+    }
+    push_event(index, kind, code, value);
+}
+
 pub fn name(index: usize) -> &'static [u8] {
     unsafe {
         match device(index) {
@@ -690,6 +810,9 @@ pub fn pump() {
         let Some(device) = (unsafe { device(index) }) else {
             continue;
         };
+        if device.virtual_device {
+            continue;
+        }
         let (used, buffers_va, buffers_pa, descriptors, available, notify, mut last_used) = {
             let queue = &device.queue;
             (

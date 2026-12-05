@@ -17,12 +17,21 @@ use crate::{allocator, console, exceptions, frame_allocator, memory, ram_log};
 fn simplefb_boot() {
     #[cfg(feature = "fog")]
     {
-        let info = silver_microkernel::simplefb::FOG_PANEL;
-        crate::fb_log::init(info);
-        console::write_str("SIMPLEFB: FOG base=0x");
-        console::write_hex_u64(info.base);
-        console::write_str(" 720x1650 stride=720\r\n");
-        ram_log::log("SIMPLEFB FOG PANEL");
+        if let Some(info) = crate::display::panel() {
+            crate::fb_log::init(info);
+            console::write_str("SIMPLEFB: base=0x");
+            console::write_hex_u64(info.base);
+            console::write_str(" ");
+            console::write_dec_u64(info.width as u64);
+            console::write_str("x");
+            console::write_dec_u64(info.height as u64);
+            console::write_str(" stride=");
+            console::write_dec_u64(info.stride as u64);
+            console::write_str("\r\n");
+            ram_log::log("SIMPLEFB PANEL");
+        } else {
+            console::write_str("SIMPLEFB: no panel described\r\n");
+        }
     }
 
     #[cfg(not(feature = "fog"))]

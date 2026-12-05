@@ -5,6 +5,29 @@
 > Denial is a standalone Wayland compositor project (denialwm/denial), not a
 > theme or a shell over another compositor, and is unrelated to Phosh.
 
+## Upstream sync (2026-12-05)
+
+`build/denial-git` was updated from v0.6.11 (`b6e03a69`) to v0.6.13
+(`d3b7e65b`, 25 commits). What changed for this port:
+
+- **Engine ABI is now `3.47.5.denial3`** (per-output frames and scene-change
+  reports). A Flutter bundle built against the previous engine is rejected;
+  the shell must be rebuilt with the matching denial engine and SDK.
+- **Direct scanout is on by default.** It probes overlay/primary planes,
+  `IN_FORMATS` and `TEST_ONLY` commits. Silver's KMS path currently exposes
+  only the primary plane, so the boot-session scripts set
+  `DENIAL_PLANES=off` and compose every frame. `observe` is the next step
+  once the plane contract is implemented; failures are also supposed to
+  degrade to composition on their own.
+- **Settings and Welcome moved to GPUI/Vulkan**, replacing the Flutter
+  Settings app. They are not needed for the first shell frame; the image also
+  needs the Vulkan loader only for Settings.
+- New `frame-demand` crate and reworked refresh-rate switching
+  (no-modeset rate changes for fullscreen content). Our one-CRTC KMS path
+  ignores it until the output scheduler can query seamless rates.
+- The local iOS 6 palette (`ShellColorScheme.ios6`) was re-applied on top of
+  the new tree; it is the only local modification.
+
 ## What Denial is
 
 deniald is a Wayland compositor (Smithay) with an **embedded Flutter engine**

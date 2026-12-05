@@ -28,10 +28,13 @@ pub fn init() {
         None => gic::init(),
     }
     timer::init();
+    // A RAM-only diagnostic boot must return to Android on its own. Keep the
+    // window long enough to photograph the panel and poke the touch screen,
+    // short enough that a bring-up run does not look hung.
     #[cfg(all(feature = "fog-auto-reset", feature = "fog-drm-test"))]
-    fog::arm_auto_reset(300);
+    fog::arm_auto_reset(45);
     #[cfg(all(feature = "fog-auto-reset", not(feature = "fog-drm-test")))]
-    fog::arm_auto_reset(150);
+    fog::arm_auto_reset(30);
     // BISECT: isolated timer test — unmask IRQs in kernel context, wait for
     // ticks only when a redistributor was confirmed. Without one, spinning
     // for an interrupt that cannot be delivered would just hide the failure.

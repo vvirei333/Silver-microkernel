@@ -47,9 +47,28 @@ pub fn auto_reset_poll() {
 #[inline(always)]
 pub fn arm_auto_reset(_seconds: u64) {}
 
+/// Seconds left before the diagnostic PSCI reset, for the panel status line.
+#[cfg(feature = "fog-auto-reset")]
+pub fn auto_reset_remaining() -> Option<u64> {
+    let deadline = AUTO_RESET_AT.load(Ordering::Acquire);
+    if deadline == 0 {
+        return None;
+    }
+    let now = crate::timer::ticks();
+    let left = deadline.saturating_sub(now);
+    let millis = left.saturating_mul(crate::timer::TICK_INTERVAL_MS);
+    Some(millis.div_ceil(1000))
+}
+
 #[cfg(not(feature = "fog-auto-reset"))]
 #[inline(always)]
 pub fn auto_reset_poll() {}
+
+#[cfg(not(feature = "fog-auto-reset"))]
+#[inline(always)]
+pub fn auto_reset_remaining() -> Option<u64> {
+    None
+}
 
 pub const FOG_COMPATIBLE: [&str; 2] = ["qcom,khaje", "qcom,sm6225"];
 
