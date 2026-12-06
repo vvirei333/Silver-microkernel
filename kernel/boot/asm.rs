@@ -222,11 +222,18 @@ _start:
 41:
     // DTB size: bounded check first; a wild x0 must not fault.
     cbz x22, 42f
-    ldr x26, =0x40000000
+    // Validate the FDT pointer against the one gigabyte the boot stub maps
+    // at __dram_base, not a QEMU/fog constant: a real board may place the
+    // tree anywhere in its first mapped bank.
+    ldr x26, =__dram_base
     cmp x22, x26
     b.lo 42f
-    ldr x26, =0x7FFFFFD8            // DRAM_END - 40-byte FDT header
-    cmp x22, x26
+    mov x27, #0x4000
+    movk x27, #0x0000, lsl #16
+    lsl x27, x27, #16               // x27 = 1 GiB
+    add x27, x26, x27
+    sub x27, x27, #40               // DRAM_END - 40-byte FDT header
+    cmp x22, x27
     b.hi 42f
     ldr w26, [x22, #4]
     rev w26, w26
@@ -274,23 +281,27 @@ _start:
 
     // Check BOTH ends of the destination: a valid start whose end leaves the
     // mapped gigabyte is refused.
-    ldr x17, =0x40000000
+    ldr x17, =__dram_base
     cmp x13, x17
     b.lo .Lfog_park
-    ldr x17, =0x80000000
-    cmp x13, x17
+    mov x18, #0x4000
+    lsl x18, x18, #16               // 1 GiB mapped window
+    add x18, x17, x18
+    cmp x13, x18
     b.hs .Lfog_park
-    cmp x16, x17
+    cmp x16, x18
     b.hi .Lfog_park
 
     // The source must fit the same mapped window.
-    ldr x17, =0x40000000
+    ldr x17, =__dram_base
     cmp x23, x17
     b.lo .Lfog_park
-    ldr x17, =0x80000000
-    cmp x23, x17
+    mov x18, #0x4000
+    lsl x18, x18, #16
+    add x18, x17, x18
+    cmp x23, x18
     b.hs .Lfog_park
-    cmp x15, x17
+    cmp x15, x18
     b.hi .Lfog_park
     orr w24, w24, #(1 << 3)         // RELOC_CHECK_BOUNDS
 

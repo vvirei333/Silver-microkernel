@@ -71,6 +71,9 @@ pub fn auto_reset_remaining() -> Option<u64> {
 }
 
 pub const FOG_COMPATIBLE: [&str; 2] = ["qcom,khaje", "qcom,sm6225"];
+/// SM8650 "pineapple"/"kirby" (Legion Y700). Same generic path, different
+/// UART/GIC/memory facts, all taken from the live tree.
+pub const KIRBY_COMPATIBLE: &str = "qcom,kirby";
 
 /// Everything the kernel learned from the live tree. Zeroed fields mean "not
 /// provided", never "known to be zero".
@@ -225,10 +228,15 @@ pub fn probe(params: &BootParams) -> FogInfo {
 
     let compatible = tree.root_compatible().unwrap_or("");
     let all_compatible = tree.root_compatible_all().unwrap_or(compatible);
-    let is_fog = FOG_COMPATIBLE
-        .iter()
-        .any(|needle| compatible_has(all_compatible, needle));
-    if !is_fog {
+    // The profile is chosen by the live tree, not by a compiled-in board:
+    // khaje/SM6225 (Redmi 10C) and kirby/SM8650 (Legion Y700) share the
+    // generic Qualcomm path (GENI UART, GICv3, reserved-memory ramoops).
+    let is_kirby = compatible_has(all_compatible, KIRBY_COMPATIBLE);
+    let is_fog = !is_kirby
+        && FOG_COMPATIBLE
+            .iter()
+            .any(|needle| compatible_has(all_compatible, needle));
+    if !is_fog && !is_kirby {
         // A live tree that names another machine must not fall back to the
         // MIDR guess: Kryo parts can share Cortex part numbers, and treating
         // one as QEMU would route MMIO to the wrong UART/GIC.
@@ -236,7 +244,11 @@ pub fn probe(params: &BootParams) -> FogInfo {
         set_info(result);
         return result;
     }
-    crate::platform::force(crate::platform::Kind::Fog);
+    crate::platform::force(if is_kirby {
+        crate::platform::Kind::Kirby
+    } else {
+        crate::platform::Kind::Fog
+    });
 
     if let Some(model) = tree.root_model() {
         copy_str(&mut result.model, &mut result.model_len, model);
@@ -256,7 +268,13 @@ pub fn probe(params: &BootParams) -> FogInfo {
     // model. `stdout-path` is logged by platform tooling but is not trusted
     // over a real UART node: an alias or a stale path must not select an
     // address that no driver can program.
-    let default_uart_irq = if cfg!(feature = "fog") { 363 } else { 33 };
+    let default_uart_irq = if is_kirby {
+        494
+    } else if cfg!(feature = "fog") {
+        363
+    } else {
+        33
+    };
     if let Some(uart) = tree.find_uart() {
         result.uart_pa = uart.base;
         result.uart_debug = uart.debug;
@@ -269,7 +287,13 @@ pub fn probe(params: &BootParams) -> FogInfo {
     // The live tree names the GIC generation and its bases; only a V3 tree is
     // accepted here (khaje is V3). A V2 tree is left to the compile-time
     // defaults rather than being silently treated as V3.
-    let default_timer = if cfg!(feature = "fog") { 18 } else { 30 };
+    let default_timer = if is_kirby {
+        30
+    } else if cfg!(feature = "fog") {
+        18
+    } else {
+        30
+    };
     let timer_node_irq = tree.timer_irq();
     let timer_raw = tree.timer_raw();
     result.timer_node = timer_raw.found;

@@ -123,10 +123,11 @@ impl Kind {
         matches!(self, Kind::Fog | Kind::Kirby)
     }
 
-    /// SM6225 uses a GICv3 with a system-register CPU interface; QEMU `virt`,
-    /// BCM2712 (GIC-400 = GICv2) and `Unknown` do not.
+    /// SM6225 and SM8650 use a GICv3 with a system-register CPU interface;
+    /// QEMU `virt`, BCM2712 (GIC-400 = GICv2) and `Unknown` do not. A live
+    /// tree can override this (`driver_resources::gic_is_v3`).
     pub fn uses_gicv3(self) -> bool {
-        matches!(self, Kind::Fog)
+        matches!(self, Kind::Fog | Kind::Kirby)
     }
 
     /// Whether a physical board (as opposed to an emulator) is claimed.
@@ -272,6 +273,9 @@ mod tests {
         assert!(!Kind::Bcm2712.uses_gicv3());
         assert!(Kind::Bcm2712.is_board());
         assert!(!Kind::Qemu.is_board());
+        // Both handled Qualcomm boards use the system-register interface.
+        assert!(Kind::Fog.uses_gicv3());
+        assert!(Kind::Kirby.uses_gicv3());
     }
 
     #[test]

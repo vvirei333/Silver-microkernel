@@ -38,6 +38,10 @@ linux-abi-trace = ["linux-abi"]
 # Minimal GDB remote stub on the second PL011 (QEMU -serial #2).
 gdb-stub = []
 fog = []
+# Lenovo Y700 (SM8650 "kirby"): the same generic live-tree path as fog, with
+# the high DRAM window and the tree-provided GICv3/UART. Implies `fog` so the
+# probe/ramoops machinery is shared.
+kirby = ["fog"]
 # Bisect switch: ignore the live tree's framebuffer description and use the
 # built-in SM6225 panel. Only for diagnosing a tree-described panel.
 fog-panel-builtin = ["fog"]

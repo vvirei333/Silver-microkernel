@@ -17,10 +17,10 @@ SECTIONS
        actually used in BOOT_PARAMS and parks on a mismatch; only the explicit
        `fog-reloc` feature copies the image here. Address match alone is not
        proof that the live memory map is safe. */
-    __kernel_virt_base = 0xFFFF000000000000;
-    __dram_base = 0x40000000;
-    __kernel_link_pa = 0x40080000;
-    . = 0xFFFF000040080000;
+    __kernel_virt_base = DEFINED(__silver_kernel_virt_base) ? __silver_kernel_virt_base : 0xFFFF000000000000;
+    __dram_base = DEFINED(__silver_dram_base) ? __silver_dram_base : 0x40000000;
+    __kernel_link_pa = DEFINED(__silver_link_pa) ? __silver_link_pa : 0x40080000;
+    . = __kernel_virt_base + __kernel_link_pa;
     __kernel_start = .;
     __text_start = .;
 

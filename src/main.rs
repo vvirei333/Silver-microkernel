@@ -300,6 +300,15 @@ pub extern "C" fn kernel_main() -> ! {
         let panel = fog::dtb_slice(&boot_params)
             .and_then(silver_microkernel::simplefb::from_fdt)
             .or_else(|| {
+                // The built-in panel is an SM6225 fact. On any other board a
+                // missing framebuffer node means "no display yet", not
+                // "paint at the Redmi's address".
+                if crate::platform::detect() == crate::platform::Kind::Kirby {
+                    console::write_str(
+                        "PANEL: tree has no framebuffer; display left off on Kirby\r\n",
+                    );
+                    return None;
+                }
                 console::write_str(
                     "PANEL: tree has no framebuffer, using built-in SM6225 panel\r\n",
                 );

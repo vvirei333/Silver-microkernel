@@ -133,9 +133,24 @@ pub fn configure(
     UART_IRQ_RT.store(uart, Ordering::Relaxed);
 }
 
+/// Set when a live tree named a GICv3: the built-in defaults belong to a
+/// different machine and must not be used as a fallback.
+static TREE_REQUIRED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+pub fn require_tree_configuration() {
+    TREE_REQUIRED.store(true, core::sync::atomic::Ordering::Release);
+}
+
 fn ensure_configured() {
     use core::sync::atomic::Ordering;
     if GICD_BASE_PA.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    if TREE_REQUIRED.load(Ordering::Acquire) {
+        // The tree promised a GICv3 but did not supply a usable distributor
+        // and timer INTID. Keep the addresses at zero so `init` fails closed
+        // instead of writing to another SoC's distributor.
         return;
     }
     #[cfg(feature = "fog")]
@@ -191,6 +206,12 @@ const GICD_CTLR_RWP: u32 = 1 << 31;
 pub fn init() {
     ensure_configured();
     TIMER_READY.store(false, Ordering::Relaxed);
+    if GICD_BASE_PA.load(Ordering::Relaxed) == 0 {
+        crate::console::write_str(
+            "GICV3: no distributor bound from the live tree; timer left disabled\r\n",
+        );
+        return;
+    }
 
     // ARE_NS must be proven before any SPI configuration: this GIC ignored
     // group/config writes while it was still in legacy mode. The distributor

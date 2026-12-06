@@ -161,7 +161,15 @@ pub fn init_at(distributor_pa: u64, cpu_interface_pa: u64) {
 }
 
 pub fn init() {
-    if platform::detect().uses_gicv3() {
+    // Kirby only has a GICv3, and its addresses are not compiled in: without
+    // a live tree there is nothing safe to program, so leave IRQs masked.
+    if platform::detect() == platform::Kind::Kirby && !crate::driver_resources::gic_is_v3() {
+        crate::console::write_str(
+            "KIRBY: no GICv3 in the live tree; interrupts left disabled\r\n",
+        );
+        return;
+    }
+    if crate::driver_resources::gic_is_v3() || platform::detect().uses_gicv3() {
         gicv3::init();
         return;
     }

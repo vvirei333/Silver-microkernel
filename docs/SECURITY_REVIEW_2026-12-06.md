@@ -20,7 +20,7 @@ with reproducible evidence.
 | K4 | High | **FIXED** | Device nodes are seat-gated: `/dev/dri/card0`, `/dev/input/event*`, `/dev/gpufb` and `/dev/ivshmem` open only for a bundle whose manifest says `seat=1`. DRM dumb buffers and GPU BOs also carry a thread-group owner, so a handle cannot be mapped or scanned out by another client. `renderD128` stays app-facing; apps receive device fds over the existing `SCM_RIGHTS` path. Syncobj handles remain global (minor). |
 | K5 | Medium | **FIXED** | Console writes and `/dev/tty*` opens now require a console session. The session is granted by the foreground handoff, inherited by fork/threads and preserved by exec, so test/init output still works while an unrelated app cannot spoof the shell stream. |
 | K6 | Medium | **FIXED** | `linux_mount(tmpfs|ramfs)` now requires a self `CAP_MOUNT`; synthetic `/proc`/`/sys`/... mounts remain no-ops. Denial still boots to a live frame with the check enabled. |
-| K7 | Medium | **PARTIAL** | All Linux tasks still run as uid 0 and share `/tmp`, but destructive sharing is now ownership-checked: AF_UNIX pathname sockets, POSIX shm objects and RAM-VFS nodes record the creating thread group, and only that group (or `CAP_FS_WRITE`) may unlink, rename or delete them. Writing to another app's file by known path, a per-app `/tmp`, and non-root uid are still open. |
+| K7 | Medium | **PARTIAL** | All Linux tasks still run as uid 0 and share `/tmp`, but destructive sharing is now ownership-checked: AF_UNIX pathname sockets, POSIX shm objects and RAM-VFS nodes record the creating thread group, and only that group (or `CAP_FS_WRITE`) may unlink, rename or delete them. A per-app `/tmp`, non-root uid and the writable `/sfs/etc` remain open. Write/truncate ownership was tried and reverted: deniald faulted when a shared `/tmp` file was created by a different process group. |
 | K8 | Low | **FIXED** | `SYS_TASK_LIST` no longer exposes `argument` (per-instance roles/state hints) to callers without `CAP_POWER`. `id`/`state`/`program` stay available for driver discovery, which the shell, net server and Wolfser need. |
 | K9 | Low | **PARTIAL** | Unknown DRM requests fall through to `ENOTTY`; a *recognised* request that fails validation still returns the `u64::MAX` sentinel, which EL0 sees as `EPERM` instead of `EINVAL`/`EFAULT`. Cosmetic errno mismatch, not a privilege boundary. |
 | K10 | Low | **FIXED** | Bundle verification holds a global one-at-a-time gate and reads at most `LINUX_EXEC_LIMIT` (32 MiB), so concurrent spawns cannot each allocate a full verification buffer. A spawn that loses the race fails cleanly and can retry. |
@@ -164,9 +164,15 @@ The destructive part is closed without changing paths:
 - RAM-VFS nodes record the creating thread group; `remove_file`,
   `remove_directory` and `rename` require the owner or `CAP_FS_WRITE`.
 
-Still open: `getuid` is 0 for every app, an app can still open and write to a
-file another app created (by known path), and `/sfs/etc` is writable, which is
-root-equivalent on this image. Those need the identity/namespace work above.
+An attempt to extend the check to `create_file` (O_TRUNC), `write_at` and
+`truncate` made deniald fault immediately (`0xEB150`) because Flutter/Denial
+legitimately writes files created by a different process group under the
+shared `/tmp`. It was reverted and the frame+input regression re-run
+successfully.
+
+Still open: `getuid` is 0 for every app, `/sfs/etc` is writable (root-equivalent
+on this image), SFS has no per-file owner, and a shared `/tmp` file can still be
+overwritten by path. Those need the identity/namespace work above.
 
 ## K8–K10 — low
 

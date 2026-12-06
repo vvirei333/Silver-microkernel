@@ -11,7 +11,7 @@
 //! fixed PL011 address. A missing or disabled node leaves the driver
 //! unbound (dead hardware, not a crash).
 
-use core::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use crate::fdt::{DriverKind, DriverNode, MAX_DRIVER_NODES};
 use crate::mutex::Mutex;
@@ -63,6 +63,9 @@ static TIMER_INTID: AtomicU32 = AtomicU32::new(0);
 /// distributor on real controllers, so it is bound separately.
 static GIC_CPU_BASE: AtomicU64 = AtomicU64::new(0);
 static GIC_CPU_SIZE: AtomicU64 = AtomicU64::new(0);
+/// The live tree described a GICv3. `gic::init` must take the system-register
+/// path even on a board whose `Kind` is not hardcoded as GICv3.
+static GIC_V3: AtomicBool = AtomicBool::new(false);
 
 const MAX_MMIO_CLAIMS: usize = 16;
 
@@ -138,6 +141,24 @@ pub fn init(dtb: Option<&[u8]>) {
         if gic.kind == crate::fdt::GicKind::V2 {
             GIC_CPU_BASE.store(gic.second, Ordering::Release);
             GIC_CPU_SIZE.store(gic.second_size, Ordering::Release);
+        } else {
+            // A tree-described GICv3 (SM8650/Y700 and any future board) keeps
+            // its distributor, redistributor window and INTIDs. The built-in
+            // defaults are another machine's addresses and must never be used
+            // once the tree has spoken.
+            GIC_V3.store(true, Ordering::Release);
+            crate::gicv3::require_tree_configuration();
+            let timer = TIMER_INTID.load(Ordering::Acquire);
+            if timer != 0 && gic.distributor != 0 && gic.second != 0 {
+                crate::gicv3::configure(
+                    gic.distributor as usize,
+                    gic.second as usize,
+                    gic.stride as usize,
+                    gic.second_size as usize,
+                    timer,
+                    UART_IRQ.load(Ordering::Acquire),
+                );
+            }
         }
     }
 }
@@ -215,6 +236,12 @@ pub fn gic_range() -> Option<Range> {
 pub fn timer_intid() -> Option<u32> {
     let intid = TIMER_INTID.load(Ordering::Acquire);
     (intid != 0).then_some(intid)
+}
+
+/// Whether the live tree described a GICv3, so `gic::init` must use the
+/// system-register path regardless of the board's built-in identity.
+pub fn gic_is_v3() -> bool {
+    GIC_V3.load(Ordering::Acquire)
 }
 
 /// Whether the interrupt controller came from the live device tree (as
