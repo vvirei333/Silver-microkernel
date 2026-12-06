@@ -116,6 +116,14 @@ Denial image passes the standalone evdev probe (`input ok`), so QEMU injection
 and the kernel input path are both proven; longer swipe/key sequences are the
 next UI test.
 
+The devices are seat-gated (`CAP_SEAT`): `card0`, the input event nodes,
+`/dev/gpufb` and `/dev/ivshmem` only open for a bundle whose manifest says
+`seat=1`. The Denial image builder writes that manifest for `seatd`,
+`deniald` and the `drmopen` diagnostic; apps receive device fds over
+`SCM_RIGHTS` instead, and `renderD128` stays open to every client. With the
+gate on, Denial still scans out the same frame and input still reaches the UI;
+without the manifest the evdev probe reports `event0 missing`.
+
 Package note: the aarch64 0.6.14 engine tarball ships an `icudtl.dat` whose
 SHA-256 differs from its own manifest (`325a8606…`); the x86_64 package from
 the same release carries the manifest-correct file. The image builder uses the
