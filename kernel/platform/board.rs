@@ -110,13 +110,17 @@ pub enum Kind {
     /// A BCM2712 boot must fail closed rather than fall into another
     /// platform's MMIO map.
     Bcm2712,
+    /// Lenovo Legion Y700 Gen 3 (TB321FU, SM8650 "pineapple"/"kirby").
+    /// GENI debug UART at 0x0089_c000, GICv3, DRAM split across low and
+    /// high banks (see docs: Y700 memory map).
+    Kirby,
     /// No reliable identification. Every device path must fail closed.
     Unknown,
 }
 
 impl Kind {
     pub fn is_fog(self) -> bool {
-        matches!(self, Kind::Fog)
+        matches!(self, Kind::Fog | Kind::Kirby)
     }
 
     /// SM6225 uses a GICv3 with a system-register CPU interface; QEMU `virt`,
@@ -127,7 +131,7 @@ impl Kind {
 
     /// Whether a physical board (as opposed to an emulator) is claimed.
     pub fn is_board(self) -> bool {
-        matches!(self, Kind::Fog | Kind::Bcm2712)
+        matches!(self, Kind::Fog | Kind::Bcm2712 | Kind::Kirby)
     }
 
     /// Driver-routing label. This is *not* the chip name: the SoC is read from
@@ -137,6 +141,7 @@ impl Kind {
             Kind::Qemu => "QEMU VIRT",
             Kind::Fog => "FOG",
             Kind::Bcm2712 => "BCM2712",
+            Kind::Kirby => "KIRBY/SM8650",
             Kind::Unknown => "UNKNOWN",
         }
     }
@@ -147,6 +152,7 @@ const TAG_QEMU: u8 = 1;
 const TAG_FOG: u8 = 3;
 const TAG_UNKNOWN: u8 = 4;
 const TAG_BCM2712: u8 = 5;
+const TAG_KIRBY: u8 = 6;
 
 static KIND: AtomicU8 = AtomicU8::new(UNINITIALISED);
 
@@ -155,6 +161,7 @@ pub const fn encode(kind: Kind) -> u8 {
         Kind::Qemu => TAG_QEMU,
         Kind::Fog => TAG_FOG,
         Kind::Bcm2712 => TAG_BCM2712,
+        Kind::Kirby => TAG_KIRBY,
         Kind::Unknown => TAG_UNKNOWN,
     }
 }
@@ -164,6 +171,7 @@ pub const fn decode(tag: u8) -> Option<Kind> {
         TAG_QEMU => Some(Kind::Qemu),
         TAG_FOG => Some(Kind::Fog),
         TAG_BCM2712 => Some(Kind::Bcm2712),
+        TAG_KIRBY => Some(Kind::Kirby),
         TAG_UNKNOWN => Some(Kind::Unknown),
         _ => None,
     }
@@ -208,6 +216,9 @@ pub fn kind_from_compatible(compatible: &str) -> Option<Kind> {
         }
         if entry == "brcm,bcm2712" || entry.starts_with("raspberrypi,5-") {
             return Some(Kind::Bcm2712);
+        }
+        if entry == "qcom,kirby" || entry == "qcom,kirby-qrd" {
+            return Some(Kind::Kirby);
         }
     }
     None

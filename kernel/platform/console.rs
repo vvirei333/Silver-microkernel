@@ -132,6 +132,7 @@ fn builtin_uart_kind() -> Option<crate::devices::DriverKind> {
         },
         // Fails closed: no tree and no built-in UART means silence, never an
         // address copied from another machine.
+        Kind::Kirby => Some(DriverKind::GeniUart),
         Kind::Bcm2712 | Kind::Unknown => None,
     }
 }

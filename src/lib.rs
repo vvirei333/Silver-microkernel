@@ -8,30 +8,52 @@
 
 extern crate alloc;
 
+#[path = "../kernel/platform/board.rs"]
 pub mod board;
+#[path = "../kernel/bsd/bundle.rs"]
 pub mod bundle;
+#[path = "../kernel/iokit/devices.rs"]
 pub mod devices;
+#[path = "../kernel/bsd/bundle_sig.rs"]
 pub mod bundle_sig;
+#[path = "../kernel/conf/cache_policy.rs"]
 pub mod cache_policy;
+#[path = "../kernel/platform/fdt.rs"]
 pub mod fdt;
+#[path = "../kernel/platform/fog_validate.rs"]
 pub mod fog_validate;
+#[path = "../kernel/conf/gicv3_policy.rs"]
 pub mod gicv3_policy;
+#[path = "../kernel/conf/irq_policy.rs"]
 pub mod irq_policy;
+#[path = "../kernel/conf/mem_policy.rs"]
 pub mod mem_policy;
+#[path = "../kernel/platform/pci.rs"]
 pub mod pci;
+#[path = "../kernel/libkern/phys_range.rs"]
 pub mod phys_range;
+#[path = "../kernel/platform/sdhci_protocol.rs"]
 pub mod sdhci_protocol;
 // The synthetic procfs lives in the bin crate; compile its pure path resolver
 // here only for host tests so `/proc/self/fd` regressions are caught.
 #[cfg(test)]
+#[path = "../kernel/bsd/procfs.rs"]
 pub mod procfs;
+#[path = "../kernel/libkern/reloc.rs"]
 pub mod reloc;
+#[path = "../kernel/conf/sched_policy.rs"]
 pub mod sched_policy;
+#[path = "../kernel/bsd/sfs_format.rs"]
 pub mod sfs_format;
+#[path = "../kernel/libkern/sha256.rs"]
 pub mod sha256;
+#[path = "../kernel/platform/simplefb.rs"]
 pub mod simplefb;
+#[path = "../kernel/libkern/table_registry.rs"]
 pub mod table_registry;
+#[path = "../kernel/mach/wait_queue.rs"]
 pub mod wait_queue;
+#[path = "../kernel/conf/watchdog_policy.rs"]
 pub mod watchdog_policy;
 
 use alloc::vec::Vec;
@@ -973,3 +995,6 @@ mod tests {
         assert!(table.range_busy(usize::MAX, 2));
     }
 }
+
+#[cfg(test)]
+mod y700_fdt_test;

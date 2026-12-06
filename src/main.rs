@@ -5,30 +5,43 @@
 extern crate alloc;
 
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/mach/allocator.rs"]
 mod allocator;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/bsd/block.rs"]
 mod block;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/boot/mod.rs"]
 mod boot;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/platform/boot_metrics.rs"]
 mod boot_metrics;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/platform/cache.rs"]
 mod cache;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/mach/capability.rs"]
 mod capability;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/mach/channel.rs"]
 mod channel;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/mach/condvar.rs"]
 mod condvar;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/platform/console.rs"]
 mod console;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/bsd/elf.rs"]
 mod elf;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/libkern/entropy.rs"]
 mod entropy;
 #[cfg(feature = "linux-abi")]
+#[path = "../kernel/bsd/linux_elf.rs"]
 mod linux_elf;
 #[cfg(not(feature = "std"))]
+#[path = "../drivers/block/sdhci.rs"]
 mod sdhci;
 /// Without the `linux-abi` feature the Linux image type still exists as an
 /// uninhabited placeholder so the task plumbing can carry `Option<LinuxImage>`
@@ -40,10 +53,13 @@ mod linux_elf {
     pub struct LinuxImage;
 }
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/bsd/elf_loader.rs"]
 mod elf_loader;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/mach/exceptions.rs"]
 mod exceptions;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/platform/fb_log.rs"]
 mod fb_log;
 #[cfg(not(feature = "std"))]
 // `fdt` and `devices` are shared with the library instead of being compiled a
@@ -52,91 +68,141 @@ mod fb_log;
 pub use silver_microkernel::devices;
 pub use silver_microkernel::fdt;
 #[cfg(feature = "gdb-stub")]
+#[path = "../kernel/libkern/debug.rs"]
 mod debug;
+#[path = "../kernel/iokit/driver_resources.rs"]
 mod driver_resources;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/platform/fog.rs"]
 mod fog;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/platform/fog_validate.rs"]
 mod fog_validate;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/mach/frame_allocator.rs"]
 mod frame_allocator;
 #[cfg(feature = "gdb-stub")]
 mod gdb;
 #[cfg(not(feature = "std"))]
+#[path = "../drivers/serial/geni_uart.rs"]
 mod geni_uart;
 #[cfg(all(not(feature = "std"), feature = "fog", not(feature = "fog-drm-test")))]
+#[path = "../drivers/input/nvt_touch.rs"]
 mod nvt_touch;
 #[cfg(all(not(feature = "std"), feature = "fog", not(feature = "fog-drm-test")))]
+#[path = "../kernel/iokit/osk.rs"]
 mod osk;
 #[cfg(not(feature = "std"))]
+#[path = "../drivers/irq/gic.rs"]
 mod gic;
+#[path = "../drivers/irq/gicv3.rs"]
 mod gicv3;
+#[path = "../kernel/conf/gicv3_policy.rs"]
 mod gicv3_policy;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/platform/interrupts.rs"]
 mod interrupts;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/mach/ipc.rs"]
 mod ipc;
+#[path = "../kernel/conf/irq_policy.rs"]
 mod irq_policy;
 #[cfg(all(not(feature = "std"), feature = "linux-abi"))]
+#[path = "../drivers/display/ivshmem.rs"]
 mod ivshmem;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/mach/kernel_stack.rs"]
 mod kernel_stack;
+#[path = "../kernel/libkern/log.rs"]
 mod log;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/mach/memory.rs"]
 mod memory;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/mach/mmu/mod.rs"]
 mod mmu;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/mach/mutex.rs"]
 mod mutex;
 mod panic;
+#[path = "../kernel/platform/pci_boot.rs"]
 mod pci_boot;
 #[cfg(not(feature = "std"))]
+#[path = "../drivers/serial/pl011.rs"]
 mod pl011;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/platform/platform.rs"]
 mod platform;
+#[path = "../kernel/platform/power.rs"]
 mod power;
+#[path = "../kernel/platform/ram_log.rs"]
 mod ram_log;
+#[path = "../kernel/platform/rtc.rs"]
 mod rtc;
 // The boot stub mirrors this policy in assembly; the Rust copy exists for
 // host boundary tests, so the binary itself does not call these items.
+#[path = "../kernel/platform/display.rs"]
 mod display;
 #[cfg(feature = "linux-abi")]
+#[path = "../kernel/platform/drm.rs"]
 mod drm;
 #[cfg(feature = "linux-abi")]
+#[path = "../kernel/bsd/linux_abi/mod.rs"]
 mod linux_abi;
 #[cfg(feature = "linux-abi")]
+#[path = "../kernel/bsd/linux_fd.rs"]
 mod linux_fd;
 #[cfg(feature = "linux-abi")]
+#[path = "../kernel/bsd/linux_signal.rs"]
 mod linux_signal;
+#[path = "../kernel/bsd/procfs.rs"]
 mod procfs;
 #[allow(dead_code)]
+#[path = "../kernel/libkern/reloc.rs"]
 mod reloc;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/mach/scheduler/mod.rs"]
 mod scheduler;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/platform/seed.rs"]
 mod seed;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/mach/semaphore.rs"]
 mod semaphore;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/bsd/sfs.rs"]
 mod sfs;
+#[path = "../kernel/bsd/sfs_format.rs"]
 mod sfs_format;
+#[path = "../kernel/mach/smp.rs"]
 mod smp;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/mach/syscall.rs"]
 mod syscall;
+#[path = "../kernel/bsd/sysfs.rs"]
 mod sysfs;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/platform/timer.rs"]
 mod timer;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/mach/user_memory.rs"]
 mod user_memory;
+#[path = "../kernel/mach/user_program.rs"]
 mod user_program;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/bsd/vfs.rs"]
 mod vfs;
+#[path = "../drivers/block/virtio_blk.rs"]
 mod virtio_blk;
+#[path = "../drivers/display/virtio_gpu.rs"]
 mod virtio_gpu;
+#[path = "../drivers/input/virtio_input.rs"]
 mod virtio_input;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/mach/wait_queue.rs"]
 mod wait_queue;
 #[cfg(all(not(feature = "std"), feature = "smp"))]
+#[path = "../kernel/platform/watchdog.rs"]
 mod watchdog;
 
 #[cfg(not(feature = "std"))]
