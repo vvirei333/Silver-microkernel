@@ -534,8 +534,9 @@ pub(super) fn linux_munmap(address: u64, length: u64) -> u64 {
 /// `MADV_WIPEONFORK` is a security promise: a child would receive the
 /// parent's pages. Report it as unsupported instead of silently not wiping.
 pub(super) fn linux_madvise(advice: u64) -> u64 {
+    const MADV_DONTFORK: u64 = 10;
     const MADV_WIPEONFORK: u64 = 18;
-    if advice == MADV_WIPEONFORK {
+    if advice == MADV_DONTFORK || advice == MADV_WIPEONFORK {
         errno(ENOSYS)
     } else {
         0

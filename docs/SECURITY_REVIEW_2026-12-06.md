@@ -24,7 +24,7 @@ with reproducible evidence.
 | K8 | Low | **OPEN** | `SYS_TASK_LIST` exposes `program`/`argument` of every task to any native caller; no capability check. |
 | K9 | Low | **PARTIAL** | Unhandled DRM ioctls return `u64::MAX`, which EL0 sees as `EPERM`; `DESTROYPROPBLOB` now returns `EINVAL` for a missing blob, but unknown requests still need an `ENOTTY` mapping. |
 | K10 | Low | **OPEN** | Bundle verification reads the whole ELF (up to 8 MiB) into the kernel heap per spawn; 64 concurrent spawns can pressure the kernel allocator. |
-| K11 | Medium | **PARTIAL** | `prctl(PR_SET_SECCOMP)` now returns `ENOSYS` and `GET_SECCOMP` reports disabled; `madvise` still returns success for `MADV_WIPEONFORK`/`MADV_DONTDUMP`, which it does not implement. |
+| K11 | Medium | **PARTIAL** | `prctl(PR_SET_SECCOMP)` now returns `ENOSYS`, `GET_SECCOMP` reports disabled, and `madvise(MADV_DONTFORK|MADV_WIPEONFORK)` returns `ENOSYS` instead of pretending to protect child pages. `MADV_DONTDUMP` is still a no-op (the kernel has no core-dump path). |
 
 ## K1 — mmap vs MMIO/DMA window (fixed)
 
