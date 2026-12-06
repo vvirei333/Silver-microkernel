@@ -25,6 +25,7 @@ const SYS_CLOSE_RANGE: u64 = 436;
 const SYS_GETCWD: u64 = 17;
 const SYS_CHDIR: u64 = 49;
 const SYS_OPENAT: u64 = 56;
+const SYS_OPENAT2: u64 = 437;
 const SYS_PIPE2: u64 = 59;
 const SYS_PPOLL: u64 = 73;
 const SYS_SIGNALFD4: u64 = 74;
@@ -235,6 +236,7 @@ fn dispatch_inner(
             args[2],
         )),
         SYS_OPENAT => linux_openat(args[0], args[1], args[2], args[3]),
+        SYS_OPENAT2 => linux_openat2(args[0], args[1], args[2], args[3]),
         SYS_EPOLL_CREATE1 => linux_epoll_create(args[0]),
         SYS_EPOLL_CTL => linux_epoll_ctl(args[0], args[1], args[2], args[3]),
         SYS_EPOLL_PWAIT => linux_epoll_wait(args[0], args[1], args[2], args[3] as i64),

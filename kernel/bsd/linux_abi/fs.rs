@@ -680,6 +680,32 @@ pub(super) fn linux_openat(dirfd: u64, path_ptr: u64, flags: u64, _mode: u64) ->
     ))
 }
 
+/// `openat2(2)`: `openat` plus a `struct open_how` of flags/mode/resolve.
+///
+/// The Silver VFS has no magic-link or mount-namespace resolution, so the
+/// `resolve` field is validated for known bits and otherwise ignored. Unknown
+/// bits are rejected with EINVAL, matching Linux's forward-compatibility rule.
+pub(super) fn linux_openat2(dirfd: u64, path_ptr: u64, how_ptr: u64, size: u64) -> u64 {
+    const OPEN_HOW_SIZE: u64 = 24;
+    const RESOLVE_KNOWN: u64 = 0xff;
+    if size < OPEN_HOW_SIZE {
+        return errno(EINVAL);
+    }
+    let Some(flags) = super::user_u64(how_ptr) else {
+        return errno(EFAULT);
+    };
+    let Some(mode) = super::user_u64(how_ptr + 8) else {
+        return errno(EFAULT);
+    };
+    let Some(resolve) = super::user_u64(how_ptr + 16) else {
+        return errno(EFAULT);
+    };
+    if resolve & !RESOLVE_KNOWN != 0 {
+        return errno(EINVAL);
+    }
+    linux_openat(dirfd, path_ptr, flags, mode)
+}
+
 /// `faccessat(2)`: existence/readability probe. The Linux view is read-only,
 /// so a write-access check fails with `-EROFS`.
 pub(super) fn linux_faccessat(dirfd: u64, path_ptr: u64, mode: u64) -> u64 {
