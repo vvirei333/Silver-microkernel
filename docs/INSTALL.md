@@ -135,7 +135,7 @@ Status of the candidate boards:
 | QEMU `virt` | — | **Supported** | — |
 | Raspberry Pi 5 | BCM2712 (Cortex-A76) | **Target**, not supported | One board serial log; an on-card test of the BCM2712 SDHCI path (controller, pin mux and card power); RP1 USB/Ethernet is optional. `Kind::Bcm2712`, link-base overrides, tree-derived UART/GIC/timer, PSCI and the generic SDHCI core are in software only. The SD card is BCM2712 `sdio1`, not RP1. Plan: [PI5.md](PI5.md) |
 | Raspberry Pi 4 Model B | BCM2711 (Cortex-A72) | Not supported | Same plan one SoC earlier; no BCM2711 platform kind or SDHCI quirk yet |
-| Redmi 10C (`fog`) | SM6225 | Parked port | `fog.rs`/`platform.rs`/GENI UART merged behind feature flags; not bootable to userspace yet |
+| Redmi 10C (`fog`) | SM6225 | Active hardware target | RAM-only `no_std,fog` boot reaches the scheduler and Howl console (verified 2026-11-03); Linux ABI/Denial userspace not assembled yet |
 
 The first physical board this project aims at is a **Raspberry Pi 5**: a
 console image needs only a UART, which keeps the bring-up small, and the board

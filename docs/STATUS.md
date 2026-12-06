@@ -1,6 +1,6 @@
 # WerewolfOS — Implementation Status
 
-_Last refreshed: 2026-11-26. Verification markers: **IMPLEMENTED** (proven
+_Last refreshed: 2026-12-07. Verification markers: **IMPLEMENTED** (proven
 by code + boot self-tests or reproducible QEMU runs), **PARTIALLY
 IMPLEMENTED**, **EXPERIMENTAL**, **PLANNED**. Detailed session notes live in
 `handoff.md` (working notes); this file is the public summary._
@@ -16,7 +16,9 @@ replacing the parked phosh/phoc stack. See [ARCHITECTURE.md](ARCHITECTURE.md),
 
 | Area | Marker | Evidence |
 |---|---|---|
+| Host unit tests | 291 pass | `cargo test --lib` |
 | Kernel: MMU/ASID, SMP scheduler, IPC/capabilities, EL0 containment | IMPLEMENTED | boot self-tests, fault-containment tests |
+| Capability security (seat, console, device ownership) | IMPLEMENTED | device opens gated by a `seat=1` bundle manifest, console sessions, per-client DRM ownership; 291 host tests; see `docs/SECURITY_REVIEW_2026-12-06.md` |
 | Performance instrumentation (`bench`), console handoff, SFS/VFS fast paths | IMPLEMENTED | `bench` rows below, 26/26 matrix, `smp-selftest` |
 | Native userspace (silverd, Howl, net_server, toolbox) | IMPLEMENTED | console runs |
 | SFS + VFS + scratch writes | IMPLEMENTED | VFS self-test, fsck |
@@ -25,14 +27,14 @@ replacing the parked phosh/phoc stack. See [ARCHITECTURE.md](ARCHITECTURE.md),
 | Wall clock (PL031 RTC → `CLOCK_REALTIME`) | IMPLEMENTED (QEMU) | `RTC=PL031 epoch=...` at boot; `linux-clock` reports `rt=1795700784 mono=4` |
 | Mesa llvmpipe over DRM/KMS + udmabuf + syncobj fencing | IMPLEMENTED | deniald reaches GPU-transfer/TEST_ONLY stages |
 | Denial WM boot to engine session start | PARTIALLY IMPLEMENTED | deniald log stages verified |
-| First rendered desktop frame | IMPLEMENTED (QEMU) | stock Denial 0.6.14 engine reaches the Flutter embedder after the mmap/MMIO-window fix; a screendump at `shell animation start` is 2.36% non-black (`docs/denial-first-frame.png`). Input now reaches the seat UI (see the evdev row); remaining: frame pacing |
+| First rendered desktop frame | IMPLEMENTED (QEMU) | stock Denial 0.6.14 engine reaches the Flutter embedder; screendumps are 1280x832, 2.32-2.36% non-black, ~928 colours. Injected digits + an upward swipe change a 24x28 region at the bottom centre (381 px) after the libinput backend is up. Remaining: frame pacing |
 | Block storage (SDHCI + virtio-blk) | IMPLEMENTED (QEMU) | SFS mounts over DTB/PCI SDHCI; CSD v1/v2, CMD17/24 and a write surviving reboot; no Pi 5 board log |
 | Raspberry Pi 5 (BCM2712) | PLANNED (hardware log) | platform/UART/GIC/timer/PSCI/SDHCI software paths are in the tree; no serial log from a board |
 | evdev input (`/dev/input/event0..1`) | IMPLEMENTED (keyboard + absolute pointer; Denial seat verified by a screendump diff) | two virtio-input devices, evdev ioctls (`EVIOCGVERSION/GID/GNAME/GBIT/GPROP/GKEY/GABS`) and `/dev/input` listing verified in QEMU; Denial opens `event0`/`event1` only because its bundle manifest carries `seat=1` (the kernel denies those opens to ordinary apps and waits for fd passing); the real systemd 257 `libudev` enumerates both devices from `/sys/class/input` + `uevent` with `ID_INPUT=1` / `ID_SEAT=seat0` (`linuxrun /sfs/udev-test`); real libinput 1.28 with its udev backend adds a keyboard and a pointer and delivers a `KEY_A` press as `LIBINPUT_EVENT_KEYBOARD_KEY` (`linuxrun /sfs/libinput-test`) |
 | Package manager (in-OS) | PLANNED | host-side builders only |
 | Persistent writable SFS | IMPLEMENTED | writes survive reboot; `sfs_fsck` clean |
 | SFS journaling / crash consistency | PLANNED | no journal; an interrupted write can leave stale metadata |
-| Hardware ports (Redmi 10C `fog`) | PARKED | platform support merged behind feature flags |
+| Hardware ports | ACTIVE (Redmi 10C `fog`); Y700 blocked | Redmi: RAM-only `no_std,fog` boot to scheduler/Howl was verified on a `rain` unit (2026-11-03); the current `boot-reloc-reset-log.img` builds, but `fastboot boot` now stalls in the bulk download on this host. Y700: live FDT/GICv3/UART/ramoops bound, Kirby kernel + proven BootShim container build, stock partitions verified; fastboot bulk also stalls, inactive-slot `boot_b` plan documented (not executed). |
 
 Resolved kernel issue (2026-11-22, fix `6846e49`): the intermittent
 lazy-fill failure in `mmu::map_user_pages_at_inner` under heavy region churn

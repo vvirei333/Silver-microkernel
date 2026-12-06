@@ -1,7 +1,8 @@
 # Denial WM on WerewolfOS
 
-> Status: PARTIALLY IMPLEMENTED — the stack boots and drives the kernel's
-> graphics path; the first rendered desktop frame is the current milestone.
+> Status: IMPLEMENTED (QEMU) — the stock engine scans out a 1280x832 frame
+> (2.32-2.36% non-black) and injected input changes the UI (381 px). Remaining:
+> frame pacing, screencopy and the seat fd-broker for apps.
 > Denial is a standalone Wayland compositor project (denialwm/denial), not a
 > theme or a shell over another compositor, and is unrelated to Phosh.
 

@@ -92,11 +92,14 @@ the worker callback. The cross aarch64 image was built with the patched
   frame: the 12 s / 28 s / 44 s captures are identical black frames. No
   lockscreen frame is claimed.
 
-**Redmi status:** Silver's RAM boot reaches WerewolfOS/Howl and paints the
-bootloader's `cont_splash` framebuffer. The current kernel image is
-`no_std,fog`; it does not include Linux ABI or Denial. A RAM-only rootfs and
-Linux ABI launch path must be assembled for the phone before a Denial image
-can be attempted. Keep using `fastboot boot`; no partition write is needed.
+**Redmi status (2026-12-07):** Silver's RAM boot reaches WerewolfOS/Howl
+(the 2026-11-03 `rain` evidence). The current `no_std,fog` image builds as
+`platforms/redmi10c-fog/out/boot-reloc-reset-log.img` (RAM-only, ramoops,
+auto-reset), but the host's `fastboot boot` now stalls during the bulk
+download for both the Redmi and the Y700, so this session has no new device
+evidence. The kernel does not include Linux ABI or Denial; a RAM-only rootfs
+and Linux ABI launch path are still needed before Denial on the phone. No
+partition was written.
 
 **Accept when:** the Denial lockscreen is visibly rendered on both the Redmi
 panel and QEMU; save photos or framebuffer captures, complete logs, image

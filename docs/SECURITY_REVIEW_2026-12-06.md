@@ -5,6 +5,11 @@ dispatch, capabilities, Linux ABI (memory, fds, signals, sockets), DRM/input
 ioctls, VFS/SFS, IPC, console and the boot/loader boundary. Read-only review
 plus fixes for the issues marked **FIXED**.
 
+2026-12-07 re-check: after reverting the write/truncate ownership extension
+(K7 note above), the Denial frame+input regression passes again and `cargo
+test --lib` is 291/291. Device-side work moved to the Redmi 10C; the Y700
+fastboot session is wedged at the host transport and no new boot is claimed.
+
 Verification: `cargo test --lib` (291 tests), release build
 `no_std,linux-abi,linux-abi-trace`, and the Denial/`disk.img` QEMU runs noted
 per finding. This document does not claim a formal proof; it is a code review
