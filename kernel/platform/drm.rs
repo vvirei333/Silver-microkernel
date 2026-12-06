@@ -2179,6 +2179,10 @@ struct GemOpen {
 #[derive(Clone, Copy)]
 struct Bo {
     handle: u32,
+    /// Thread group that created this GPU object; explicit GEM/PRIME sharing
+    /// marks it visible to the receiver.
+    owner: u64,
+    shared: bool,
     resource: u32,
     pa: usize,
     pages: usize,
@@ -2198,6 +2202,8 @@ struct Bo {
 
 const EMPTY_BO: Bo = Bo {
     handle: 0,
+    owner: 0,
+    shared: false,
     resource: 0,
     pa: 0,
     pages: 0,
@@ -2224,6 +2230,20 @@ unsafe fn bo(handle: u32) -> Option<&'static mut Bo> {
         .find(|entry| entry.in_use && entry.handle == handle)
 }
 
+fn bo_visible(entry: &Bo) -> bool {
+    entry.shared || entry.owner == drm_client()
+}
+
+unsafe fn bo_owned(handle: u32) -> Option<&'static mut Bo> {
+    bo(handle).filter(|entry| bo_visible(entry))
+}
+
+unsafe fn mark_bo_shared(handle: u32) {
+    if let Some(entry) = bo(handle) {
+        entry.shared = true;
+    }
+}
+
 unsafe fn ensure_context() -> bool {
     if CONTEXT_READY {
         return true;
@@ -2242,6 +2262,9 @@ pub fn map_bo(length: usize, offset: usize) -> Option<usize> {
         let entry = table
             .iter()
             .find(|entry| entry.in_use && entry.pa == offset)?;
+        if !bo_visible(entry) {
+            return None;
+        }
         if length == 0 || length > entry.pages * 4096 {
             return None;
         }
@@ -2531,6 +2554,8 @@ pub fn render_ioctl(request: u64, argument: u64) -> Option<u64> {
                 *slot = Bo {
                     name: 0,
                     handle,
+                    owner: drm_client(),
+                    shared: false,
                     resource,
                     pa,
                     pages,
@@ -2556,7 +2581,7 @@ pub fn render_ioctl(request: u64, argument: u64) -> Option<u64> {
                 let Some(mut info) = load::<VirtgpuResourceInfo>(argument) else {
                     return Some(u64::MAX);
                 };
-                let Some(entry) = bo(info.bo_handle) else {
+                let Some(entry) = bo_owned(info.bo_handle) else {
                     return Some(u64::MAX);
                 };
                 info.res_handle = entry.resource;
@@ -2571,7 +2596,7 @@ pub fn render_ioctl(request: u64, argument: u64) -> Option<u64> {
                 let Some(mut map) = load::<VirtgpuMap>(argument) else {
                     return Some(u64::MAX);
                 };
-                let Some(entry) = bo(map.handle) else {
+                let Some(entry) = bo_owned(map.handle) else {
                     return Some(u64::MAX);
                 };
                 map.offset = entry.pa as u64;
@@ -2617,13 +2642,13 @@ pub fn render_ioctl(request: u64, argument: u64) -> Option<u64> {
                     }
                 }
                 for handle in &referenced[..count] {
-                    if let Some(entry) = bo(*handle) {
+                    if let Some(entry) = bo_owned(*handle) {
                         crate::virtio_gpu::clean_range(entry.pa, entry.size as usize);
                     }
                 }
                 let submitted = crate::virtio_gpu::submit_3d(&command);
                 for handle in &referenced[..count] {
-                    if let Some(entry) = bo(*handle) {
+                    if let Some(entry) = bo_owned(*handle) {
                         crate::virtio_gpu::invalidate_range(entry.pa, entry.size as usize);
                     }
                 }
@@ -2647,7 +2672,7 @@ pub fn render_ioctl(request: u64, argument: u64) -> Option<u64> {
                 let Some(transfer) = load::<VirtgpuTransfer>(argument) else {
                     return Some(u64::MAX);
                 };
-                let Some(entry) = bo(transfer.bo_handle) else {
+                let Some(entry) = bo_owned(transfer.bo_handle) else {
                     return Some(u64::MAX);
                 };
                 let width = if transfer.box_.w != 0 {
@@ -2679,7 +2704,7 @@ pub fn render_ioctl(request: u64, argument: u64) -> Option<u64> {
                 };
                 // Completion is synchronous in this driver; make the host's
                 // writes visible before the caller reads the mapping.
-                if let Some(entry) = bo(wait.handle) {
+                if let Some(entry) = bo_owned(wait.handle) {
                     crate::virtio_gpu::invalidate_range(entry.pa, entry.size as usize);
                 }
                 0
@@ -2688,13 +2713,14 @@ pub fn render_ioctl(request: u64, argument: u64) -> Option<u64> {
                 let Some(mut link) = load::<GemFlink>(argument) else {
                     return Some(u64::MAX);
                 };
-                let Some(entry) = bo(link.handle) else {
+                let Some(entry) = bo_owned(link.handle) else {
                     return Some(u64::MAX);
                 };
                 if entry.name == 0 {
                     entry.name = NEXT_NAME;
                     NEXT_NAME = NEXT_NAME.wrapping_add(1);
                 }
+                entry.shared = true;
                 link.name = entry.name;
                 if !store(argument, &link) {
                     return Some(u64::MAX);
@@ -2712,8 +2738,11 @@ pub fn render_ioctl(request: u64, argument: u64) -> Option<u64> {
                 else {
                     return Some(u64::MAX);
                 };
-                open.handle = entry.handle;
-                open.size = entry.size as u64;
+                let entry_handle = entry.handle;
+                let entry_size = entry.size as u64;
+                mark_bo_shared(entry_handle);
+                open.handle = entry_handle;
+                open.size = entry_size;
                 if !store(argument, &open) {
                     return Some(u64::MAX);
                 }
@@ -2724,9 +2753,10 @@ pub fn render_ioctl(request: u64, argument: u64) -> Option<u64> {
                 let Some(mut prime) = load::<PrimeHandle>(argument) else {
                     return Some(u64::MAX);
                 };
-                let Some(entry) = bo(prime.handle) else {
+                let Some(entry) = bo_owned(prime.handle) else {
                     return Some(u64::MAX);
                 };
+                mark_bo_shared(prime.handle);
                 let task = crate::scheduler::current_task_id();
                 let size = entry.size as usize;
                 match crate::linux_fd::prime_fd(task, entry.pa, size) {
@@ -2756,7 +2786,9 @@ pub fn render_ioctl(request: u64, argument: u64) -> Option<u64> {
                 let Some(entry) = table.iter().find(|entry| entry.in_use && entry.pa == pa) else {
                     return Some(u64::MAX);
                 };
-                prime.handle = entry.handle;
+                let entry_handle = entry.handle;
+                mark_bo_shared(entry_handle);
+                prime.handle = entry_handle;
                 if !store(argument, &prime) {
                     return Some(u64::MAX);
                 }
@@ -2769,6 +2801,9 @@ pub fn render_ioctl(request: u64, argument: u64) -> Option<u64> {
                 let Some(entry) = bo(close.handle) else {
                     return Some(u64::MAX);
                 };
+                if entry.owner != drm_client() {
+                    return Some(u64::MAX);
+                }
                 frame_allocator::free_contiguous_pages_tagged(
                     entry.pa,
                     entry.pages,

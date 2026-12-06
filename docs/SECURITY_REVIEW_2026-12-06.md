@@ -17,7 +17,7 @@ with reproducible evidence.
 | K1 | High | **FIXED** | Generic `mmap` could be placed inside the MMIO/DMA window (device PTEs are not in `mmap_regions`); a file mapping then read scanout pixels instead of file data. `mmap_place` also let a region below `min_va` drag the cursor backwards, re-creating the overlap in the second window. |
 | K2 | High | **FIXED** | DRM atomic commit had an unbounded `count_objs` loop and re-read the user property arrays between validation and apply (TOCTOU). |
 | K3 | High | **FIXED** | `SYS_CONSOLE_SET` authorized on a spawn handle (CAP_ALL), so any task could spawn a helper and hand it the system console. |
-| K4 | High | **OPEN** | Linux device nodes are world-open: `/dev/dri/card0`, `/dev/dri/renderD128`, `/dev/input/event*`, `/dev/gpufb`, `/dev/ivshmem`. Any Linux task can open them; DRM dumb/BO handles are card-global, so a client can map/scan out another client's buffers. This is keylogging, screen capture/injection and KMS takeover, not just a DoS. |
+| K4 | High | **PARTIAL** | Linux device nodes are still world-open (`/dev/dri/card0`, `renderD128`, `/dev/input/event*`, `/dev/gpufb`, `/dev/ivshmem`). DRM dumb buffers and GPU BOs now carry a thread-group owner and only the owner (or an explicit GEM/PRIME share) can map, scan out, export or destroy them; path-open gating and syncobj ownership remain open. |
 | K5 | Medium | **OPEN** | Linux console writes are not authorized: `write(1/2)` reaches the shared console for every task (`kd.write_user_output_shared`), so an app can spoof shell/kernel output. |
 | K6 | Medium | **OPEN** | `linux_mount(tmpfs|ramfs)` does not require `CAP_MOUNT`; any task allowed to write a path (for example under `/tmp`) can change the global mount table. |
 | K7 | Medium | **OPEN** | All Linux tasks run as uid 0 and share `/tmp`; apps can unlink/rename each other's sockets and state. The capability model is not projected into the Linux personality yet. |
@@ -71,29 +71,23 @@ a child and make it the console owner, then use `SYS_READ`/`SYS_LOG_DUMP`
 `current_task_can_lend_console()` (owner or self-held grant), matching the
 spawn-in-one handoff.
 
-## K4 — device node access control (open, highest priority)
+## K4 — device node access control (partially fixed)
 
 `linux_fd::open` returns `Target::Drm`/`Input`/`GpuFb`/`Ivshmem` before the
-SFS read-path check and without a capability check. Consequences:
+SFS read-path check and without a capability check. Layer 1 is now in place:
 
-- `/dev/input/event*`: read every keystroke/touch in the session.
-- `/dev/gpufb`: map the scanout; read or overwrite the screen.
-- `/dev/dri/card0`: KMS takeover; `dumb`/`BO` handles are global, so
-  `MAP_DUMB`, `ADDFB`, `PRIME` and `VIRTGPU_MAP` can reference another
-  client's buffer if the handle/PA is guessed or enumerated.
-- `/dev/ivshmem`: host-shared display memory.
+- every `Dumb` and `Bo` records the creating thread group;
+- MAP_DUMB, ADDFB/ADDFB2, SETCRTC, PAGE_FLIP, atomic FB_ID, VIRTGPU_MAP,
+  EXECBUFFER, transfer, GEM/PRIME export and destroy check that owner;
+- an explicit GEM flink/open or PRIME export marks the object shared so the
+  receiver can use the handle it was given. Only the owner may destroy it.
 
-Proposed remediation (two layers):
-
-1. Tag each DRM object with the creating thread group and reject
-   MAP/ADDFB/PRIME/atomic use from another group; keep PRIME fds as the
-   explicit sharing path.
-2. Gate card0/input/gpufb/ivshmem opens on a seat/session capability (or the
-   session manager passes the already-open fd via `SCM_RIGHTS`). Do not gate
-   renderD128, which is the app-facing GPU node.
-
-Both changes need a Denial regression run; do not land them without the
-screendump check.
+This stops a client from mapping or scanning out another client's buffer by
+guessing a handle. Still open: `/dev/input` and `/dev/gpufb` are world-open
+(keylogging / screen read and overwrite), card0 open is not seat-gated, and
+syncobj handles are still global. Layer 2 needs a seat/session capability and
+an fd-passing path (seatd); a capability inherited through Linux fork/exec is
+not enough because apps would inherit it too.
 
 ## K5 — shared console writes (open)
 
