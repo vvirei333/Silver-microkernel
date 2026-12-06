@@ -614,9 +614,9 @@ pub(super) fn linux_kill(pid: i64, signal: u64) -> u64 {
     0
 }
 
-/// Authorization for `kill(2)`: self, same thread group, parent or child, a
-/// delegated `CAP_KILL` handle, or another Linux task. Native daemons stay out
-/// of reach unless a handle explicitly grants `CAP_KILL`.
+/// Authorization for `kill(2)`: self, same thread group, parent or child, or a
+/// delegated `CAP_KILL` handle. There is no ambient "same uid" authority, so
+/// one application cannot kill another merely by guessing its pid.
 #[cfg(feature = "linux-abi")]
 pub(super) fn may_signal(sender: u64, target: u64) -> bool {
     if sender == target || scheduler::group_leader(sender) == scheduler::group_leader(target) {
@@ -630,16 +630,11 @@ pub(super) fn may_signal(sender: u64, target: u64) -> bool {
     if scheduler::task_has_target_rights(sender, target, crate::capability::CAP_KILL) {
         return true;
     }
-    matches!(
-        (
-            scheduler::task_personality(sender),
-            scheduler::task_personality(target),
-        ),
-        (
-            Some(scheduler::Personality::Linux),
-            Some(scheduler::Personality::Linux)
-        )
-    )
+    // Deliberately no blanket "any Linux task may signal any other Linux
+    // task" rule: with every task running as uid 0 that would turn a stray
+    // pid into an unauthenticated kill. The object graph above (self, thread
+    // group, parent/child, CAP_KILL) is the authority.
+    false
 }
 
 /// Monotonic time from the 100 Hz scheduler tick as `(seconds, nanoseconds)`.
