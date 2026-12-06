@@ -113,6 +113,21 @@ measurable while the real `udata_setCommonData` error code is obtained (the
 engine is stripped; the call sits in `ICUContext::SetupICU`, and the next step
 is to read `UErrorCode` at `0x44e3f8` in the 0.6.14 aarch64 build).
 
+### First frame observed (diagnostic build)
+
+With that bypass in place, a QEMU `screendump` at the `shell animation start`
+marker contains real UI, not a black buffer (`docs/denial-first-frame.png`):
+
+- 1280x832 PPM, 1 064 960 pixels, 24 106 non-black (2.26%), 922 unique colors;
+- dominant UI colors `f7f7f8` (light text), `6b3f73` (purple shell), `1e2228`;
+- content occupies x 217..1245, y 24..532, with clock/label shapes at the top
+  left and a right-hand status block.
+
+So KMS scanout, EGL/llvmpipe and the Flutter scene are connected end to end.
+The remaining work is making the unmodified engine pass ICU and then wiring
+input; `presented=` in the frame-scheduler log stays empty even while the
+captured frame is correct, so that field is not proof of a missing frame.
+
 ## Layers Denial brings to the table
 
 | Layer | Role |
