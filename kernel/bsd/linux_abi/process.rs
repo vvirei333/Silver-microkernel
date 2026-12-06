@@ -792,3 +792,50 @@ pub(super) fn linux_getrandom(buffer: u64, length: u64, flags: u64) -> u64 {
     }
     length as u64
 }
+
+/// Credential calls. The system has a single uid/gid 0 namespace: setting
+/// it (or leaving it unchanged with -1) succeeds, adopting any other id is
+/// refused with EPERM. This is enough for seatd/deniald style daemons that
+/// re-assert root, without pretending to implement multi-user accounts.
+fn same_id(value: u64) -> bool {
+    value == 0 || value == u64::MAX
+}
+
+pub(super) fn linux_setuid(uid: u64) -> u64 {
+    if same_id(uid) { 0 } else { errno(EPERM) }
+}
+
+pub(super) fn linux_setgid(gid: u64) -> u64 {
+    if same_id(gid) { 0 } else { errno(EPERM) }
+}
+
+pub(super) fn linux_setreuid(real: u64, effective: u64) -> u64 {
+    if same_id(real) && same_id(effective) { 0 } else { errno(EPERM) }
+}
+
+pub(super) fn linux_setresuid(real: u64, effective: u64, saved: u64) -> u64 {
+    if same_id(real) && same_id(effective) && same_id(saved) { 0 } else { errno(EPERM) }
+}
+
+pub(super) fn linux_setresgid(real: u64, effective: u64, saved: u64) -> u64 {
+    if same_id(real) && same_id(effective) && same_id(saved) { 0 } else { errno(EPERM) }
+}
+
+pub(super) fn linux_getresuid(pointer: u64) -> u64 {
+    if pointer == 0 {
+        return errno(EFAULT);
+    }
+    let bytes = [0_u8; 12];
+    if user_memory::copy_to_user(&bytes, pointer).is_err() {
+        return errno(EFAULT);
+    }
+    0
+}
+
+pub(super) fn linux_getresgid(pointer: u64) -> u64 {
+    linux_getresuid(pointer)
+}
+
+pub(super) fn linux_setgroups(size: u64) -> u64 {
+    if size == 0 { 0 } else { errno(EPERM) }
+}
