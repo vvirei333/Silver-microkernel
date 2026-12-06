@@ -102,9 +102,9 @@ void _start(void) {
     if (reaped != child_pid) {
         fail("blocked kill: child was not reaped\n", 33);
     }
-    /* The kernel reports a killed task as status 1; the child's normal exit
-       would be 42 (or anything else), which proves SIGKILL was blocked. */
-    if ((status >> 8) == 1) {
+    /* wait4 status: low 7 bits are the terminating signal. A SIGKILLed child
+       reports 9; any other value proves the signal did not terminate it. */
+    if ((status & 0x7f) == 9) {
         sys3(64, 1, (long)"blocked kill ok\n", 16);
         sys3(93, 0, 0, 0);
     }

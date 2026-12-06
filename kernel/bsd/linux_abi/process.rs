@@ -479,6 +479,12 @@ pub(super) fn linux_rt_sigaction(signal: u64, action_pointer: u64, old_pointer: 
         }
     }
     if action_pointer != 0 {
+        // SIGKILL and SIGSTOP have no user-settable disposition. Linux
+        // rejects any attempt to install one with EINVAL; allowing SIG_IGN
+        // here would let a task declare itself unkillable.
+        if signal == crate::linux_signal::SIGKILL as u64 || signal == 19 {
+            return errno(EINVAL);
+        }
         let mut bytes = [0_u8; 32];
         if user_memory::copy_from_user(action_pointer, &mut bytes).is_err() {
             return errno(EFAULT);
@@ -579,10 +585,12 @@ pub(super) fn linux_kill(pid: i64, signal: u64) -> u64 {
     } else {
         crate::linux_signal::SIG_DFL
     };
-    if handler == crate::linux_signal::SIG_IGN {
+    // A stale SIG_IGN entry must never make SIGKILL a no-op: the kill path
+    // treats it as a default-terminating signal regardless of the table.
+    if handler == crate::linux_signal::SIG_IGN && signal != crate::linux_signal::SIGKILL {
         return 0;
     }
-    if handler == crate::linux_signal::SIG_DFL {
+    if handler == crate::linux_signal::SIG_DFL || signal == crate::linux_signal::SIGKILL {
         if crate::linux_signal::default_terminates(signal) || signal == crate::linux_signal::SIGKILL
         {
             if target == task || scheduler::group_leader(target) == scheduler::group_leader(task) {
