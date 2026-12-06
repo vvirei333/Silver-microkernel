@@ -42,8 +42,8 @@ SIZE_MIB = 2048
 INODES = 49152
 
 DENIAL_PKGS = [
-    ROOT / "build/denial/denial-0.6.7-1-aarch64.pkg.tar.zst",
-    ROOT / "build/denial/denial-flutter-engine-1.0.6.7-1-aarch64.pkg.tar.zst",
+    ROOT / "build/denial/denial-0.6.14-1-aarch64.pkg.tar.zst",
+    ROOT / "build/denial/denial-flutter-engine-1.0.6.14-1-aarch64.pkg.tar.zst",
 ]
 
 # Alpine edge: boot chain only (musl land).
