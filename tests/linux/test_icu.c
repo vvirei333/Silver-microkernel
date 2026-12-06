@@ -101,7 +101,7 @@ static int probe_fixed(unsigned long fixed) {
 
 int main(void) {
     int rc = probe("self");
-    int fixed_rc = probe_fixed(0x801D1000);
+    int fixed_rc = probe_fixed(0x90000000);
     pid_t child = fork();
     if (child == 0) {
         _exit(probe("child"));

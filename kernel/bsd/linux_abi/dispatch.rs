@@ -446,14 +446,14 @@ fn dispatch_inner(
         SYS_GETUID | SYS_GETEUID | SYS_GETGID | SYS_GETEGID => 0,
         SYS_GETRLIMIT => linux_getrlimit(args[0], args[1]),
         SYS_SCHED_GETAFFINITY => linux_sched_getaffinity(args[1], args[2]),
-        SYS_PRCTL => 0,
+        SYS_PRCTL => linux_prctl(args[0], args[1]),
         SYS_BRK => linux_brk(args[0]),
         SYS_MUNMAP => linux_munmap(args[0], args[1]),
         SYS_MREMAP => linux_mremap(args[0], args[1], args[2], args[3], args[4]),
         SYS_MMAP => linux_mmap(args[0], args[1], args[2], args[3], args[4], args[5]),
         SYS_MPROTECT => linux_mprotect(args[0], args[1], args[2]),
         SYS_MSYNC => linux_msync(args[0], args[1], args[2]),
-        SYS_MADVISE => 0,
+        SYS_MADVISE => linux_madvise(args[2]),
         SYS_PRLIMIT64 => {
             if args[3] != 0 {
                 linux_getrlimit(args[1], args[3])

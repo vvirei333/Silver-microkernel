@@ -91,6 +91,14 @@ def screendump(path: Path) -> str:
             chunks.extend(data)
             if b"(qemu)" in data:
                 break
+        # The monitor acknowledges before the PPM has necessarily hit disk;
+        # wait for a complete file so terminating QEMU cannot truncate it.
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            if path.exists() and path.stat().st_size > 0:
+                time.sleep(0.3)
+                break
+            time.sleep(0.1)
         return chunks.decode("utf-8", "replace")
 
 
@@ -148,6 +156,8 @@ def main() -> int:
                         help="attach virtio-gpu-gl-pci with egl-headless")
     parser.add_argument("--screendump", type=Path,
                         help="capture the current QEMU display after the final marker")
+    parser.add_argument("--settle", type=float, default=0.0,
+                        help="seconds to wait after the last marker before a screendump")
     parser.add_argument("--once", action="store_true",
                         help="exit after the last marker instead of streaming")
     args = parser.parse_args()
@@ -171,6 +181,8 @@ def main() -> int:
                     return 1
                 print(f"MARKER HIT: {marker}", flush=True)
         if args.screendump is not None:
+            if args.settle > 0:
+                time.sleep(args.settle)
             print(screendump(args.screendump), flush=True)
             print(f"SCREENSHOT: {args.screendump}", flush=True)
         # keep streaming until Ctrl+C for interactive debugging sessions

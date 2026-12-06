@@ -302,6 +302,10 @@ struct PageFlip {
 #[derive(Clone, Copy)]
 struct Dumb {
     handle: u32,
+    /// Thread group that created this buffer. Another client may only touch
+    /// it through an explicit PRIME export (which marks it shared).
+    owner: u64,
+    shared: bool,
     pa: usize,
     pages: usize,
     generation: u32,
@@ -318,6 +322,8 @@ struct Dumb {
 
 const EMPTY_DUMB: Dumb = Dumb {
     handle: 0,
+    owner: 0,
+    shared: false,
     pa: 0,
     pages: 0,
     generation: 0,
@@ -461,6 +467,26 @@ unsafe fn buffer_for_offset(offset: usize) -> Option<&'static mut Dumb> {
         .find(|entry| entry.in_use && entry.pa == offset)
 }
 
+fn drm_client() -> u64 {
+    crate::scheduler::current_tgid()
+}
+
+fn dumb_visible(entry: &Dumb) -> bool {
+    entry.shared || entry.owner == drm_client()
+}
+
+unsafe fn buffer_owned(handle: u32) -> Option<&'static mut Dumb> {
+    buffer(handle).filter(|entry| dumb_visible(entry))
+}
+
+unsafe fn buffer_for_fb_owned(fb: u32) -> Option<&'static mut Dumb> {
+    buffer_for_fb(fb).filter(|entry| dumb_visible(entry))
+}
+
+unsafe fn buffer_for_offset_owned(offset: usize) -> Option<&'static mut Dumb> {
+    buffer_for_offset(offset).filter(|entry| dumb_visible(entry))
+}
+
 /// Presents `entry` on scanout 0 and reports completion.
 unsafe fn present(entry: &mut Dumb) -> bool {
     let length = entry.pitch as usize * entry.height as usize;
@@ -548,7 +574,21 @@ pub fn dumb_buffer_info(handle: u32) -> Option<(usize, usize)> {
         let entry = table
             .iter()
             .find(|entry| entry.in_use && entry.handle == handle)?;
+        if !dumb_visible(entry) {
+            return None;
+        }
         Some((entry.pa, entry.pages * 4096))
+    }
+}
+
+/// Marks a buffer as explicitly shared after a successful PRIME export.
+/// The importer receives the same handle through the exported fd; marking it
+/// shared is what lets that handle be used from the receiver's thread group.
+pub fn mark_dumb_shared(handle: u32) {
+    unsafe {
+        if let Some(entry) = buffer(handle) {
+            entry.shared = true;
+        }
     }
 }
 
@@ -851,7 +891,7 @@ unsafe fn validate_property(prop_id: u32, value: u64) -> bool {
         PROP_CRTC_ACTIVE => value <= 1,
         PROP_CRTC_MODE_ID => value == 0 || blob_for_id(value as u32).is_some(),
         PROP_PLANE_TYPE => value == DRM_PLANE_TYPE_PRIMARY,
-        PROP_PLANE_FB_ID => value == 0 || buffer_for_fb(value as u32).is_some(),
+        PROP_PLANE_FB_ID => value == 0 || buffer_for_fb_owned(value as u32).is_some(),
         PROP_PLANE_CRTC_ID | PROP_CONN_CRTC_ID => value == 0 || value == CRTC_ID as u64,
         PROP_PLANE_SRC_W | PROP_PLANE_SRC_H => {
             let (width, height) = crate::display::size().unwrap_or((1024, 768));
@@ -900,30 +940,65 @@ unsafe fn apply_property(prop_id: u32, value: u64) {
 unsafe fn atomic_commit(argument: u64) -> u64 {
     const EINVAL: u64 = 22;
     const ENOENT: u64 = 2;
+    // The uapi counts are attacker-controlled. A single kernel-side snapshot
+    // both bounds the work and removes the validation/apply TOCTOU: the old
+    // code re-read the user arrays between the two passes, so another thread
+    // could change a valid property into an unvalidated one after the check.
+    const MAX_ATOMIC_OBJECTS: usize = 64;
+    const MAX_ATOMIC_PROPERTIES: usize = 256;
     let Some(atomic) = load::<ModeAtomic>(argument) else {
         return u64::MAX;
     };
-    if atomic.count_objs == 0 {
+    let object_count = atomic.count_objs as usize;
+    if object_count == 0 || object_count > MAX_ATOMIC_OBJECTS {
         return EINVAL;
     }
-    // Validation pass: every (object, property, value) must resolve. The
-    // atomic uapi passes a plain u32 object-id array - no (id, type) pairs;
-    // drm-rs sends the raw handles straight through.
-    for index in 0..atomic.count_objs as u64 {
-        let mut raw = [0_u8; 4];
-        if user_memory::copy_from_user(atomic.objs_ptr + index * 4, &mut raw).is_err() {
+
+    let mut objects = [0_u32; MAX_ATOMIC_OBJECTS];
+    let mut counts = [0_u32; MAX_ATOMIC_OBJECTS];
+    let mut props = [0_u32; MAX_ATOMIC_PROPERTIES];
+    let mut values = [0_u64; MAX_ATOMIC_PROPERTIES];
+    let mut prop_total = 0usize;
+
+    for index in 0..object_count {
+        let Some(object) = load::<u32>(atomic.objs_ptr + index as u64 * 4) else {
             return EFAULT_CODE;
+        };
+        let Some(count) = load::<u32>(atomic.count_props_ptr + index as u64 * 4) else {
+            return EFAULT_CODE;
+        };
+        let count = count as usize;
+        if count > MAX_ATOMIC_PROPERTIES - prop_total {
+            return EINVAL;
         }
-        let obj_id = u32::from_le_bytes(raw);
-        if obj_id != CRTC_ID && obj_id != PLANE_ID && obj_id != CONNECTOR_ID {
-            // 'ATMI': atomic commit referenced an unknown object.
+        for slot in 0..count {
+            let item = prop_total + slot;
+            let Some(prop) = load::<u32>(atomic.props_ptr + item as u64 * 4) else {
+                return EFAULT_CODE;
+            };
+            let Some(value) = load::<u64>(atomic.prop_values_ptr + item as u64 * 8) else {
+                return EFAULT_CODE;
+            };
+            props[item] = prop;
+            values[item] = value;
+        }
+        objects[index] = object;
+        counts[index] = count as u32;
+        prop_total += count;
+    }
+
+    // Validation pass over the snapshot.
+    let mut offset = 0usize;
+    for index in 0..object_count {
+        let object = objects[index];
+        if object != CRTC_ID && object != PLANE_ID && object != CONNECTOR_ID {
             unsafe {
                 let ring = core::ptr::addr_of_mut!(crate::scheduler::LAZY_FAIL);
                 (*ring)[0] = [
                     0x41544D49, // 'ATMI'
-                    atomic.count_objs as u64,
-                    index,
-                    obj_id as u64,
+                    object_count as u64,
+                    index as u64,
+                    object as u64,
                     0,
                     0,
                     0,
@@ -932,50 +1007,15 @@ unsafe fn atomic_commit(argument: u64) -> u64 {
             }
             return ENOENT;
         }
-        let mut count_raw = [0_u8; 4];
-        if user_memory::copy_from_user(atomic.count_props_ptr + index * 4, &mut count_raw).is_err()
-        {
-            return EFAULT_CODE;
-        }
-        let count = u32::from_le_bytes(count_raw) as u64;
-        let mut prop_offset = 0_u64;
-        for prior in 0..index {
-            let mut raw_count = [0_u8; 4];
-            if user_memory::copy_from_user(atomic.count_props_ptr + prior * 4, &mut raw_count)
-                .is_err()
-            {
-                return EFAULT_CODE;
-            }
-            prop_offset += u32::from_le_bytes(raw_count) as u64;
-        }
-        for slot in 0..count {
-            let mut prop_raw = [0_u8; 4];
-            if user_memory::copy_from_user(
-                atomic.props_ptr + (prop_offset + slot) * 4,
-                &mut prop_raw,
-            )
-            .is_err()
-            {
-                return EFAULT_CODE;
-            }
-            let prop_id = u32::from_le_bytes(prop_raw);
-            let mut value_raw = [0_u8; 8];
-            if user_memory::copy_from_user(
-                atomic.prop_values_ptr + (prop_offset + slot) * 8,
-                &mut value_raw,
-            )
-            .is_err()
-            {
-                return EFAULT_CODE;
-            }
-            let value = u64::from_le_bytes(value_raw);
-            if !validate_property(prop_id, value) {
-                // 'ATMV': atomic commit sent a value the property rejects.
+        for slot in 0..counts[index] as usize {
+            let prop = props[offset + slot];
+            let value = values[offset + slot];
+            if !validate_property(prop, value) {
                 unsafe {
                     let ring = core::ptr::addr_of_mut!(crate::scheduler::LAZY_FAIL);
                     (*ring)[0] = [
                         0x41544D56, // 'ATMV'
-                        prop_id as u64,
+                        prop as u64,
                         value,
                         0,
                         0,
@@ -987,54 +1027,19 @@ unsafe fn atomic_commit(argument: u64) -> u64 {
                 return EINVAL;
             }
         }
+        offset += counts[index] as usize;
     }
     if atomic.flags & DRM_MODE_ATOMIC_TEST_ONLY != 0 {
         return 0;
     }
-    // Apply pass: object ids are plain u32 handles here as well; properties
-    // are applied to the card-wide state regardless of the carrier object.
-    for index in 0..atomic.count_objs as u64 {
-        let mut obj_raw = [0_u8; 4];
-        if user_memory::copy_from_user(atomic.objs_ptr + index * 4, &mut obj_raw).is_err() {
-            return EFAULT_CODE;
+
+    // Apply pass over the same snapshot.
+    offset = 0;
+    for index in 0..object_count {
+        for slot in 0..counts[index] as usize {
+            apply_property(props[offset + slot], values[offset + slot]);
         }
-        let mut count_raw = [0_u8; 4];
-        if user_memory::copy_from_user(atomic.count_props_ptr + index * 4, &mut count_raw).is_err()
-        {
-            return EFAULT_CODE;
-        }
-        let count = u32::from_le_bytes(count_raw) as u64;
-        let mut prop_offset = 0_u64;
-        for prior in 0..index {
-            let mut raw_count = [0_u8; 4];
-            if user_memory::copy_from_user(atomic.count_props_ptr + prior * 4, &mut raw_count)
-                .is_err()
-            {
-                return EFAULT_CODE;
-            }
-            prop_offset += u32::from_le_bytes(raw_count) as u64;
-        }
-        for slot in 0..count {
-            let mut prop_raw = [0_u8; 4];
-            if user_memory::copy_from_user(
-                atomic.props_ptr + (prop_offset + slot) * 4,
-                &mut prop_raw,
-            )
-            .is_err()
-            {
-                return EFAULT_CODE;
-            }
-            let mut value_raw = [0_u8; 8];
-            if user_memory::copy_from_user(
-                atomic.prop_values_ptr + (prop_offset + slot) * 8,
-                &mut value_raw,
-            )
-            .is_err()
-            {
-                return EFAULT_CODE;
-            }
-            apply_property(u32::from_le_bytes(prop_raw), u64::from_le_bytes(value_raw));
-        }
+        offset += counts[index] as usize;
     }
     // A framebuffer bound to the primary plane goes to scanout; the flip
     // event reports completion through the same ring legacy flips use.
@@ -1121,7 +1126,7 @@ pub fn map_prime(pa: usize, length: usize) -> Option<usize> {
 /// by the offset `VIRTGPU_MAP` returned.
 pub fn map_dumb(length: usize, offset: usize) -> Option<usize> {
     unsafe {
-        if let Some(entry) = buffer_for_offset(offset) {
+        if let Some(entry) = buffer_for_offset_owned(offset) {
             if length == 0 || length > entry.pages * 4096 {
                 return None;
             }
@@ -1300,7 +1305,7 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
                 if crtc.fb_id == 0 {
                     return Some(0);
                 }
-                match buffer_for_fb(crtc.fb_id) {
+                match buffer_for_fb_owned(crtc.fb_id) {
                     Some(entry) => {
                         if present(entry) {
                             0
@@ -1384,6 +1389,8 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
                 NEXT_HANDLE = NEXT_HANDLE.wrapping_add(1);
                 *slot = Dumb {
                     handle,
+                    owner: drm_client(),
+                    shared: false,
                     pa,
                     pages,
                     generation,
@@ -1407,7 +1414,7 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
                 let Some(mut request) = load::<MapDumb>(argument) else {
                     return Some(u64::MAX);
                 };
-                let Some(entry) = buffer(request.handle) else {
+                let Some(entry) = buffer_owned(request.handle) else {
                     return Some(u64::MAX);
                 };
                 request.offset = entry.pa as u64;
@@ -1423,7 +1430,10 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
                 let Some(entry) = buffer(request.handle) else {
                     return Some(u64::MAX);
                 };
-                if entry.fb != 0 {
+                // An imported (shared) handle is usable through the exported
+                // fd, but only the creating client may destroy it and free
+                // the backing frames.
+                if entry.owner != drm_client() || entry.fb != 0 {
                     return Some(u64::MAX);
                 }
                 frame_allocator::free_contiguous_pages_tagged(
@@ -1499,7 +1509,7 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
                         command.bpp,
                     )
                 };
-                let Some(entry) = buffer(handle) else {
+                let Some(entry) = buffer_owned(handle) else {
                     addfb_stage(handle, 1, width, height, pitch);
                     return Some(u64::MAX);
                 };
@@ -1542,7 +1552,7 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
                 let Some(fb) = load::<u32>(argument) else {
                     return Some(u64::MAX);
                 };
-                match buffer_for_fb(fb) {
+                match buffer_for_fb_owned(fb) {
                     Some(entry) => {
                         entry.fb = 0;
                         0
@@ -1557,7 +1567,7 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
                 if flip.crtc_id != CRTC_ID {
                     return Some(u64::MAX);
                 }
-                let Some(entry) = buffer_for_fb(flip.fb_id) else {
+                let Some(entry) = buffer_for_fb_owned(flip.fb_id) else {
                     return Some(u64::MAX);
                 };
                 if !present(entry) {
@@ -1645,7 +1655,7 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
                 if set.plane_id != PLANE_ID {
                     return Some(u64::MAX);
                 }
-                if set.fb_id != 0 && buffer_for_fb(set.fb_id).is_none() {
+                if set.fb_id != 0 && buffer_for_fb_owned(set.fb_id).is_none() {
                     return Some(u64::MAX);
                 }
                 unsafe {
@@ -1653,7 +1663,7 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
                     PLANE_CRTC = set.crtc_id;
                 }
                 if set.fb_id != 0 {
-                    if let Some(entry) = buffer_for_fb(set.fb_id) {
+                    if let Some(entry) = buffer_for_fb_owned(set.fb_id) {
                         if !present(entry) {
                             return Some(u64::MAX);
                         }
@@ -1759,7 +1769,7 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
                 }
                 unsafe { apply_property(prop.prop_id, prop.value) };
                 if prop.prop_id == PROP_PLANE_FB_ID && prop.value != 0 {
-                    if let Some(entry) = buffer_for_fb(prop.value as u32) {
+                    if let Some(entry) = buffer_for_fb_owned(prop.value as u32) {
                         if !present(entry) {
                             return Some(u64::MAX);
                         }
@@ -1824,7 +1834,9 @@ unsafe fn drm_ioctl_inner(request: u64, argument: u64) -> Option<u64> {
                     }
                 };
                 if !destroyed {
-                    return Some(u64::MAX);
+                    // A missing blob is EINVAL, not the -1/EPERM that a raw
+                    // u64::MAX sentinel produces in EL0.
+                    return Some(EINVAL_CODE);
                 }
                 0
             }

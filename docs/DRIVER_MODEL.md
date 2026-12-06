@@ -26,7 +26,7 @@
 | Console UART (PL011, GENI) | polled in-kernel (console only) | IMPLEMENTED (deviation: in-kernel, by design — console must survive userspace loss) |
 | block devices | in-kernel `block` registry; virtio-blk and a polled SDHCI core below SFS | IMPLEMENTED (deviation) |
 | virtio-gpu | in-kernel DRM/KMS implementation (drm.rs) exposing the Linux UAPI | IMPLEMENTED (deviation) |
-| Input (evdev) | absent; `/dev/input` is an empty dir | PLANNED |
+| Input (evdev) | `drivers/input/virtio_input.rs` + Linux evdev/sysfs shim; `/dev/input/event0..1` with keyboard and absolute pointer | IMPLEMENTED (QEMU); Denial seat handoff PLANNED |
 | Audio / USB / RP1 | absent | PLANNED |
 | SDHCI | polled in-kernel, generic core with a BCM2712 quirk; DTB or PCI transport | SOFTWARE PATH; QEMU `sdhci-pci` exercised, no BCM2712 board run |
 
@@ -41,9 +41,11 @@ proven at net-driver scale (it already is for net).
 
 ## Device enumeration for Linux tasks
 
-Linux userspace expects udev-ish metadata. Today the kernel synthesizes the
-minimal `/sys` tree (DRM descriptions) and a static `/dev`. A devfs-style
-enumeration service and evdev wiring are the next stage (ROADMAP Phase 4).
+Linux userspace expects udev-ish metadata. The kernel synthesizes the minimal
+`/sys` tree (DRM and input classes, `uevent`, udev database) and `/dev`;
+`tests/linux/udev.c` + `libinput.c` prove that real libudev/libinput enumerate a
+virtio keyboard and tablet. Passing those devices to the Denial seat is the
+remaining userspace handoff, not a driver gap.
 
 ## FreeBSD-inspired directions (analysis, not adoption)
 

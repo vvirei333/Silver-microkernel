@@ -125,6 +125,12 @@ build dbus
 # Real GLib/GObject (dynamically linked against the vendored aarch64 libs).
 GLIB=third_party/glib-aarch64
 if [ -f "$GLIB/lib/libglib-2.0.so.0" ] && [ -f "$GLIB/lib/libgobject-2.0.so.0" ]; then
+    # The vendored GLib/GIO tests need their interpreter/rpath rewritten.
+    # A host without patchelf should still build and install the rest of the
+    # suite instead of aborting midway.
+    if ! command -v patchelf >/dev/null 2>&1; then
+        echo "linux-test: patchelf not found; skipping glibtest/giotest" >&2
+    else
     "$CC" -O2 -I"$GLIB/include/glib-2.0" -I"$GLIB/lib/glib-2.0/include" \
         -o build/glibtest tests/linux/glib.c \
         -L"$GLIB/lib" -Lthird_party/wayland-aarch64/lib \
@@ -142,6 +148,7 @@ if [ -f "$GLIB/lib/libglib-2.0.so.0" ] && [ -f "$GLIB/lib/libgobject-2.0.so.0" ]
         -l:libgmodule-2.0.so.0 -l:libffi.so.8
     patchelf --set-interpreter /sfs/ld-linux-aarch64.so.1 \
         --set-rpath '$ORIGIN' build/giotest
+    fi
 fi
 
 # Evdev probe (freestanding Rust; rustc is already part of the toolchain).

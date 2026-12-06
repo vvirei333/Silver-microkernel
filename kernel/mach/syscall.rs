@@ -395,9 +395,19 @@ fn dispatch_for_personality(frame: &mut [u64; FRAME_QUADWORDS], number: u64) -> 
             .and_then(scheduler::wait_for_task)
             .unwrap_or(SYSCALL_ERROR),
         SYS_CONSOLE_SET => {
-            if scheduler::capability_task_id_with_rights(frame[0], capability::CAP_CONSOLE_GRANT)
-                .map(scheduler::set_console_owner)
-                .unwrap_or(false)
+            // A capability handle over a child carries CAP_ALL, so the
+            // target-side right alone would let any app spawn a helper and
+            // hand it the console (and with it kernel-log/input access).
+            // The caller must itself own the console or hold the global
+            // grant, exactly like the spawn-in-one handoff.
+            if !scheduler::current_task_can_lend_console() {
+                SYSCALL_ERROR
+            } else if scheduler::capability_task_id_with_rights(
+                frame[0],
+                capability::CAP_CONSOLE_GRANT,
+            )
+            .map(scheduler::set_console_owner)
+            .unwrap_or(false)
             {
                 0
             } else {

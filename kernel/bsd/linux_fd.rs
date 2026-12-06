@@ -1083,6 +1083,14 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
         }
     };
     if let Some(device) = device {
+        #[cfg(feature = "linux-abi-trace")]
+        if let Target::Input(index, _) = device {
+            crate::console::write_str("LINUX INPUT open event");
+            crate::console::write_dec_u64(index as u64);
+            crate::console::write_str(" task=");
+            crate::console::write_dec_u64(task);
+            crate::console::write_str("\r\n");
+        }
         return insert(task, device).ok_or(EMFILE);
     }
     // `/` is the guest root (the SFS mount internally); every Linux task may
@@ -1393,6 +1401,18 @@ pub fn read(task: u64, fd: u64, buffer: u64, count: u64) -> Result<u64, u64> {
                 crate::virtio_input::pump();
                 let filled = crate::virtio_input::read_events(index, &mut records);
                 if filled > 0 {
+                    #[cfg(feature = "linux-abi-trace")]
+                    {
+                        use core::sync::atomic::{AtomicUsize, Ordering};
+                        static TRACE_COUNT: AtomicUsize = AtomicUsize::new(0);
+                        if TRACE_COUNT.fetch_add(1, Ordering::Relaxed) < 32 {
+                            crate::console::write_str("LINUX INPUT read event");
+                            crate::console::write_dec_u64(index as u64);
+                            crate::console::write_str(" bytes=");
+                            crate::console::write_dec_u64(filled as u64);
+                            crate::console::write_str("\r\n");
+                        }
+                    }
                     user_memory::copy_to_user(&records[..filled], buffer).map_err(|_| EFAULT)?;
                     return Ok(filled as u64);
                 }
@@ -3451,6 +3471,7 @@ pub fn prime_info(task: u64, fd: u64) -> Option<(usize, usize)> {
 /// This is the PRIME `HANDLE_TO_FD` path the GBM surface flow needs.
 pub fn prime_export_dumb(task: u64, handle: u32) -> Result<u64, u64> {
     let (physical_start, byte_size) = crate::drm::dumb_buffer_info(handle).ok_or(ENOENT)?;
+    crate::drm::mark_dumb_shared(handle);
     let page_count = byte_size.div_ceil(4096);
     insert(
         task,

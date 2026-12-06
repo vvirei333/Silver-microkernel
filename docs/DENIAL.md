@@ -83,50 +83,35 @@ suspect for the missing frame clock.
 
 ## 0.6.14 bring-up findings (2026-12-06)
 
-The 0.6.14 image reaches the Flutter engine: DRM/KMS, EGL (llvmpipe), atomic
-TEST_ONLY, output pools and the engine threads all start. The engine then
-aborts at `fml::icu_util.cc` because `udata_setCommonData` returns non-zero.
+The 0.6.14 image now runs the **unmodified** Flutter engine: DRM/KMS, EGL
+(llvmpipe), atomic TEST_ONLY, output pools, ICU, the engine threads and the
+frame scheduler all start. The first real frame is on scanout.
 
-Evidence collected so far:
+The earlier ICU abort (`U_INVALID_FORMAT_ERROR`) was a kernel address-space
+bug, not bad data and not the engine:
 
-- The file is present, complete and readable: `/sfs/test-icu` and
-  `/sfs/icuprobe` map `/usr/lib/denial/flutter/data/icudtl.dat` through both
-  raw syscalls and glibc, fault every page, and read the correct ICU header
-  (`9000da27... CmnD`, formatVersion 1). A fixed-address mapping at
-  `0x801D1000` reads the same bytes, so this is not a high-VA page-table bug.
-- The kernel logs the faulting page content (`LAZY icudtl p0=9000DA2714000000`)
-  while deniald maps the file: the address space really holds the right page.
-- ICU on the host accepts the same bytes
-  (`udata_setCommonData` returns `U_ZERO_ERROR`).
-- The aarch64 0.6.14 engine package ships an `icudtl.dat` whose SHA-256
-  (`9f48c7...`) does not match its own `manifest.json` (`325a8606...`); the
-  x86_64 package from the same release carries the manifest-correct file
-  (`864880` bytes). Substituting it does **not** change the in-guest failure.
-- A diagnostic binary patch that makes the `IsValid` check succeed (without
-  changing any data) lets the engine start and the frame scheduler begin
-  (`shell animation start ... waits=20`). Frames are still not presented, and
-  later deniald threads hit null pointers, so the ICU rejection is a separate
-  engine-side question, not the only remaining blocker.
+- The generic `mmap` window contains `USER_MMIO_VA` (`0x8000_0000`), but
+  device/DMA mappings live outside `mmap_regions`. First-fit placed
+  `icudtl.dat` at `0x801D_1000`, directly on a scanout PTE, so ICU read
+  `ff000000…` framebuffer pixels.
+- `mmap_place` then moved the cursor backwards when a region ended below the
+  requested window, so the new "place above the MMIO window" call landed back
+  inside it.
 
-Do not ship the patched engine. It is a local probe to keep the graphics path
-measurable while the real `udata_setCommonData` error code is obtained (the
-engine is stripped; the call sits in `ICUContext::SetupICU`, and the next step
-is to read `UErrorCode` at `0x44e3f8` in the 0.6.14 aarch64 build).
+Both are fixed in `kernel/mach/scheduler/task.rs` and `src/lib.rs`; the loader
+now maps `icudtl.dat` at `0x8121_0000` and ICU accepts it. `SYS_PRINT`/file
+reads of the same file were always correct, which is why `test-icu` and
+`icuprobe` passed while the engine failed.
 
-### First frame observed (diagnostic build)
+Evidence: stock engine boot log reaches
+`started Rust Flutter embedder …`, `shell animation start`, and a QEMU
+`screendump` at 1280x832 has 25 094 non-black pixels (2.36%) and 928 colours
+(`docs/denial-first-frame.png`). No engine patch is shipped or needed anymore.
 
-With that bypass in place, a QEMU `screendump` at the `shell animation start`
-marker contains real UI, not a black buffer (`docs/denial-first-frame.png`):
-
-- 1280x832 PPM, 1 064 960 pixels, 24 106 non-black (2.26%), 922 unique colors;
-- dominant UI colors `f7f7f8` (light text), `6b3f73` (purple shell), `1e2228`;
-- content occupies x 217..1245, y 24..532, with clock/label shapes at the top
-  left and a right-hand status block.
-
-So KMS scanout, EGL/llvmpipe and the Flutter scene are connected end to end.
-The remaining work is making the unmodified engine pass ICU and then wiring
-input; `presented=` in the frame-scheduler log stays empty even while the
-captured frame is correct, so that field is not proof of a missing frame.
+Package note: the aarch64 0.6.14 engine tarball ships an `icudtl.dat` whose
+SHA-256 differs from its own manifest (`325a8606…`); the x86_64 package from
+the same release carries the manifest-correct file. The image builder uses the
+verified copy, but the ICU failure was the kernel mapping bug above.
 
 ## Layers Denial brings to the table
 

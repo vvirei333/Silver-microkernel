@@ -511,6 +511,13 @@ pub(super) struct MmapRegion {
     pub(super) file_may_write: bool,
 }
 
+/// End of the device/DMA window reserved above `USER_MMAP_VA`. Generic
+/// mappings must never be placed inside it; the device mapper owns those PTEs
+/// and does not record them in `mmap_regions`.
+fn mmio_window_end() -> usize {
+    mmu::USER_MMIO_VA.saturating_add(mmu::USER_DMA_MAX_SIZE)
+}
+
 impl MmapRegion {
     fn base_key_range(&self, start: u32, count: u32) -> (u32, u32) {
         let first = self.base_bias.saturating_add(start);
@@ -1455,6 +1462,14 @@ impl Task {
         let Some(end) = address.checked_add(length) else {
             return false;
         };
+        // The MMIO/DMA window is owned by the device-mapping allocator and is
+        // not part of `mmap_regions`. A generic mapping here would alias a
+        // shared scanout/DMA frame: the PTE already exists, so the first read
+        // would see device pixels instead of file data (and a write would
+        // corrupt the device buffer).
+        if address < mmio_window_end() && end > mmu::USER_MMIO_VA {
+            return false;
+        }
         self.mmap_regions.iter().all(|region| {
             let region_end = region
                 .virtual_address
@@ -1495,6 +1510,11 @@ impl Task {
                 if end > mmu::USER_MMAP_MAX_VA {
                     return None;
                 }
+                if address < mmio_window_end() && end > mmu::USER_MMIO_VA {
+                    // Never replace a device/DMA mapping; `munmap_range`
+                    // tracks only generic regions and would leave the PTE.
+                    return None;
+                }
                 // Linux `MAP_FIXED` replaces whatever was mapped in the range.
                 // The dynamic loader relies on this after reserving a whole
                 // library span with `PROT_NONE` and mapping each segment over
@@ -1504,15 +1524,31 @@ impl Task {
                 }
                 (address, page_count)
             }
-            None => silver_microkernel::mmap_place(
-                length,
-                mmu::USER_MMAP_VA,
-                mmu::USER_MMAP_MAX_VA,
-                PAGE_SIZE,
-                self.mmap_regions
-                    .iter()
-                    .map(|region| (region.virtual_address, region.page_count)),
-            )?,
+            None => {
+                // Skip the MMIO/DMA window: first-fit below it, then above.
+                // A single call over the whole range could place a mapping on
+                // top of a scanout buffer that `mmap_regions` does not track.
+                let mut regions = || {
+                    self.mmap_regions
+                        .iter()
+                        .map(|region| (region.virtual_address, region.page_count))
+                };
+                let below = silver_microkernel::mmap_place(
+                    length,
+                    mmu::USER_MMAP_VA,
+                    mmu::USER_MMIO_VA,
+                    PAGE_SIZE,
+                    regions(),
+                );
+                let above = silver_microkernel::mmap_place(
+                    length,
+                    mmio_window_end(),
+                    mmu::USER_MMAP_MAX_VA,
+                    PAGE_SIZE,
+                    regions(),
+                );
+                below.or(above)?
+            }
         };
 
         if self.mmap_regions.len() >= MAX_MMAP_REGIONS {
@@ -2874,7 +2910,10 @@ impl Task {
         let Some(extra_span) = extra_pages.checked_mul(PAGE_SIZE) else {
             return false;
         };
-        if !self.range_is_free(end, extra_span) {
+        let Some(new_end) = end.checked_add(extra_span) else {
+            return false;
+        };
+        if new_end > mmu::USER_MMAP_MAX_VA || !self.range_is_free(end, extra_span) {
             return false;
         }
         if !silver_microkernel::mmap_quota_ok(

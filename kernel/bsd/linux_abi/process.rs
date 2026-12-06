@@ -839,3 +839,24 @@ pub(super) fn linux_getresgid(pointer: u64) -> u64 {
 pub(super) fn linux_setgroups(size: u64) -> u64 {
     if size == 0 { 0 } else { errno(EPERM) }
 }
+
+/// `prctl(2)`. Metadata options stay permissive no-ops, but seccomp must not
+/// claim success: a caller that installs a seccomp filter and then trusts it
+/// would run with no filter at all. Report ENOSYS and a disabled mode instead.
+pub(super) fn linux_prctl(option: u64, argument: u64) -> u64 {
+    const GET_SECCOMP: u64 = 21;
+    const SET_SECCOMP: u64 = 22;
+    match option {
+        SET_SECCOMP => errno(ENOSYS),
+        GET_SECCOMP => {
+            if argument == 0 {
+                return errno(EFAULT);
+            }
+            match user_memory::copy_to_user(&0_u32.to_le_bytes(), argument) {
+                Ok(()) => 0,
+                Err(_) => errno(EFAULT),
+            }
+        }
+        _ => 0,
+    }
+}

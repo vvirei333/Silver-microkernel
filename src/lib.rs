@@ -315,6 +315,13 @@ where
     let mut cursor = min_va;
     for (virtual_address, region_pages) in regions {
         let region_end = virtual_address.checked_add(region_pages.checked_mul(page_size)?)?;
+        // A region entirely below the requested window (for example a giant
+        // mapping that made a first call fail) must not drag the cursor below
+        // `min_va`. That let a two-window caller place a mapping back inside
+        // the window it was trying to avoid.
+        if region_end <= cursor {
+            continue;
+        }
         if cursor.checked_add(span)? <= virtual_address {
             break;
         }
@@ -615,6 +622,14 @@ mod tests {
         let existing = [(MIN_VA, 8)];
         let placed = mmap_place(8 * PAGE, MIN_VA, MAX_VA, PAGE, regions(&existing));
         assert_eq!(placed, Some((MIN_VA + 8 * PAGE, 8)));
+    }
+
+    #[test]
+    fn mmap_place_ignores_regions_below_min_va() {
+        // One mapping ends below the requested window. The old cursor update
+        // returned that end address (< min_va) instead of the window start.
+        let placed = mmap_place(PAGE, 0x1_0000, 0x4_0000, PAGE, regions(&[(0, 4)]));
+        assert_eq!(placed, Some((0x1_0000, 1)));
     }
 
     #[test]

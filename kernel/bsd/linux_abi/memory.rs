@@ -529,3 +529,15 @@ pub(super) fn linux_munmap(address: u64, length: u64) -> u64 {
         errno(EINVAL)
     }
 }
+
+/// `madvise(2)`. Most advice is a performance hint we can ignore, but
+/// `MADV_WIPEONFORK` is a security promise: a child would receive the
+/// parent's pages. Report it as unsupported instead of silently not wiping.
+pub(super) fn linux_madvise(advice: u64) -> u64 {
+    const MADV_WIPEONFORK: u64 = 18;
+    if advice == MADV_WIPEONFORK {
+        errno(ENOSYS)
+    } else {
+        0
+    }
+}
