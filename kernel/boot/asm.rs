@@ -15,18 +15,22 @@
 const FOG_BUILD_FLAG: u32 = if cfg!(feature = "fog") { 1 } else { 0 };
 #[cfg(all(not(feature = "std"), target_arch = "aarch64"))]
 const FOG_RELOC_FLAG: u32 = if cfg!(feature = "fog-reloc") { 1 } else { 0 };
+#[cfg(all(not(feature = "std"), target_arch = "aarch64"))]
+const CROSVM_FLAG: u32 = if cfg!(feature = "crosvm") { 1 } else { 0 };
 
 #[cfg(all(not(feature = "std"), target_arch = "aarch64"))]
 core::arch::global_asm!(
     r#"
     .set FOG_BUILD, {fog_build}
     .set FOG_RELOC, {fog_reloc}
+    .set CROSVM, {crosvm}
     // The boot-stub paint ladder is gone with the graphics subsystem; the
     // flag stays so the historical `.if FOG_PAINT` blocks assemble away.
     .set FOG_PAINT, 0
 "#,
     fog_build = const FOG_BUILD_FLAG,
     fog_reloc = const FOG_RELOC_FLAG,
+    crosvm = const CROSVM_FLAG,
 );
 
 #[cfg(all(not(feature = "std"), target_arch = "aarch64"))]
@@ -147,6 +151,15 @@ _start:
     ic iallu
     dsb sy
     isb
+
+    // Diagnostics for the host-emulated guest: one byte to the NS16550A at
+    // 0x3f8 proves the payload was entered and the MMU-off path completed.
+    // Never assembled into a real-device image.
+.if CROSVM
+    ldr x20, =0x3f8
+    mov w21, #0x41                  // 'A' entry reached
+    strb w21, [x20]
+.endif
 
     // --- FOG: check the placement, relocate only when explicitly enabled --
     // ABL chooses the placement; the linker chooses the address all absolute
@@ -466,6 +479,11 @@ _start:
     mov x24, #1                     // diagnosed and parked after the record
 .endif
 .Lfog_at_link:
+.if CROSVM
+    ldr x20, =0x3f8
+    mov w21, #0x42                  // 'B' placement policy passed
+    strb w21, [x20]
+.endif
 .if FOG_PAINT
     // Blue: the placement policy passed (at-link or the checked copy ran).
     FOG_FILL 0x5C000000, 0x5C800000, 0x00FF, 0xFF00
@@ -513,6 +531,11 @@ _start:
 .Lfog_diag_done:
 .endif
 .endif
+.if CROSVM
+    ldr x20, =0x3f8
+    mov w21, #0x43                  // 'C' stack/cache/mmu path begins
+    strb w21, [x20]
+.endif
 
     // --- Kimi steps 2-4: stack, image_size, full-image cache flush ---------
     // The final kernel stack lives in the image's NOLOAD .stack section,
@@ -538,6 +561,11 @@ _start:
     ic iallu
     dsb sy
     isb
+.if CROSVM
+    ldr x20, =0x3f8
+    mov w21, #0x44                  // 'D' image clean + icache done
+    strb w21, [x20]
+.endif
 
     mrs x2, CurrentEL
     lsr x2, x2, #2
@@ -604,6 +632,11 @@ _start:
     mov x2, #0x300000
     msr cpacr_el1, x2
     isb
+.if CROSVM
+    ldr x20, =0x3f8
+    mov w21, #0x46                  // 'F' EL normalized, before BSS
+    strb w21, [x20]
+.endif
 
     // Zero .bss through the low physical alias. The boot/final page tables
     // live there too; no Rust code may run before the high map is active.
@@ -619,6 +652,11 @@ _start:
     cmp x3, x4
     b.lo 2b
 3:
+.if CROSVM
+    ldr x20, =0x3f8
+    mov w21, #0x47                  // 'G' BSS zeroed
+    strb w21, [x20]
+.endif
     // TABLES layout (see mmu.rs):
     //   +0     low TTBR0 L0 (identity map during this boot stub only)
     //   +4096  high TTBR1 L0
@@ -686,21 +724,40 @@ _start:
     orr x0, x0, #(1 << 26)
     msr sctlr_el1, x0
     isb
+.if CROSVM
+    ldr x20, =0x3f8
+    mov w21, #0x4A                  // 'J' MMU enabled (low alias live)
+    strb w21, [x20]
+.endif
     tlbi vmalle1
     dsb ish
     isb
-
+.if CROSVM
+    ldr x20, =0x3f8
+    mov w21, #0x4B                  // 'K' TLB flushed
+    strb w21, [x20]
+.endif
 
     // The identity alias is still live here, so the next fetch is safe.
     // Jump to the linked high PC and never execute kernel code low again.
     ldr x0, =8f
     br x0
 8:
+.if CROSVM
+    ldr x20, =0x3f8
+    mov w21, #0x48                  // 'H' high alias reached
+    strb w21, [x20]
+.endif
     ldr x0, =__stack_top
     mov sp, x0
     ldr x1, =exception_vectors
     msr vbar_el1, x1
     isb
+.if CROSVM
+    ldr x20, =0x3f8
+    mov w21, #0x49                  // 'I' vectors installed, entering Rust
+    strb w21, [x20]
+.endif
     bl kernel_main
 1:
     wfe

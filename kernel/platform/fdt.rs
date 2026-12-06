@@ -102,6 +102,8 @@ pub enum UartKind {
     Geni,
     /// ARM PL011 (QEMU `virt`).
     Pl011,
+    /// NS16550A and compatibles (crosvm `hardware=serial`).
+    Ns16550,
 }
 
 /// The information the kernel needs from one UART node.
@@ -1590,9 +1592,14 @@ impl<'a> Visitor<'a> for UartFinder {
                     } else if text == "qcom,geni-uart" {
                         state.is_uart = true;
                         state.kind = Some(UartKind::Geni);
-                    } else if text == "arm,pl011" {
+                    } else if text == "arm,pl011" || text == "arm,sbsa-uart" {
+                        // crosvm's virtio/Gunyah FDT advertises the SBSA UART,
+                        // which is a PL011 subset on the same MMIO layout.
                         state.is_uart = true;
                         state.kind = Some(UartKind::Pl011);
+                    } else if text == "ns16550a" || text == "ns16550" || text == "ns8250" {
+                        state.is_uart = true;
+                        state.kind = Some(UartKind::Ns16550);
                     }
                 }
             }
@@ -1871,8 +1878,10 @@ impl<'a, 'o> Visitor<'a> for DriverFinder<'o> {
             "compatible" => {
                 let mut rest = value;
                 while let Some(text) = next_string(&mut rest) {
-                    if text == "arm,pl011" {
+                    if text == "arm,pl011" || text == "arm,sbsa-uart" {
                         state.kind = Some(DriverKind::Pl011);
+                    } else if text == "ns16550a" || text == "ns16550" || text == "ns8250" {
+                        state.kind = Some(DriverKind::Ns16550);
                     } else if text == "qcom,geni-uart" || text == "qcom,geni-debug-uart" {
                         state.kind = Some(DriverKind::GeniUart);
                     }

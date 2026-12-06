@@ -42,6 +42,9 @@ fog = []
 # the high DRAM window and the tree-provided GICv3/UART. Implies `fog` so the
 # probe/ramoops machinery is shared.
 kirby = ["fog"]
+# Host-emulated crosvm guest (Gunyah): early NS16550A console at 0x3f8 and
+# entry markers, used to bring the kernel up before its own FDT is trusted.
+crosvm = []
 # Bisect switch: ignore the live tree's framebuffer description and use the
 # built-in SM6225 panel. Only for diagnosing a tree-described panel.
 fog-panel-builtin = ["fog"]

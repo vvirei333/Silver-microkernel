@@ -27,7 +27,11 @@ pub fn init(dtb: Option<&[u8]>) -> bool {
         .and_then(|tree| tree.first_enabled_reg("arm,pl031"))
         .map(|region| region.start as usize)
         .or_else(|| {
-            (crate::platform::detect() == crate::platform::Kind::Qemu).then_some(0x0901_0000)
+            // crosvm does not create the PL031 unless asked, so the QEMU
+            // address is not a safe fallback there.
+            (!cfg!(feature = "crosvm")
+                && crate::platform::detect() == crate::platform::Kind::Qemu)
+                .then_some(0x0901_0000)
         });
     let Some(base) = base else {
         return false;

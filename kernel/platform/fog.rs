@@ -237,18 +237,26 @@ pub fn probe(params: &BootParams) -> FogInfo {
             .iter()
             .any(|needle| compatible_has(all_compatible, needle));
     if !is_fog && !is_kirby {
-        // A live tree that names another machine must not fall back to the
-        // MIDR guess: Kryo parts can share Cortex part numbers, and treating
-        // one as QEMU would route MMIO to the wrong UART/GIC.
-        crate::platform::force(crate::platform::Kind::Unknown);
-        set_info(result);
-        return result;
-    }
-    crate::platform::force(if is_kirby {
-        crate::platform::Kind::Kirby
+        if cfg!(feature = "crosvm") {
+            // Host-emulated guest: the tree is the authority. Everything the
+            // kernel needs (memory, UART, GICv3, timer) is read from it below,
+            // so an unknown root compatible is not a reason to stop.
+            crate::platform::force(crate::platform::Kind::Qemu);
+        } else {
+            // A live tree that names another machine must not fall back to the
+            // MIDR guess: Kryo parts can share Cortex part numbers, and
+            // treating one as QEMU would route MMIO to the wrong UART/GIC.
+            crate::platform::force(crate::platform::Kind::Unknown);
+            set_info(result);
+            return result;
+        }
     } else {
-        crate::platform::Kind::Fog
-    });
+        crate::platform::force(if is_kirby {
+            crate::platform::Kind::Kirby
+        } else {
+            crate::platform::Kind::Fog
+        });
+    }
 
     if let Some(model) = tree.root_model() {
         copy_str(&mut result.model, &mut result.model_len, model);
@@ -583,6 +591,7 @@ pub fn log_banner(params: &BootParams, info: &FogInfo) {
         console(match info.uart_kind {
             crate::fdt::UartKind::Geni => " kind=geni",
             crate::fdt::UartKind::Pl011 => " kind=pl011",
+            crate::fdt::UartKind::Ns16550 => " kind=ns16550",
         });
         console("\r\n");
     } else {

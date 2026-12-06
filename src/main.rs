@@ -130,6 +130,8 @@ mod pci_boot;
 #[cfg(not(feature = "std"))]
 #[path = "../drivers/serial/pl011.rs"]
 mod pl011;
+#[path = "../drivers/serial/ns16550.rs"]
+mod ns16550;
 #[cfg(not(feature = "std"))]
 #[path = "../kernel/platform/platform.rs"]
 mod platform;
@@ -229,9 +231,45 @@ compile_error!("Features 'std' and 'no_std' are mutually exclusive");
 #[cfg(all(not(feature = "std"), not(target_arch = "aarch64")))]
 compile_error!("The bare-metal kernel currently supports only AArch64");
 
+#[cfg(all(not(feature = "std"), feature = "crosvm"))]
+fn crosvm_hex(mut value: u64) {
+    crate::ns16550::write_str("0x");
+    let mut digits = [b'0'; 16];
+    for index in (0..16).rev() {
+        let nibble = (value & 0xF) as u8;
+        digits[index] = if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 };
+        value >>= 4;
+    }
+    for digit in digits {
+        crate::ns16550::write_byte(digit);
+    }
+}
+
 #[cfg(not(feature = "std"))]
 #[no_mangle]
 pub extern "C" fn kernel_main() -> ! {
+    // Host-emulated guest: bind the NS16550A before anything can fail, so a
+    // boot problem is visible on the serial line instead of silence.
+    #[cfg(feature = "crosvm")]
+    {
+        crate::ns16550::init_at(0x3f8);
+        crate::ns16550::write_str("\r\nE[werewolf] crosvm early console\r\n");
+        let params = crate::boot::get().unwrap_or(crate::boot::BootParams::zero());
+        crate::ns16550::write_str("dtb=");
+        crosvm_hex(params.dtb_pa);
+        crate::ns16550::write_str(" size=");
+        crosvm_hex(params.dtb_size);
+        crate::ns16550::write_str(" el=");
+        crosvm_hex(params.entry_el);
+        if params.dtb_pa != 0 {
+            crate::ns16550::write_str(" peek=");
+            let pointer = crate::memory::phys_to_virt(params.dtb_pa as usize) as *const u8;
+            let first = unsafe { core::ptr::read_volatile(pointer) };
+            crosvm_hex(first as u64);
+        }
+        crate::ns16550::write_str("\r\n");
+    }
+
     // Uptime starts at kernel entry, not at the late timer init. The system
     // counter is already running from firmware, so capture it before any
     // storage/seed work that can take tens of seconds.
@@ -249,6 +287,28 @@ pub extern "C" fn kernel_main() -> ! {
     let boot_params = boot::get().unwrap_or(boot::BootParams::zero());
     #[cfg(feature = "fog")]
     let fog_info = fog::probe(&boot_params);
+    #[cfg(feature = "crosvm")]
+    {
+        crate::ns16550::write_str("fog valid=");
+        crosvm_hex(if fog_info.valid { 1 } else { 0 });
+        crate::ns16550::write_str(" mem=");
+        crosvm_hex(fog_info.memory.start as u64);
+        crate::ns16550::write_str("..");
+        crosvm_hex(fog_info.memory.end as u64);
+        crate::ns16550::write_str(" uart=");
+        crosvm_hex(fog_info.uart_pa);
+        crate::ns16550::write_str(" gic3=");
+        crosvm_hex(if fog_info.gic_v3 { 1 } else { 0 });
+        crate::ns16550::write_str(" gicn=");
+        crosvm_hex(if fog_info.gic_present { 1 } else { 0 });
+        crate::ns16550::write_str(" kind=");
+        crosvm_hex(match fog_info.uart_kind {
+            crate::fdt::UartKind::Geni => 1,
+            crate::fdt::UartKind::Pl011 => 2,
+            crate::fdt::UartKind::Ns16550 => 3,
+        });
+        crate::ns16550::write_str("\r\n");
+    }
     #[cfg(feature = "fog")]
     if fog_info.valid {
         memory::set_fog_available(fog_info.memory.start as usize, fog_info.memory.end as usize);
@@ -309,10 +369,15 @@ pub extern "C" fn kernel_main() -> ! {
                     );
                     return None;
                 }
-                console::write_str(
-                    "PANEL: tree has no framebuffer, using built-in SM6225 panel\r\n",
-                );
-                Some(silver_microkernel::simplefb::FOG_PANEL)
+                if cfg!(feature = "crosvm") {
+                    console::write_str("PANEL: no framebuffer node, display left off\r\n");
+                    None
+                } else {
+                    console::write_str(
+                        "PANEL: tree has no framebuffer, using built-in SM6225 panel\r\n",
+                    );
+                    Some(silver_microkernel::simplefb::FOG_PANEL)
+                }
             });
         if let Some(panel) = panel {
             crate::display::set_panel(panel);

@@ -53,6 +53,7 @@ static UART_CLK: AtomicU32 = AtomicU32::new(0);
 
 const UART_KIND_PL011: u8 = 1;
 const UART_KIND_GENI: u8 = 2;
+const UART_KIND_NS16550: u8 = 3;
 
 /// GIC distributor base/size bound from the live tree (0 when absent).
 static GIC_BASE: AtomicU64 = AtomicU64::new(0);
@@ -108,6 +109,7 @@ pub fn init(dtb: Option<&[u8]>) {
             match node.kind {
                 DriverKind::Pl011 => UART_KIND_PL011,
                 DriverKind::GeniUart => UART_KIND_GENI,
+                DriverKind::Ns16550 => UART_KIND_NS16550,
             },
             Ordering::Release,
         );
@@ -171,6 +173,7 @@ pub fn dtb_uart_node() -> Option<(DriverKind, Range, Option<u32>)> {
     let kind = match UART_KIND.load(Ordering::Acquire) {
         UART_KIND_PL011 => DriverKind::Pl011,
         UART_KIND_GENI => DriverKind::GeniUart,
+        UART_KIND_NS16550 => DriverKind::Ns16550,
         _ => return None,
     };
     let irq = UART_IRQ.load(Ordering::Acquire);
