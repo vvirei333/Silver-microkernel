@@ -236,7 +236,7 @@ python3 scripts/sfs_inject.py "$IMAGE" build/drmtest.elf drmtest
 python3 scripts/sfs_inject.py "$IMAGE" build/rendertest.elf rendertest
 python3 scripts/sfs_inject.py "$IMAGE" build/wayland_info.elf linux-wlinfo
 python3 scripts/sfs_inject.py "$IMAGE" build/dbus.elf linux-dbus
-if [ -f build/glibtest ]; then
+if [ -f build/glibtest ] && [ -f build/giotest ]; then
     for library in libglib-2.0.so.0 libgobject-2.0.so.0 libpcre2-8.so.0 \
                    libgio-2.0.so.0 libgmodule-2.0.so.0 libz.so.1 \
                    libmount.so.1 libblkid.so.1 libsystemd.so.0 libgcc_s.so.1; do
