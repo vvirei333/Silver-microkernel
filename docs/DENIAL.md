@@ -108,6 +108,14 @@ Evidence: stock engine boot log reaches
 `screendump` at 1280x832 has 25 094 non-black pixels (2.36%) and 928 colours
 (`docs/denial-first-frame.png`). No engine patch is shipped or needed anymore.
 
+Input is wired end to end: with `virtio-keyboard-pci` + `virtio-tablet-pci`,
+deniald opens `event0`/`event1`, and injecting digits plus an upward swipe
+after the libinput backend is up (about 30 s after the frame marker) changes a
+24x28 region at the bottom centre of the screenshot (381 pixels). The same
+Denial image passes the standalone evdev probe (`input ok`), so QEMU injection
+and the kernel input path are both proven; longer swipe/key sequences are the
+next UI test.
+
 Package note: the aarch64 0.6.14 engine tarball ships an `icudtl.dat` whose
 SHA-256 differs from its own manifest (`325a8606…`); the x86_64 package from
 the same release carries the manifest-correct file. The image builder uses the

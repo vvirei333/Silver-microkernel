@@ -103,7 +103,7 @@ def main() -> int:
     parser.add_argument("--qmp-port", type=int, default=4583)
     parser.add_argument("--timeout", type=float, default=220.0)
     parser.add_argument("--min-diff", type=int, default=100)
-    parser.add_argument("--settle", type=float, default=12.0,
+    parser.add_argument("--settle", type=float, default=30.0,
                         help="seconds to wait after the frame marker before the first shot")
     parser.add_argument("--before", type=Path, default=Path("/tmp/opencode/denial-input-before.ppm"))
     parser.add_argument("--after", type=Path, default=Path("/tmp/opencode/denial-input-after.ppm"))
