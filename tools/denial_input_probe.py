@@ -104,7 +104,9 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=220.0)
     parser.add_argument("--min-diff", type=int, default=100)
     parser.add_argument("--settle", type=float, default=30.0,
-                        help="seconds to wait after the frame marker before the first shot")
+                        help="minimum seconds to wait after the frame marker")
+    parser.add_argument("--input-timeout", type=float, default=75.0,
+                        help="max seconds to wait for deniald's input stack")
     parser.add_argument("--before", type=Path, default=Path("/tmp/opencode/denial-input-before.ppm"))
     parser.add_argument("--after", type=Path, default=Path("/tmp/opencode/denial-input-after.ppm"))
     parser.add_argument("--serial-log", type=Path,
@@ -161,7 +163,21 @@ def main() -> int:
             print(log.decode("utf-8", "replace")[-4000:])
             return 1
         print("UI marker hit", flush=True)
-        time.sleep(args.settle)
+        # The frame marker can precede libinput startup by tens of seconds.
+        # Wait for the compositor's keyboard backend, bounded, so a slow boot
+        # is not mistaken for "input does not work". Always keep the minimum
+        # settle too.
+        marker_time = time.time()
+        while time.time() - marker_time < args.input_timeout:
+            if b"keyboard" in log and time.time() - marker_time >= args.settle:
+                break
+            try:
+                log.extend(serial.recv(65536))
+            except socket.timeout:
+                pass
+        # Give the seat one more scheduling pass to register the devices.
+        time.sleep(3.0)
+        print(f"input wait {time.time() - marker_time:.0f}s", flush=True)
 
         monitor = connect(args.monitor_port)
         time.sleep(0.3)

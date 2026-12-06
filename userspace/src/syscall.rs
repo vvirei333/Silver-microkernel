@@ -121,6 +121,8 @@ pub const CAP_KILL: u32 = 1 << 0;
 pub const CAP_WAIT: u32 = 1 << 1;
 /// Map a physical range the owner consented to share; region-scoped.
 pub const CAP_DMA_SHARE: u32 = 1 << 10;
+/// Open the active seat's display/input nodes; apps get fds over SCM_RIGHTS.
+pub const CAP_SEAT: u32 = 1 << 11;
 pub const OPEN_READ: u64 = 0;
 pub const OPEN_WRITE: u64 = 1;
 pub const OPEN_APPEND: u64 = 2;

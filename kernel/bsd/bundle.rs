@@ -7,6 +7,7 @@
 //! * `quota=<blocks>:<inodes>` — hard limit for that subtree.
 //! * `sha256=<64 hex>` — digest of the exact ELF bytes.
 //! * `sig=<128 hex>` — Ed25519 signature over that digest.
+//! * `seat=1` — the bundle may open the active seat's display/input nodes.
 //!
 //! Parsing is deliberately forgiving for unknown lines (forward compatibility)
 //! but fail-closed for policy mistakes: a quota without a write prefix is
@@ -20,6 +21,10 @@ pub struct BundlePolicy {
     pub quota: Option<(u32, u32)>,
     pub hash: Option<[u8; 32]>,
     pub signature: Option<[u8; 64]>,
+    /// The bundle may own the active seat: open the compositor's display and
+    /// input nodes. Only honoured for a manifest the image builder installed;
+    /// apps receive device fds over `SCM_RIGHTS` instead.
+    pub seat: bool,
     /// A recognised directive was malformed. The bundle is refused rather
     /// than silently dropping the constraint (a bad `quota=` must never turn
     /// into an unbounded app).
@@ -75,6 +80,14 @@ pub fn parse_manifest(text: &str) -> BundlePolicy {
             match bundle_sig::parse_signature(signature.trim()) {
                 Some(bytes) => policy.signature = Some(bytes),
                 None => policy.invalid = true,
+            }
+            continue;
+        }
+        if let Some(seat) = line.strip_prefix("seat=") {
+            match seat.trim() {
+                "1" | "true" | "yes" => policy.seat = true,
+                "0" | "false" | "no" => policy.seat = false,
+                _ => policy.invalid = true,
             }
             continue;
         }
@@ -258,6 +271,15 @@ mod tests {
             verify(b"elf", &BundlePolicy::default(), Some(key)),
             Err(VerifyError::MissingDigest)
         );
+    }
+
+    #[test]
+    fn seat_is_explicit_and_fail_closed() {
+        assert!(parse_manifest("seat=1\n").seat);
+        assert!(parse_manifest("seat=true\n").seat);
+        assert!(!parse_manifest("seat=0\n").seat);
+        assert!(!parse_manifest("write=/sfs/demo\n").seat);
+        assert!(parse_manifest("seat=maybe\n").invalid);
     }
 
     #[test]

@@ -10,6 +10,7 @@
 //! The per-task stack copy is what makes eret land back in the right task.
 
 use alloc::{format, vec, vec::Vec};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use silver_microkernel::mem_policy;
 
@@ -147,6 +148,29 @@ const EXEC_FILE_LIMIT: usize = 32 * 1024 * 1024;
 /// (`linux_elf::MAX_IMAGE_PAGES`), not a transient heap buffer.
 #[cfg(feature = "linux-abi")]
 const LINUX_EXEC_LIMIT: usize = 32 * 1024 * 1024;
+
+/// Only one bundle verification reads an ELF into the kernel heap at a time.
+/// Each buffer is up to 32 MiB; letting every CPU start one concurrently is
+/// a cheap way to exhaust the allocator from EL0. A spawn that finds the gate
+/// busy fails and can be retried instead of queueing unbounded work.
+static BUNDLE_VERIFY_BUSY: AtomicBool = AtomicBool::new(false);
+
+struct BundleVerifyGuard;
+
+impl BundleVerifyGuard {
+    fn acquire() -> Option<Self> {
+        BUNDLE_VERIFY_BUSY
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for BundleVerifyGuard {
+    fn drop(&mut self) {
+        BUNDLE_VERIFY_BUSY.store(false, Ordering::Release);
+    }
+}
 /// Upper bound on a versioned spawn-arguments block copied from userspace.
 const SPAWN_ARGS_LIMIT: usize = 4096;
 
@@ -720,7 +744,7 @@ fn sys_spawn_with_argsv(program: u64, argument: u64, block_ptr: u64, block_len: 
 /// Bundle manifest: `write=<absolute prefix>` (one directive per line, `#`
 /// starts a comment). It grants a dynamic ELF a path-scoped write window when
 /// it has no global `CAP_FS_WRITE`.
-fn bundle_write_scope(cwd: &str, elf_path: &str) -> silver_microkernel::bundle::BundlePolicy {
+pub(crate) fn bundle_policy(cwd: &str, elf_path: &str) -> silver_microkernel::bundle::BundlePolicy {
     const MANIFEST_MAX: usize = 512;
     let none = silver_microkernel::bundle::BundlePolicy::default();
     if elf_path.len() + ".manifest".len() > vfs::MAX_PATH_LEN {
@@ -767,7 +791,7 @@ fn sys_spawn_path(path_ptr: u64) -> u64 {
             Ok(image) => image,
             Err(_) => return SYSCALL_ERROR,
         };
-        let policy = bundle_write_scope(&cwd, path);
+        let policy = bundle_policy(&cwd, path);
         // Integrity first, then authenticity. A keyed build requires both;
         // an unkeyed build accepts integrity-only bundles but refuses any
         // manifest that claims a signature it cannot check.
@@ -800,12 +824,14 @@ fn sys_spawn_linux_path(path_ptr: u64) -> u64 {
         // The same bundle policy applies. A plain ELF has no digest, so its
         // bytes never need to be materialised; only a manifest that actually
         // claims a digest makes us read the file for verification.
-        let policy = bundle_write_scope(&cwd, path);
+        let policy = bundle_policy(&cwd, path);
         let verdict = if policy.hash.is_some() || policy.signature.is_some() {
-            if length > vfs::MAX_FILE_BYTES {
+            // One verification buffer at a time bounds the transient kernel
+            // heap to `LINUX_EXEC_LIMIT`, regardless of concurrent spawns.
+            let Some(_guard) = BundleVerifyGuard::acquire() else {
                 return SYSCALL_ERROR;
-            }
-            let Ok(bytes) = vfs::read_file_limit(&cwd, path, vfs::MAX_FILE_BYTES) else {
+            };
+            let Ok(bytes) = vfs::read_file_limit(&cwd, path, LINUX_EXEC_LIMIT) else {
                 return SYSCALL_ERROR;
             };
             silver_microkernel::bundle::verify(
@@ -865,8 +891,15 @@ fn sys_spawn_linux_path(path_ptr: u64) -> u64 {
             // otherwise starve each other and the Init reply is never read.
             b"ASYNC_GLOBAL_EXECUTOR_THREADS=4".to_vec(),
         ];
-        scheduler::spawn_linux_elf_with_args(image, policy.write_prefix, policy.quota, argv, envp)
-            .unwrap_or(SYSCALL_ERROR)
+        scheduler::spawn_linux_elf_with_args(
+            image,
+            policy.write_prefix,
+            policy.quota,
+            argv,
+            envp,
+            policy.seat,
+        )
+        .unwrap_or(SYSCALL_ERROR)
     })
 }
 
@@ -1252,7 +1285,16 @@ fn with_path(path_ptr: u64, call: impl FnOnce(&str) -> u64) -> u64 {
 }
 
 fn sys_task_list(buffer_ptr: u64, capacity: u64) -> u64 {
-    let tasks = scheduler::task_infos();
+    let mut tasks = scheduler::task_infos();
+    // `argument` carries per-instance roles (and can hint at a service's
+    // internal state). Only the trusted control plane (the shell, which holds
+    // CAP_POWER) sees it; other callers still get id/state/program for driver
+    // discovery, but not the argument.
+    if !scheduler::current_task_has_rights(capability::CAP_POWER) {
+        for task in &mut tasks {
+            task.argument = 0;
+        }
+    }
     let count = tasks.len().min(capacity as usize).min(64);
     if count == 0 {
         return 0;

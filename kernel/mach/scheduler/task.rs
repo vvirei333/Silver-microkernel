@@ -920,6 +920,15 @@ pub struct Task {
     /// refused; only already-open descriptors and their rights remain.
     pub(super) cap_mode: bool,
     pub cap_table: capability::CapTable,
+    /// Owns the active seat: may open `/dev/dri/card0`, `/dev/input/event*`,
+    /// `/dev/gpufb` and `/dev/ivshmem`. Inherited by threads and forks of the
+    /// same process, re-evaluated from the bundle manifest on every exec.
+    pub(super) seat: bool,
+    /// Holds the current console session: may write to the shared console
+    /// (fd 0/1/2 and `/dev/tty`). Set when the task is spawned with the
+    /// console handoff and inherited by its forked children, so a task that
+    /// never received the session cannot spoof shell output.
+    pub(super) console_session: bool,
     /// Path prefix this task may write under, taken from the bundle manifest.
     /// Only meaningful when the task has no global `CAP_FS_WRITE`.
     pub(super) fs_write_prefix: Option<String>,
@@ -1337,6 +1346,8 @@ impl Task {
             personality,
             cap_mode: false,
             cap_table,
+            seat: false,
+            console_session: false,
             bound_irq: None,
             irq_pending: false,
             arguments,

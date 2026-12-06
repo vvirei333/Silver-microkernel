@@ -5,7 +5,7 @@ dispatch, capabilities, Linux ABI (memory, fds, signals, sockets), DRM/input
 ioctls, VFS/SFS, IPC, console and the boot/loader boundary. Read-only review
 plus fixes for the issues marked **FIXED**.
 
-Verification: `cargo test --lib` (290 tests), release build
+Verification: `cargo test --lib` (291 tests), release build
 `no_std,linux-abi,linux-abi-trace`, and the Denial/`disk.img` QEMU runs noted
 per finding. This document does not claim a formal proof; it is a code review
 with reproducible evidence.
@@ -17,13 +17,13 @@ with reproducible evidence.
 | K1 | High | **FIXED** | Generic `mmap` could be placed inside the MMIO/DMA window (device PTEs are not in `mmap_regions`); a file mapping then read scanout pixels instead of file data. `mmap_place` also let a region below `min_va` drag the cursor backwards, re-creating the overlap in the second window. |
 | K2 | High | **FIXED** | DRM atomic commit had an unbounded `count_objs` loop and re-read the user property arrays between validation and apply (TOCTOU). |
 | K3 | High | **FIXED** | `SYS_CONSOLE_SET` authorized on a spawn handle (CAP_ALL), so any task could spawn a helper and hand it the system console. |
-| K4 | High | **PARTIAL** | Linux device nodes are still world-open (`/dev/dri/card0`, `renderD128`, `/dev/input/event*`, `/dev/gpufb`, `/dev/ivshmem`). DRM dumb buffers and GPU BOs now carry a thread-group owner and only the owner (or an explicit GEM/PRIME share) can map, scan out, export or destroy them; path-open gating and syncobj ownership remain open. |
-| K5 | Medium | **OPEN** | Linux console writes are not authorized: `write(1/2)` reaches the shared console for every task (`kd.write_user_output_shared`), so an app can spoof shell/kernel output. |
+| K4 | High | **FIXED** | Device nodes are seat-gated: `/dev/dri/card0`, `/dev/input/event*`, `/dev/gpufb` and `/dev/ivshmem` open only for a bundle whose manifest says `seat=1`. DRM dumb buffers and GPU BOs also carry a thread-group owner, so a handle cannot be mapped or scanned out by another client. `renderD128` stays app-facing; apps receive device fds over the existing `SCM_RIGHTS` path. Syncobj handles remain global (minor). |
+| K5 | Medium | **FIXED** | Console writes and `/dev/tty*` opens now require a console session. The session is granted by the foreground handoff, inherited by fork/threads and preserved by exec, so test/init output still works while an unrelated app cannot spoof the shell stream. |
 | K6 | Medium | **FIXED** | `linux_mount(tmpfs|ramfs)` now requires a self `CAP_MOUNT`; synthetic `/proc`/`/sys`/... mounts remain no-ops. Denial still boots to a live frame with the check enabled. |
-| K7 | Medium | **OPEN** | All Linux tasks run as uid 0 and share `/tmp`; apps can unlink/rename each other's sockets and state. The capability model is not projected into the Linux personality yet. |
-| K8 | Low | **OPEN** | `SYS_TASK_LIST` exposes `program`/`argument` of every task to any native caller; no capability check. |
-| K9 | Low | **PARTIAL** | Unhandled DRM ioctls return `u64::MAX`, which EL0 sees as `EPERM`; `DESTROYPROPBLOB` now returns `EINVAL` for a missing blob, but unknown requests still need an `ENOTTY` mapping. |
-| K10 | Low | **OPEN** | Bundle verification reads the whole ELF (up to 8 MiB) into the kernel heap per spawn; 64 concurrent spawns can pressure the kernel allocator. |
+| K7 | Medium | **PARTIAL** | All Linux tasks still run as uid 0 and share `/tmp`, but destructive sharing is now ownership-checked: AF_UNIX pathname sockets, POSIX shm objects and RAM-VFS nodes record the creating thread group, and only that group (or `CAP_FS_WRITE`) may unlink, rename or delete them. Writing to another app's file by known path, a per-app `/tmp`, and non-root uid are still open. |
+| K8 | Low | **FIXED** | `SYS_TASK_LIST` no longer exposes `argument` (per-instance roles/state hints) to callers without `CAP_POWER`. `id`/`state`/`program` stay available for driver discovery, which the shell, net server and Wolfser need. |
+| K9 | Low | **PARTIAL** | Unknown DRM requests fall through to `ENOTTY`; a *recognised* request that fails validation still returns the `u64::MAX` sentinel, which EL0 sees as `EPERM` instead of `EINVAL`/`EFAULT`. Cosmetic errno mismatch, not a privilege boundary. |
+| K10 | Low | **FIXED** | Bundle verification holds a global one-at-a-time gate and reads at most `LINUX_EXEC_LIMIT` (32 MiB), so concurrent spawns cannot each allocate a full verification buffer. A spawn that loses the race fails cleanly and can retry. |
 | K11 | Medium | **PARTIAL** | `prctl(PR_SET_SECCOMP)` now returns `ENOSYS`, `GET_SECCOMP` reports disabled, and `madvise(MADV_DONTFORK|MADV_WIPEONFORK)` returns `ENOSYS` instead of pretending to protect child pages. `MADV_DONTDUMP` is still a no-op (the kernel has no core-dump path). |
 
 ## K1 — mmap vs MMIO/DMA window (fixed)
@@ -83,20 +83,43 @@ SFS read-path check and without a capability check. Layer 1 is now in place:
   receiver can use the handle it was given. Only the owner may destroy it.
 
 This stops a client from mapping or scanning out another client's buffer by
-guessing a handle. Still open: `/dev/input` and `/dev/gpufb` are world-open
-(keylogging / screen read and overwrite), card0 open is not seat-gated, and
-syncobj handles are still global. Layer 2 needs a seat/session capability and
-an fd-passing path (seatd); a capability inherited through Linux fork/exec is
-not enough because apps would inherit it too.
+guessing a handle.
 
-## K5 — shared console writes (open)
+Layer 2 is now the seat. A bundle manifest may carry `seat=1`; only such a
+task may open the seat devices (card0, input events, gpufb, ivshmem):
 
-`write_user_output_shared` has no ownership check, unlike `SYS_PRINT`.
-`Target::Console` is fd 0/1/2 for every Linux task. A real fix is a
-per-session tty/console object with an owner and a write right; a short-term
-mitigation is to allow writes only from the console owner or its active
-console child. That would silence test binaries spawned by Howl unless the
-handoff is modelled, so it is deliberately not wired yet.
+- `CAP_SEAT` is a process bit, copied by fork and thread creation, and
+  **re-derived from the bundle manifest on every exec**. Exec'ing a normal app
+  drops it, so a compositor cannot hand device access to a child by `exec`.
+- Apps still get the already-open descriptor over the existing `SCM_RIGHTS`
+  path; possession of the fd is the authority, exactly like Linux.
+- The Denial image builder writes `seat=1` for `seatd`, `deniald` and the
+  `drmopen` diagnostic only.
+
+Evidence: the same evdev probe prints `input: /dev/input/event0 missing` when
+run from an image without the manifest and `input ok` with it; Denial still
+reaches a 1280x832 frame and input still reaches its UI with the gate on.
+
+Still open: syncobj handles are card-global, and the legacy `GEM_OPEN` by
+flink name is global by design (any client that knows the name can import it;
+modern stacks use PRIME). Neither lets a client read input or take over KMS
+without an fd it was given.
+
+## K5 — shared console writes (fixed)
+
+`write_user_output_shared` had no ownership check, unlike `SYS_PRINT`.
+`Target::Console` is fd 0/1/2 for every Linux task, so any task could inject
+text into the shell stream.
+
+Each task now carries `console_session`: set when it is spawned with the
+foreground console handoff, inherited by fork and `CLONE_THREAD`, and preserved
+by exec. `write(1/2)` and `open("/dev/tty*")` require it (the fd-table owner is
+checked, so worker threads share the leader's session). Tests, init and
+deniald still print because they descend from the foreground `linuxrun`;
+an unrelated app spawned without the handoff gets `EPERM`/`EACCES`.
+
+Verified by a full Denial boot: console logging, scanout and input all still
+work, and `linuxrun` tests still print their markers.
 
 ## K6 — mount table (fixed)
 
@@ -124,14 +147,36 @@ and only claim success for harmless metadata calls (`PR_SET_NAME`,
 mechanism; it needs the Denial/glibc call sites checked first because some
 libraries ignore the error and some abort.
 
+## K7 — per-app identity and writable scope (partially fixed)
+
+Every Linux task runs as uid 0 and the writable prefixes (`/tmp`,
+`/sfs/run`, `/sfs/var`, `/sfs/etc`, `/sfs/tmp`) are global. A real fix needs
+a manifest-declared app identity and a per-app writable namespace, which
+changes the Wayland rendezvous (`XDG_RUNTIME_DIR`), so it is a design task.
+
+The destructive part is closed without changing paths:
+
+- a pathname `AF_UNIX` socket records the binding thread group; `unlink`
+  removes it only for that group or a `CAP_FS_WRITE` task (the compositor's
+  Wayland socket cannot be unlinked by an app);
+- POSIX shm objects record their creator; `shm_unlink` requires the creator
+  or `CAP_FS_WRITE`;
+- RAM-VFS nodes record the creating thread group; `remove_file`,
+  `remove_directory` and `rename` require the owner or `CAP_FS_WRITE`.
+
+Still open: `getuid` is 0 for every app, an app can still open and write to a
+file another app created (by known path), and `/sfs/etc` is writable, which is
+root-equivalent on this image. Those need the identity/namespace work above.
+
 ## K8–K10 — low
 
-- `SYS_TASK_LIST` is a native observability API; require `CAP_MOUNT`/an admin
-  bit or redact `argument` for unprivileged callers.
-- Return `ENOTTY` for an unhandled DRM request and `EINVAL` for a missing
-  blob instead of encoding both as `u64::MAX`.
-- Bound concurrent bundle verification (for example a single 8 MiB scratch
-  buffer) or hash the file in 64 KiB chunks instead of reading it whole.
+- `SYS_TASK_LIST` is a native observability API; `argument` is now redacted
+  for callers without `CAP_POWER`, while `id`/`state`/`program` remain for
+  driver discovery.
+- Map recognised-but-failed DRM requests to `EINVAL`/`EFAULT` instead of the
+  `u64::MAX` sentinel (`EPERM`). Unknown requests already reach `ENOTTY`.
+- Bundle verification now holds a single global gate; chunked hashing would
+  remove even the one 32 MiB buffer.
 
 ## Verified-good areas
 
@@ -152,7 +197,7 @@ libraries ignore the error and some abort.
 
 ## Suggested order
 
-1. K4 layer 1 (per-client DRM ownership) with the Denial frame regression.
-2. K4 layer 2 (seat capability/gating) once seatd's fd path is modelled.
-3. K5 console object, K6 mount capability, K7 per-app writable scope.
-4. K8–K10 as cleanup.
+1. K7: per-app writable scope/identity in the Linux personality (all Linux
+   tasks are still uid 0 and share `/tmp`).
+2. K9 cleanup: precise DRM errno mapping.
+3. Then return to the device track (Y700 RAM-only boot).

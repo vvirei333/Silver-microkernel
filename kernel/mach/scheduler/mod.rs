@@ -2450,6 +2450,7 @@ pub fn exec_linux_current(
     image: LinuxImage,
     argv: Vec<Vec<u8>>,
     envp: Vec<Vec<u8>>,
+    seat: bool,
 ) -> Option<ExecResult> {
     let auxv = linux_auxv(AuxvImage::linux(&image));
     let mut layout = match silver_microkernel::build_linux_stack(
@@ -2548,6 +2549,9 @@ pub fn exec_linux_current(
         task.user_stack_cow.clear();
         task.linux_image = Some(image);
         task.user_image = None;
+        // The new image's bundle manifest decides the seat right: a compositor
+        // cannot pass it to an app by exec'ing it.
+        task.seat = seat;
         task.mmap_bytes = 0;
         task.signal_trampoline = None;
         task.program_break = mmu::USER_HEAP_VA;
@@ -2718,6 +2722,8 @@ pub fn fork_current_with_sp(
         parent_quota,
         parent_priority,
         parent_cap_mode,
+        parent_seat,
+        parent_console_session,
         parent_fp,
     ) = {
         let parent = manager.tasks.get(parent_index)?;
@@ -2751,6 +2757,8 @@ pub fn fork_current_with_sp(
             parent.fs_quota,
             parent.priority,
             parent.cap_mode,
+            parent.seat,
+            parent.console_session,
             // The caller is inside its own syscall, so the live file is the
             // parent's state at the `clone` call, not the older copy parked
             // in the task record.
@@ -3268,6 +3276,8 @@ pub fn fork_current_with_sp(
         personality: Personality::Linux,
         cap_mode: parent_cap_mode,
         cap_table: capability::CapTable::new(),
+        seat: parent_seat,
+        console_session: parent_console_session,
         bound_irq: None,
         irq_pending: false,
         arguments: parent_arguments,
@@ -3611,6 +3621,50 @@ pub fn enter_current_task_capability_mode() -> bool {
             task.cap_mode = true;
         })
         .is_some()
+}
+
+/// True when the running task belongs to a process that owns the active seat.
+/// Threads and forks copy the flag; `exec` re-derives it from the manifest.
+pub fn current_task_seat() -> bool {
+    current_task_mut().map_or(false, |task| task.seat)
+}
+
+/// Group-aware seat check for a specific task id. A worker thread may run the
+/// open even if its own flag was copied before the leader claimed the seat.
+pub fn task_seat_allowed(task_id: u64) -> bool {
+    scheduler_manager().map_or(false, |manager| {
+        let Some(task) = manager.tasks.iter().find(|task| task.id == task_id) else {
+            return false;
+        };
+        task.seat || manager.tasks.iter().any(|leader| leader.id == task.tgid && leader.seat)
+    })
+}
+
+/// True when a task may write the shared console: it owns it now or holds
+/// the session granted at the original foreground handoff.
+pub fn task_console_session_allowed(task_id: u64) -> bool {
+    scheduler_manager().map_or(false, |manager| {
+        let Some(task) = manager.tasks.iter().find(|task| task.id == task_id) else {
+            return false;
+        };
+        if task.owns_console || task.console_session {
+            return true;
+        }
+        manager
+            .tasks
+            .iter()
+            .any(|leader| leader.id == task.tgid && (leader.owns_console || leader.console_session))
+    })
+}
+
+/// Grants or revokes the seat right on a task. Only called from the spawn and
+/// exec paths, which derive it from the bundle manifest.
+pub fn set_task_seat(task_id: u64, seat: bool) {
+    if let Some(task) = scheduler_manager()
+        .and_then(|manager| manager.tasks.iter_mut().find(|task| task.id == task_id))
+    {
+        task.seat = seat;
+    }
 }
 
 pub fn current_task_has_rights(rights: u32) -> bool {

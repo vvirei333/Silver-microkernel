@@ -25,6 +25,13 @@ pub const CAP_FS_WRITE: u32 = 1 << 9;
 /// `SYS_DMA_GRANT_SELF` inserts it with the owner's id and `(base, size)`;
 /// a generic `SYS_CAP_GRANT` cannot delegate it.
 pub const CAP_DMA_SHARE: u32 = 1 << 10;
+/// Seat/session authority: open the display and input devices of the active
+/// seat (`/dev/dri/card0`, `/dev/input/event*`, `/dev/gpufb`, `/dev/ivshmem`).
+/// Only the session manager and the compositor hold it; apps receive the
+/// already-open descriptors over `SCM_RIGHTS`. It survives fork and threads
+/// but is re-evaluated on `exec`, so a compositor cannot hand it to a child
+/// by exec'ing it. Deliberately outside [`CAP_ALL`].
+pub const CAP_SEAT: u32 = 1 << 11;
 
 /// Rights that describe authority over a specific `target_task`. They are
 /// only meaningful together with a target and are checked with
@@ -36,7 +43,7 @@ pub const CAP_TARGET_BITS: u32 =
 /// right is held only by a self-capability (`target_task == own id`), never by
 /// a handle on another task.
 pub const CAP_GLOBAL_BITS: u32 =
-    CAP_MMIO | CAP_IRQ | CAP_PCI | CAP_MOUNT | CAP_POWER | CAP_FS_WRITE;
+    CAP_MMIO | CAP_IRQ | CAP_PCI | CAP_MOUNT | CAP_POWER | CAP_FS_WRITE | CAP_SEAT;
 
 pub const CAP_ALL: u32 = CAP_KILL
     | CAP_WAIT

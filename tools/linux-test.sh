@@ -157,6 +157,11 @@ rustc --edition 2021 --target aarch64-unknown-none -O tests/linux/input.rs \
     -o build/linux-input.elf \
     -C link-arg=-Ttests/linux/input.ld -C link-arg=--build-id=none -C panic=abort
 python3 scripts/sfs_inject.py "$IMAGE" build/linux-input.elf linux-input
+# The probe is a trusted image-installed diagnostic: grant it the seat so it
+# may open /dev/input/event*. The kernel refuses those opens to bundles whose
+# manifest does not say so.
+printf 'seat=1\n' > build/linux-input.manifest
+python3 scripts/sfs_inject.py "$IMAGE" build/linux-input.manifest linux-input.manifest
 
 # Wall clock: the PL031 epoch must reach CLOCK_REALTIME while CLOCK_MONOTONIC
 # stays relative to boot.

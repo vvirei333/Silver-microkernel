@@ -230,6 +230,9 @@ struct TimerFdState {
 /// end of each accepted-not-yet-accepted connection.
 struct ListenerState {
     path: Vec<u8>,
+    /// Thread group that bound the name; only it (or a task with
+    /// `CAP_FS_WRITE`) may unlink the pathname socket.
+    owner: u64,
     refs: usize,
     listening: bool,
     backlog: usize,
@@ -426,7 +429,7 @@ fn with_table<R>(task: u64, action: impl FnOnce(&mut Table) -> R) -> R {
 /// `open("/dev/shm/<name>")`, and wlroots 0.20 allocates its keymap and
 /// swapchain buffers this way. Names map to a shared memfd state so two
 /// opens of the same name see the same bytes until `shm_unlink`.
-static SHM_FILES: Mutex<Vec<(alloc::string::String, Arc<Mutex<MemFdState>>)>> =
+static SHM_FILES: Mutex<Vec<(alloc::string::String, Arc<Mutex<MemFdState>>, u64)>> =
     Mutex::new(Vec::new());
 
 /// Creates or opens one POSIX shm object and installs it in the fd table.
@@ -445,8 +448,8 @@ pub fn shm_open(
         let mut files = SHM_FILES.lock();
         let existing = files
             .iter()
-            .find(|(stored, _)| stored == name)
-            .map(|(_, state)| state.clone());
+            .find(|(stored, _, _)| stored == name)
+            .map(|(_, state, _)| state.clone());
         match existing {
             Some(state) => {
                 if create && exclusive {
@@ -472,7 +475,7 @@ pub fn shm_open(
                     maps: 0,
                     seals: 0,
                 }));
-                files.push((name.into(), state.clone()));
+                files.push((name.into(), state.clone(), scheduler::fd_table_owner(task)));
                 state
             }
         }
@@ -485,10 +488,15 @@ pub fn shm_unlink(name: &str) -> Result<(), u64> {
     if scheduler::current_task_capability_mode() {
         return Err(EPERM);
     }
+    let caller = scheduler::fd_table_owner(scheduler::current_task_id());
+    let privileged = scheduler::current_task_has_rights(crate::capability::CAP_FS_WRITE);
     let mut files = SHM_FILES.lock();
-    let Some(index) = files.iter().position(|(stored, _)| stored == name) else {
+    let Some(index) = files.iter().position(|(stored, _, _)| stored == name) else {
         return Err(ENOENT);
     };
+    if !privileged && files[index].2 != caller {
+        return Err(EPERM);
+    }
     files.remove(index);
     Ok(())
 }
@@ -1041,6 +1049,9 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
             }
         });
     let device = if tty_console {
+        if !crate::scheduler::task_console_session_allowed(task) {
+            return Err(EACCES);
+        }
         Some(Target::Console)
     } else if let Some(node) = dri_alias {
         Some(node)
@@ -1083,6 +1094,21 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
         }
     };
     if let Some(device) = device {
+        // Seat-gated nodes: the display (KMS), raw scanout, shared display
+        // memory and the input event stream belong to the session, not to any
+        // task that can guess a path. Apps get the already-open descriptor
+        // from the compositor/seatd over `SCM_RIGHTS`; `renderD128` stays
+        // app-facing because it cannot scan out.
+        let needs_seat = matches!(
+            device,
+            Target::Input(..)
+                | Target::GpuFb
+                | Target::Ivshmem
+                | Target::Drm { render: false }
+        );
+        if needs_seat && !crate::scheduler::task_seat_allowed(task) {
+            return Err(EACCES);
+        }
         #[cfg(feature = "linux-abi-trace")]
         if let Target::Input(index, _) = device {
             crate::console::write_str("LINUX INPUT open event");
@@ -1564,6 +1590,12 @@ pub fn write(task: u64, fd: u64, buffer: u64, count: u64) -> Result<u64, u64> {
     let target = lookup(task, fd).ok_or(EBADF)?;
     match target {
         Target::Console => {
+            // A task that never received the console session must not be able
+            // to inject text into the shell/kernel stream. Tasks spawned with
+            // the handoff inherit `console_session`; a random app does not.
+            if !crate::scheduler::task_console_session_allowed(task) {
+                return Err(EPERM);
+            }
             if crate::syscall::write_user_output_shared(buffer, count)
                 == crate::syscall::SYSCALL_ERROR
             {
@@ -2814,11 +2846,21 @@ pub fn listener_exists(path: &[u8]) -> bool {
         .any(|entry| entry.lock().path == path)
 }
 
-/// Removes a bound listener at `path` (unlink of a stale socket node).
+/// Removes a bound listener at `path` (unlink of a stale socket node). Only
+/// the task group that bound the name, or a task holding `CAP_FS_WRITE`, may
+/// remove it: otherwise any app could unlink the compositor's Wayland socket.
 pub fn listener_unlink(path: &[u8]) -> bool {
+    let caller = scheduler::fd_table_owner(scheduler::current_task_id());
+    let privileged = scheduler::current_task_has_rights(crate::capability::CAP_FS_WRITE);
     let mut registry = LISTENERS.lock();
     let before = registry.len();
-    registry.retain(|entry| entry.lock().path != path);
+    registry.retain(|entry| {
+        let listener = entry.lock();
+        if listener.path != path {
+            return true;
+        }
+        !(privileged || listener.owner == caller)
+    });
     registry.len() != before
 }
 
@@ -2838,6 +2880,7 @@ pub fn bind(task: u64, fd: u64, path: Vec<u8>) -> Result<(), u64> {
     };
     let state = Arc::new(Mutex::new(ListenerState {
         path: path.clone(),
+        owner: scheduler::fd_table_owner(task),
         refs: 1,
         listening: false,
         backlog: 1,

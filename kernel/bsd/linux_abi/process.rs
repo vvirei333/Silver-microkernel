@@ -161,7 +161,11 @@ fn exec_path(
     let Ok(image) = crate::linux_elf::load_linux_program_path(cwd, &resolved, EXEC_LIMIT) else {
         return errno(ENOEXEC);
     };
-    replace_image(frame, image, arguments, envp)
+    // The seat right is a property of the executable bundle, not of the
+    // caller: re-derive it on every exec so a compositor cannot hand device
+    // access to arbitrary children.
+    let seat = crate::syscall::bundle_policy("/", &resolved).seat;
+    replace_image(frame, image, arguments, envp, seat)
 }
 
 /// Commits a loaded image to the current task. Kept separate so both the
@@ -171,8 +175,9 @@ fn replace_image(
     image: crate::linux_elf::LinuxImage,
     arguments: Vec<Vec<u8>>,
     envp: Vec<Vec<u8>>,
+    seat: bool,
 ) -> u64 {
-    let Some(result) = scheduler::exec_linux_current(image, arguments, envp) else {
+    let Some(result) = scheduler::exec_linux_current(image, arguments, envp, seat) else {
         return errno(ENOMEM);
     };
     // A successful exec closes every `FD_CLOEXEC` descriptor. Rust's
@@ -212,7 +217,8 @@ fn exec_bytes(
     let Ok(image) = crate::linux_elf::load_linux_program("/", &bytes, EXEC_LIMIT) else {
         return errno(ENOEXEC);
     };
-    replace_image(frame, image, argv, envp)
+    // An anonymous memfd has no bundle manifest, so it never owns the seat.
+    replace_image(frame, image, argv, envp, false)
 }
 
 /// Parses the rest of a `#!` line: the interpreter path and at most one

@@ -149,6 +149,7 @@ pub fn spawn_linux_elf_with_args(
     fs_quota: Option<(u32, u32)>,
     argv: Vec<Vec<u8>>,
     envp: Vec<Vec<u8>>,
+    seat: bool,
 ) -> Option<capability::CapId> {
     if scheduler_manager().map_or(true, |manager| !has_task_capacity(manager)) {
         crate::console::write_str("LINUX: no task capacity\r\n");
@@ -175,6 +176,8 @@ pub fn spawn_linux_elf_with_args(
             return None;
         }
     };
+    // The bundle manifest, not the spawning shell, decides the seat right.
+    super::set_task_seat(task_id, seat);
     let parent = current_task_mut()?;
     Some(parent.cap_table.insert(task_id, capability::CAP_ALL))
 }
@@ -274,6 +277,8 @@ pub fn spawn_thread(
         personality: Personality::Linux,
         cap_mode,
         cap_table: capability::CapTable::new(),
+        seat: manager.tasks[leader_index].seat,
+        console_session: manager.tasks[leader_index].console_session,
         bound_irq: None,
         irq_pending: false,
         arguments: Vec::new(),
@@ -384,6 +389,10 @@ fn spawn_elf_task(
     // syscalls, and its output would be discarded.
     if foreground && current_task_owns_console() {
         set_console_owner(id);
+        // The handoff also grants the session, which forked children inherit.
+        if let Some(task) = manager.tasks.iter_mut().find(|task| task.id == id) {
+            task.console_session = true;
+        }
     }
     enqueue_ready(manager, smp::this_cpu_id(), index);
     Some(id)
