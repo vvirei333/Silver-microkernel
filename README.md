@@ -56,8 +56,9 @@ image level:
    own DRM/KMS UAPI with Mesa software rendering.
 
 Wolfser (the guest litehtml browser) remains available as a legacy demo but
-is frozen. The tablet target is abandoned; hardware ports are parked until
-the QEMU desktop milestone lands.
+is frozen. The tablet path is active again through the Android-hosted
+crosvm + Gunyah VM: the kernel reaches `kernel_main` and its early console
+there, with virtio-pci/ITS and block storage as the next steps.
 
 ## Manifesto
 
@@ -1017,7 +1018,7 @@ prefix QEMU with `timeout 5s`; exit code 124 then means the kernel stayed alive.
 
 `Cargo.toml` has `std` (default host stub), `no_std` (bare metal), `smp`
 (opt-in QEMU SMP, verified on `-smp 4`), `smp-selftest`, `demo-tasks` (opt-in
-regression programs), `tablet` (SM8650, **parked**), `fog` (SM6225 RAM-only bring-up, parked),
+regression programs), `tablet` (SM8650, active through the crosvm + Gunyah guest), `fog` (SM6225 RAM-only bring-up, parked),
 `fog-reloc` (explicit opt-in for the fog self-relocation copy),
 `fog-auto-reset` (diagnostic PSCI reset), `fog-hw-selftests` (run the newer
 MMU proofs on hardware) and `fog-timer-test`. Normal bare-metal boot starts
@@ -1488,7 +1489,7 @@ release and debug builds reach `howl>`; the console OS answers `help`,
 `uname`, `ls /` and `health` over the serial line with no graphics task in the
 boot chain; SMP `-smp 4` selftest reports 16 PASS / 0 FAIL; the `no_std`,
 `linux-abi`, `linux-abi-trace`, `smp`, `smp-selftest`, `fog`, `tablet` and
-`gdb-stub` configurations all build (`tablet` still compiles but is parked). `scopeprobe` exits 0
+`gdb-stub` configurations all build; the `tablet` profile also boots as a crosvm + Gunyah guest to `kernel_main`. `scopeprobe` exits 0
 with no leaks, `sfs_fsck` is clean, and the three signing cases (unsigned
 refused, valid `sig=` accepted, tampered signature refused) still hold. The opt-in `smp-churn` profile passes `churn PASS`, `push PASS`,
 `watchdog stall PASS`, `bkl stall PASS` and `priority PASS` on `-smp 2`,
