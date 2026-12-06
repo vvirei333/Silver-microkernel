@@ -16,18 +16,16 @@ frame by frame.
 - Fresh status snapshot: [docs/STATUS.md](docs/STATUS.md) — capabilities,
   limits, the full Linux ABI test matrix, next steps.
 - Manifesto at the bottom.
-- Active target: QEMU `virt` (Cortex-A72), developed from a Windows/Linux
-  desktop. Raspberry Pi 5 is the intended first physical board: the platform,
-  tree-derived UART/GIC/timer, PSCI and generic SDHCI paths are in the tree,
-  but there is no board serial log yet ([docs/PI5.md](docs/PI5.md)). The Redmi
-  10C port stays parked ([redmi10c_poc/README.md](redmi10c_poc/README.md)).
+- Active targets: QEMU `virt` (Cortex-A72) and the Legion Y700 (SM8650)
+  guest under crosvm + Gunyah. BCM2712 software paths remain in the tree but
+  are not a supported board without a serial log. The Redmi 10C port stays
+  parked ([redmi10c_poc/README.md](redmi10c_poc/README.md)).
 
 ## Documentation
 
 | Document | Contents |
 |---|---|
 | [docs/INSTALL.md](docs/INSTALL.md) | Install and quickstart: QEMU today, board status and port checklist |
-| [docs/PI5.md](docs/PI5.md) | First physical board target: Raspberry Pi 5 (BCM2712) milestones and port plan |
 | [docs/README.md](docs/README.md) | Documentation index: what to read, status legend, how to reproduce every claim |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System architecture, layers, boot chain |
 | [docs/KERNEL.md](docs/KERNEL.md) | Silver microkernel internals (memory, scheduler, IPC, drivers) |
@@ -146,7 +144,7 @@ Release notes for the 0.1.2 milestone and the current 1.0.3 bundle: [`RELEASE.md
 - [x] Userspace UART driver: IRQ-bound RX plus IPC-routed input and output
 - [x] DMA infrastructure: contiguous frames and Normal Non-Cacheable user mappings
 - [x] PCI ECAM access plus a Virtio-PCI block driver: modern capabilities, split virtqueue and `read_sector`
-- [x] Storage abstraction: SFS on a synchronous 512-byte block device, preferring DTB/PCI SDHCI over virtio-blk; QEMU `sdhci-pci` has mounted byte- and block-addressed cards and survived a write/reboot, with no Pi 5 board log
+- [x] Storage abstraction: SFS on a synchronous 512-byte block device, preferring DTB/PCI SDHCI over virtio-blk; QEMU `sdhci-pci` has mounted byte- and block-addressed cards and survived a write/reboot, with no BCM2712 board log
 - [x] VirtIO-Net driver: modern virtio-pci capabilities, split RX/TX virtqueues, 16 x 2 KiB buffers and MAC discovery
 - [x] Shared-memory frame transport: one 8 KiB DMA mailbox, `OP_ATTACH`/`OP_ATTACHED`, `OP_FRAME`/`OP_TX` doorbells, length-word fencing and backpressure
 - [x] `net_server`: `smoltcp` in a separate EL0 task with DHCP, ARP, IPv4, DNS and TCP; a static 10.0.2.15/24 fallback keeps a NIC-less or DHCP-less boot usable
@@ -1554,7 +1552,7 @@ The block path was rechecked on 2026-11-25. QEMU's `sdhci-pci` device mounted
 both a 64 MiB byte-addressed card (CSD v1) and a 4 GiB sparse block-addressed
 card (CSD v2), issued CMD17/CMD24, and a file created at the shell survived a
 reboot on a copy of the image; the default QEMU boot still selects virtio-blk.
-The generic SDHCI core has no BCM2712 hardware log, and no Pi 5 boot or SD-card
+The generic SDHCI core has no BCM2712 hardware log and no BCM2712 boot or SD-card
 claim is made.
 
 ## Trademark

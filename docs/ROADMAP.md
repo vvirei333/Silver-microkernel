@@ -41,7 +41,7 @@ Done (2026-11-23, release track 1.0.3): versioned release bundle
 (`scripts/make_release.sh` -> `MANIFEST` + `SHA256SUMS` + tarball), a release
 gate that boots the packaged artifacts (`scripts/release_smoke.py`), and
 [docs/INSTALL.md](../docs/INSTALL.md) with the QEMU quickstart plus an honest
-board status/port checklist. Raspberry Pi 4/5 are *not supported*: the
+board status/port checklist. Physical boards without a boot log are *not supported*: the
 `Bcm2712` platform, tree-derived UART/GIC/timer bases, PSCI conduit and a
 generic SDHCI block path exist in software, but no board serial log exists.
 Persistence of SFS writes across a reboot is verified
@@ -84,15 +84,11 @@ work:
 
 - Persistent writable SFS is done; devfs-style enumeration remains.
 - Driver-process split for gpu/blk.
-- First physical board target: **Raspberry Pi 5 (BCM2712)** — a console image
-  needs only the debug UART, so the ladder is P0 boot log → P1 timer/GIC →
-  P2 console userspace from RAM → P3 root filesystem on the board → P4 power.
-  See [PI5.md](PI5.md). The P0–P3 software paths are in the tree; none has a
-  board serial log, so no hardware milestone is claimed.
-- Hardware bring-up resumes after the QEMU desktop milestone: the Redmi 10C
-  (`fog`, SM6225) port is PARKED, its kernel-side platform support
-  (`platform.rs`, `fog.rs`, GENI UART, simplefb) already merged behind
-  feature flags. The Legion Y700 tablet target is abandoned.
+- First physical target: the **Legion Y700 (SM8650)** guest under crosvm +
+  Gunyah. The kernel now reaches `kernel_main` and its early console inside
+  that VM; next are virtio-pci/ITS, block storage and display. The Redmi 10C
+  (`fog`, SM6225) port is PARKED; its platform support (`platform.rs`,
+  `fog.rs`, GENI UART, simplefb) remains behind feature flags.
 - RISC-V: considered, not started, no claims.
 
 ## Redmi 10C hardware track — FT roadmap

@@ -41,7 +41,7 @@ pub fn init() {
             pci.entries[PCI_ECAM_L2_INDEX + index] =
                 block_descriptor(PCI_ECAM_BASE + index * BLOCK_2M, ATTR_DEVICE, SH_NONE);
         }
-        // The BCM2712 PCIe controllers and the Pi 5 SDHCI host live in this
+        // The BCM2712 PCIe controllers and the BCM2712 SDHCI host live in this
         // 16 MiB Device window. PCIe is not ECAM here; the mapping is what
         // makes its index/data registers and the SDHCI registers reachable.
         for index in 0..BCM_PERIPH_L2_BLOCKS {

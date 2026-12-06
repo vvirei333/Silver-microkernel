@@ -102,11 +102,11 @@ pub enum Kind {
     Qemu,
     /// Xiaomi Redmi 10C (SM6225 "fog"/"khaje"): GENI UART, GICv3.
     Fog,
-    /// Raspberry Pi 5 (BCM2712, Cortex-A76): PL011 debug UART, GIC-400.
+    /// BCM2712 (Cortex-A76): PL011 debug UART, GIC-400.
     ///
     /// Only the identity is wired here (from the live device tree). The console
     /// and interrupt paths for this board do not exist yet; the generic SDHCI
-    /// storage core does, but has no BCM2712 hardware log — see `docs/PI5.md`.
+    /// storage core does, but has no BCM2712 hardware log.
     /// A BCM2712 boot must fail closed rather than fall into another
     /// platform's MMIO map.
     Bcm2712,
@@ -192,7 +192,7 @@ pub fn cached() -> Option<Kind> {
 /// Maps a `MIDR_EL1` part number to a platform identity.
 ///
 /// Only parts that are unambiguous in this project are recognised: `0xD08` is
-/// our QEMU `-cpu cortex-a72`. A Cortex-A76 (`0xD0B`, Raspberry Pi 5) is
+/// our QEMU `-cpu cortex-a72`. A Cortex-A76 (`0xD0B`, BCM2712) is
 /// deliberately *not* mapped here:
 /// the same core appears in many machines, so BCM2712 must be proved from the
 /// device tree instead of guessed from the CPU.
@@ -230,7 +230,7 @@ pub fn kind_from_compatible(compatible: &str) -> Option<Kind> {
 /// Returns the identity it forced, or `None` when the compatible list names no
 /// machine this build knows. The boot path calls this once the FDT is parsed
 /// and before the console is initialised; today only the `fog` path does so,
-/// because no other physical board is supported (see `docs/PI5.md`).
+/// because no other physical board is supported.
 pub fn force_from_compatible(compatible: &str) -> Option<Kind> {
     let kind = kind_from_compatible(compatible)?;
     force(kind);

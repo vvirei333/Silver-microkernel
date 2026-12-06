@@ -13,9 +13,9 @@ The native configuration: what boots from a plain Silver image.
 - Filesystem: SFS.
 - Linux ABI: optional (off by default in plain images; enabling the cargo
   feature adds it).
-- Targets: QEMU `virt` today. Raspberry Pi 5 is the intended first physical
-  board; its software paths exist, but no board is supported until a serial
-  log is captured (see [PI5.md](PI5.md)). The Redmi 10C port is parked.
+- Targets: QEMU `virt` and the Legion Y700 (SM8650) guest under crosvm +
+  Gunyah. BCM2712 paths exist in the tree but are not supported without a
+  board log. The Redmi 10C port is parked.
 - Use cases: embedded/consoles, minimal systems, the base-OS foundation the
   other configurations build on.
 

@@ -7,9 +7,8 @@ guide. It states plainly what runs today and what does not — an install guide
 that lies about hardware support is worse than none.
 
 - Supported today: **QEMU `virt`** (AArch64, Cortex-A72).
-- Not supported yet: any physical board, including Raspberry Pi 4/5. The Pi 5
-  software paths (platform, tree-derived UART/GIC/timer, PSCI, SDHCI) are in
-  the tree, but no board serial log exists. See
+- Not supported yet: physical boards without a captured serial log. The active
+  hardware path is the Legion Y700 guest under crosvm + Gunyah; see
   [Hardware boards](#hardware-boards).
 
 ## 1. What you need
@@ -133,55 +132,13 @@ Status of the candidate boards:
 | Board | SoC | Status | Blocking work |
 |---|---|---|---|
 | QEMU `virt` | — | **Supported** | — |
-| Raspberry Pi 5 | BCM2712 (Cortex-A76) | **Target**, not supported | One board serial log; an on-card test of the BCM2712 SDHCI path (controller, pin mux and card power); RP1 USB/Ethernet is optional. `Kind::Bcm2712`, link-base overrides, tree-derived UART/GIC/timer, PSCI and the generic SDHCI core are in software only. The SD card is BCM2712 `sdio1`, not RP1. Plan: [PI5.md](PI5.md) |
-| Raspberry Pi 4 Model B | BCM2711 (Cortex-A72) | Not supported | Same plan one SoC earlier; no BCM2711 platform kind or SDHCI quirk yet |
 | Redmi 10C (`fog`) | SM6225 | Active hardware target | RAM-only `no_std,fog` boot reaches the scheduler and Howl console (verified 2026-11-03); Linux ABI/Denial userspace not assembled yet |
 
-The first physical board this project aims at is a **Raspberry Pi 5**: a
-console image needs only a UART, which keeps the bring-up small, and the board
-is common enough that porting work can be verified by more than one person.
-[PI5.md](PI5.md) lists what is known, what must be confirmed from the live
-device tree, and the milestones (console log → timer/GIC → userspace from RAM →
-storage → power).
-
-What a Raspberry Pi port actually requires (this is the checklist, not a
-promise of dates):
-
-1. **Boot chain.** Pi 4/5 start the VideoCore firmware from EEPROM, which loads
-   `start4.elf` + `config.txt` + our kernel. The kernel must be entered at EL1
-   with the MMU off at the address the firmware chose. `linker.ld` defaults to
-   QEMU but accepts `SILVER_LINK_PA` and `SILVER_DRAM_BASE` as build parameters,
-   and the entry stub drops EL2 → EL1 when the firmware enters there. The exact
-   Pi 5 `kernel_address`/armstub handoff still needs one board log; no Pi-specific
-   linker script is required.
-2. **Platform detection.** `Kind::Bcm2712` is proved from the live DT root
-   compatible (`brcm,bcm2712`, `raspberrypi,5-*`), and a BCM2712 boot fails
-   closed instead of falling into another board's MMIO map. It has no hardware
-   log yet.
-3. **UART.** The Pi 5 debug UART is a PL011. `pl011.rs` accepts a base and
-   reference clock from the FDT; the built-in no-tree path deliberately returns
-   no console for BCM2712. First serial output is the P0 milestone.
-4. **Interrupt controller and timer.** The tree-derived GIC and ARM generic
-   timer paths exist (Pi 5 uses a GIC-400/GICv2 and a timer PPI), but neither has
-   been observed on a board.
-5. **Storage.** The SFS root lives on a block device. Pi 5 boots from microSD
-   through BCM2712 `sdio1`; the kernel has a small block layer and a polled SDHCI
-   core with the `brcm,bcm2712-sdhci` pin mux and a 200 MHz base-clock fallback.
-   QEMU's `-device sdhci-pci` exercises the same command/card/read/write core,
-   including CSD v1 and v2 cards and a write that survived reboot, but not on a
-   BCM2712 board. QEMU's default boot remains virtio-blk.
-6. **Power and time.** PSCI conduit and per-CPU MPIDR come from the live tree;
-   the Pi 5 is expected to provide `SYSTEM_OFF`/`SYSTEM_RESET` over SMC. The
-   firmware mailbox (`0xFE00_B880`) is the fallback if it does not, and is not
-   implemented yet. The generic timer needs `CNTFRQ_EL0` and the PPI from the
-   FDT.
-7. **Display (optional for ConsoleOS).** A console image only needs the UART;
-   HDMI would use the firmware framebuffer mailbox, which `simplefb.rs` could
-   consume once the mailbox driver exists.
-
-Contributions toward any of these are welcome — see `CONTRIBUTING.md`; the
-repo's rule is that a platform claim must be backed by a boot log, not by a
-configuration file.
+The verified targets are QEMU `virt` and the Legion Y700 (SM8650) guest under
+crosvm + Gunyah. The guest reached `kernel_main` and its early console in
+2026-12; virtio-pci, block storage and display are the next bring-up steps.
+A platform claim must still be backed by a boot log, not by a configuration
+file.
 
 ## 7. Troubleshooting
 
@@ -191,4 +148,4 @@ configuration file.
 | No prompt, no output | the serial console is the only output: do not use `-display` without `-serial`; `-nographic` is the simple choice |
 | Boot stops at `SFS: mount` | the image is not a valid SFS: re-extract the bundle, then `python3 scripts/sfs_fsck.py disk.img` |
 | `health` shows `zombie`/`open`/`leaked` non-zero | a leak regression: rerun `scripts/release_smoke.py` and attach its serial log |
-| Boot environment mismatch | the release kernel targets QEMU `virt` with Cortex-A72; other machines need the port work above |
+| Boot environment mismatch | the release kernel targets QEMU `virt` with Cortex-A72; other machines need their own platform port and boot log |

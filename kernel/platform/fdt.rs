@@ -3073,7 +3073,7 @@ mod tests {
     #[test]
     fn uart_reference_clock_is_read_from_the_node() {
         // A UART's baud divisor depends on its reference clock: QEMU's PL011
-        // runs at 24 MHz, a Pi 5 debug UART at 48 MHz. Reading it from the tree
+        // runs at 24 MHz, a BCM2712 debug UART at 48 MHz. Reading it from the tree
         // is what removes the last hardcoded number from the console path.
         let mut dtb = Dtb::new();
         dtb.begin("");
