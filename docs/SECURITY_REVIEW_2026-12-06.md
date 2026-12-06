@@ -19,7 +19,7 @@ with reproducible evidence.
 | K3 | High | **FIXED** | `SYS_CONSOLE_SET` authorized on a spawn handle (CAP_ALL), so any task could spawn a helper and hand it the system console. |
 | K4 | High | **PARTIAL** | Linux device nodes are still world-open (`/dev/dri/card0`, `renderD128`, `/dev/input/event*`, `/dev/gpufb`, `/dev/ivshmem`). DRM dumb buffers and GPU BOs now carry a thread-group owner and only the owner (or an explicit GEM/PRIME share) can map, scan out, export or destroy them; path-open gating and syncobj ownership remain open. |
 | K5 | Medium | **OPEN** | Linux console writes are not authorized: `write(1/2)` reaches the shared console for every task (`kd.write_user_output_shared`), so an app can spoof shell/kernel output. |
-| K6 | Medium | **OPEN** | `linux_mount(tmpfs|ramfs)` does not require `CAP_MOUNT`; any task allowed to write a path (for example under `/tmp`) can change the global mount table. |
+| K6 | Medium | **FIXED** | `linux_mount(tmpfs|ramfs)` now requires a self `CAP_MOUNT`; synthetic `/proc`/`/sys`/... mounts remain no-ops. Denial still boots to a live frame with the check enabled. |
 | K7 | Medium | **OPEN** | All Linux tasks run as uid 0 and share `/tmp`; apps can unlink/rename each other's sockets and state. The capability model is not projected into the Linux personality yet. |
 | K8 | Low | **OPEN** | `SYS_TASK_LIST` exposes `program`/`argument` of every task to any native caller; no capability check. |
 | K9 | Low | **PARTIAL** | Unhandled DRM ioctls return `u64::MAX`, which EL0 sees as `EPERM`; `DESTROYPROPBLOB` now returns `EINVAL` for a missing blob, but unknown requests still need an `ENOTTY` mapping. |
@@ -98,13 +98,12 @@ mitigation is to allow writes only from the console owner or its active
 console child. That would silence test binaries spawned by Howl unless the
 handoff is modelled, so it is deliberately not wired yet.
 
-## K6 — mount table (open)
+## K6 — mount table (fixed)
 
-`linux_mount` returns success for synthetic filesystems and mounts tmpfs/ramfs
-after only a write-path check. `CAP_MOUNT` is the native rule; Linux should
-check the same self-right for real mounts. Measure OpenRC first: if it mounts
-tmpfs at `/run`, grant the capability to the init bundle or map that mount to
-a synthetic no-op.
+`linux_mount` now requires a self `CAP_MOUNT` for tmpfs/ramfs/empty, matching
+the native `SYS_MOUNT` rule; synthetic `/proc`, `/sys`, `devtmpfs`, ... stay
+successful no-ops. Verified by a full Denial boot to a 1280x832 frame: OpenRC
+tolerates the denied real mounts because the directories already exist.
 
 ## K7 — Linux identity and `/tmp` (open)
 

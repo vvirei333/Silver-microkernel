@@ -1382,6 +1382,13 @@ pub(super) fn linux_mount(source: u64, target: u64, filesystem: u64, _flags: u64
         "proc" | "sysfs" | "devtmpfs" | "devpts" | "cgroup" | "cgroup2" | "securityfs"
         | "debugfs" | "tracefs" | "mqueue" | "efivarfs" | "fusectl" | "configfs" => 0,
         "tmpfs" | "ramfs" | "" => {
+            // A real mount changes the global namespace. The native ABI
+            // requires CAP_MOUNT; an unprivileged Linux task must not mount
+            // over another app's writable subtree just because it can write
+            // there.
+            if !scheduler::current_task_has_rights(crate::capability::CAP_MOUNT) {
+                return errno(EPERM);
+            }
             let Ok(resolved) = resolve("/", &target) else {
                 return errno(ENOENT);
             };
