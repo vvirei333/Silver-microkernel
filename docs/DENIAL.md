@@ -81,6 +81,38 @@ loop spins level-triggered on the listener and client sockets without reading
 the follow-up bind/shm-pool messages. This dispatch livelock is the current
 suspect for the missing frame clock.
 
+## 0.6.14 bring-up findings (2026-12-06)
+
+The 0.6.14 image reaches the Flutter engine: DRM/KMS, EGL (llvmpipe), atomic
+TEST_ONLY, output pools and the engine threads all start. The engine then
+aborts at `fml::icu_util.cc` because `udata_setCommonData` returns non-zero.
+
+Evidence collected so far:
+
+- The file is present, complete and readable: `/sfs/test-icu` and
+  `/sfs/icuprobe` map `/usr/lib/denial/flutter/data/icudtl.dat` through both
+  raw syscalls and glibc, fault every page, and read the correct ICU header
+  (`9000da27... CmnD`, formatVersion 1). A fixed-address mapping at
+  `0x801D1000` reads the same bytes, so this is not a high-VA page-table bug.
+- The kernel logs the faulting page content (`LAZY icudtl p0=9000DA2714000000`)
+  while deniald maps the file: the address space really holds the right page.
+- ICU on the host accepts the same bytes
+  (`udata_setCommonData` returns `U_ZERO_ERROR`).
+- The aarch64 0.6.14 engine package ships an `icudtl.dat` whose SHA-256
+  (`9f48c7...`) does not match its own `manifest.json` (`325a8606...`); the
+  x86_64 package from the same release carries the manifest-correct file
+  (`864880` bytes). Substituting it does **not** change the in-guest failure.
+- A diagnostic binary patch that makes the `IsValid` check succeed (without
+  changing any data) lets the engine start and the frame scheduler begin
+  (`shell animation start ... waits=20`). Frames are still not presented, and
+  later deniald threads hit null pointers, so the ICU rejection is a separate
+  engine-side question, not the only remaining blocker.
+
+Do not ship the patched engine. It is a local probe to keep the graphics path
+measurable while the real `udata_setCommonData` error code is obtained (the
+engine is stripped; the call sits in `ICUContext::SetupICU`, and the next step
+is to read `UErrorCode` at `0x44e3f8` in the 0.6.14 aarch64 build).
+
 ## Layers Denial brings to the table
 
 | Layer | Role |

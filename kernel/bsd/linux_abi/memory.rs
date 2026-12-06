@@ -195,6 +195,18 @@ pub(super) fn linux_mmap(
             (None, true) => scheduler::mmap_anonymous_lazy_shared(length as usize, prot),
             (None, false) => scheduler::mmap_anonymous_lazy(length as usize, prot),
         };
+        #[cfg(feature = "linux-abi-trace")]
+        if placed.is_none() {
+            crate::console::write_str("LINUX MMAP anon FAIL addr=0x");
+            crate::console::write_hex_u64(address);
+            crate::console::write_str(" len=0x");
+            crate::console::write_hex_u64(length);
+            crate::console::write_str(" prot=0x");
+            crate::console::write_hex_u64(prot);
+            crate::console::write_str(" flags=0x");
+            crate::console::write_hex_u64(flags);
+            crate::console::write_str("\r\n");
+        }
         scheduler::mmap_ring_record(0, placed.unwrap_or(0), length as usize, prot | flags);
         return placed.map(|placed| placed as u64).unwrap_or(errno(ENOMEM));
     }
@@ -357,6 +369,153 @@ pub(super) fn linux_msync(address: u64, length: u64, flags: u64) -> u64 {
     } else {
         errno(EINVAL)
     }
+}
+
+/// `mremap(2)`: resize a mapping, moving it when `MREMAP_MAYMOVE` is set.
+///
+/// Three cases are handled without copying:
+///   * the requested range already fits inside the recorded region, so a
+///     shrink just unmaps the tail and a grow up to the region end is a no-op;
+///   * growth past the region end extends a lazy region when the following
+///     address space is free.
+/// Otherwise the caller asked for a move: a fresh lazy mapping is created at
+/// the requested (or kernel-chosen) address, the old bytes are copied through
+/// the user mappings, and the old region is unmapped. Shared windows are
+/// refused rather than silently unsharing their frames.
+pub(super) fn linux_mremap(
+    old_address: u64,
+    old_size: u64,
+    new_size: u64,
+    flags: u64,
+    new_address: u64,
+) -> u64 {
+    const MREMAP_MAYMOVE: u64 = 1;
+    const MREMAP_FIXED: u64 = 2;
+    const PAGE_SIZE: u64 = crate::memory::PAGE_SIZE as u64;
+
+    if old_address == 0
+        || old_address % PAGE_SIZE != 0
+        || old_size == 0
+        || new_size == 0
+        || flags & !(MREMAP_MAYMOVE | MREMAP_FIXED) != 0
+    {
+        return errno(EINVAL);
+    }
+    let fixed = flags & MREMAP_FIXED != 0;
+    if fixed && (flags & MREMAP_MAYMOVE == 0 || new_address == 0 || new_address % PAGE_SIZE != 0)
+    {
+        return errno(EINVAL);
+    }
+
+    #[cfg(feature = "linux-abi-trace")]
+    {
+        crate::console::write_str("LINUX MREMAP old=0x");
+        crate::console::write_hex_u64(old_address);
+        crate::console::write_str(" old_len=0x");
+        crate::console::write_hex_u64(old_size);
+        crate::console::write_str(" new_len=0x");
+        crate::console::write_hex_u64(new_size);
+        crate::console::write_str(" flags=0x");
+        crate::console::write_hex_u64(flags);
+        crate::console::write_str("\r\n");
+    }
+    let old_pages = old_size.div_ceil(PAGE_SIZE) as usize;
+    let new_pages = new_size.div_ceil(PAGE_SIZE) as usize;
+    let Some(old_span) = old_pages.checked_mul(PAGE_SIZE as usize) else {
+        return errno(EINVAL);
+    };
+    let Some(new_span) = new_pages.checked_mul(PAGE_SIZE as usize) else {
+        return errno(EINVAL);
+    };
+    let Some((region_pages, prot, copyable)) =
+        scheduler::mmap_region_info(old_address as usize)
+    else {
+        return errno(EINVAL);
+    };
+    // Linux only remaps a range that starts at the beginning of a mapping.
+    if old_pages > region_pages {
+        return errno(EINVAL);
+    }
+    let Some(region_span) = region_pages.checked_mul(PAGE_SIZE as usize) else {
+        return errno(EINVAL);
+    };
+
+    // Already inside the recorded region: shrink unmaps the tail, and a grow
+    // that stays below the region end needs no new pages. `MREMAP_FIXED`
+    // always moves, even when the new size fits.
+    if new_pages <= region_pages && !fixed {
+        if new_pages < old_pages {
+            let tail = (old_address as usize).saturating_add(new_span);
+            let tail_len = old_span.saturating_sub(new_span);
+            if !scheduler::munmap(tail, tail_len) {
+                return errno(EINVAL);
+            }
+        }
+        return old_address;
+    }
+
+    if !fixed && scheduler::mmap_extend_region(old_address as usize, new_pages - region_pages) {
+        return old_address;
+    }
+    if flags & MREMAP_MAYMOVE == 0 {
+        return errno(ENOMEM);
+    }
+    if !copyable {
+        // Shared frames belong to an object other processes may map; moving
+        // them would break that identity.
+        return errno(ENOMEM);
+    }
+    if old_pages != region_pages {
+        // A partial-range move would have to split the source region first;
+        // refuse instead of copying the wrong span.
+        return errno(ENOMEM);
+    }
+
+    let target = if fixed {
+        let requested = new_address as usize;
+        let Some(end) = requested.checked_add(new_span) else {
+            return errno(EINVAL);
+        };
+        let old_end = (old_address as usize).saturating_add(region_span);
+        // Copying through overlapping user ranges would overwrite the source.
+        if requested < old_end && (old_address as usize) < end {
+            return errno(EINVAL);
+        }
+        Some(requested)
+    } else {
+        None
+    };
+    let placed = match target {
+        Some(requested) => scheduler::mmap_anonymous_at_lazy(new_span, prot, requested),
+        None => scheduler::mmap_anonymous_lazy(new_span, prot),
+    };
+    let Some(placed) = placed else {
+        return errno(ENOMEM);
+    };
+
+    // Copy the whole old region (including any pages beyond `old_size` that
+    // share the same recorded mapping) so no data is lost by the move.
+    const CHUNK: usize = 64 * 1024;
+    let copy_len = region_span.min(new_span);
+    let mut buffer = alloc::vec![0_u8; CHUNK.min(copy_len.max(1))];
+    let mut offset = 0usize;
+    while offset < copy_len {
+        let chunk = (copy_len - offset).min(CHUNK);
+        let from = (old_address as usize) + offset;
+        let to = placed + offset;
+        if user_memory::copy_from_user(from as u64, &mut buffer[..chunk]).is_err()
+            || user_memory::copy_to_user(&buffer[..chunk], to as u64).is_err()
+        {
+            let _ = scheduler::munmap(placed, new_span);
+            return errno(EFAULT);
+        }
+        offset += chunk;
+    }
+    if !scheduler::munmap(old_address as usize, region_span) {
+        let _ = scheduler::munmap(placed, new_span);
+        return errno(EINVAL);
+    }
+    placed as u64
 }
 
 pub(super) fn linux_munmap(address: u64, length: u64) -> u64 {

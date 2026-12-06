@@ -38,6 +38,8 @@
 #   linuxrun /sfs/linux-pthread-lifetime # leader pthread_exit, worker survives
 #   linuxrun /sfs/linux-leader-exit # raw SYS_EXIT leader, worker survives
 #   linuxrun /sfs/linux-kill-group # SIGKILL group, WTERMSIG == 9
+#   linuxrun /sfs/linux-mremap # grow/shrink/move keeps data, prints 'mremap ok'
+#   linuxrun /sfs/linux-lazycow # COW write to a parent-faulted lazy page, prints 'lazy cow ok'
 #   linuxrun /sfs/linux-groupsig # signal dispositions shared by the group
 #   linuxrun /sfs/linux-exitgroup # exit_group from a worker kills the process
 #   linuxrun /sfs/linux-sockets # glibc AF_UNIX + SCM_RIGHTS, prints 'glibc socket ok'
@@ -111,6 +113,8 @@ build fexec-memfd
 build threads
 build leader_exit
 build kill_group
+build mremap
+build lazycow
 build unixsock
 build namedsock
 build wayland
@@ -352,6 +356,8 @@ if command -v patchelf >/dev/null 2>&1 && [ -f "$LD_SO" ] && [ -f "$LIBC_SO" ] \
     python3 scripts/sfs_inject.py "$IMAGE" build/scratch linux-scratch
 python3 scripts/sfs_inject.py "$IMAGE" build/leader_exit.elf linux-leader-exit
 python3 scripts/sfs_inject.py "$IMAGE" build/kill_group.elf linux-kill-group
+python3 scripts/sfs_inject.py "$IMAGE" build/mremap.elf linux-mremap
+python3 scripts/sfs_inject.py "$IMAGE" build/lazycow.elf linux-lazycow
 python3 scripts/sfs_inject.py "$IMAGE" build/stdio linux-stdio
 printf 'long name ok' > build/long-name-payload
 python3 scripts/sfs_inject.py "$IMAGE" build/long-name-payload \

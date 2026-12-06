@@ -215,9 +215,22 @@ fn parse_superblock(block: &[u8; BLOCK_SIZE], device_blocks: u32) -> Option<Supe
     }
     let bitmap_blocks = (total_blocks as usize).div_ceil(8).div_ceil(BLOCK_SIZE) as u32;
     let inode_blocks = ((inode_count as usize) * INODE_SIZE).div_ceil(BLOCK_SIZE) as u32;
-    if bitmap_block.checked_add(bitmap_blocks)? > total_blocks
-        || inode_table_block.checked_add(inode_blocks)? > total_blocks
-    {
+    let bitmap_end = bitmap_block.checked_add(bitmap_blocks)?;
+    let inode_end = inode_table_block.checked_add(inode_blocks)?;
+    if bitmap_end > total_blocks || inode_end > total_blocks {
+        return None;
+    }
+    // The allocator only hands out blocks from `data_block_start` onward, so
+    // that point must sit after BOTH metadata regions or a write would hand
+    // out a block that holds the bitmap or the inode table. The regions must
+    // also not overlap each other: a crafted image could otherwise make one
+    // metadata write corrupt the other. Block 0 holds the superblock, so
+    // neither region may start there.
+    if bitmap_block == 0 || inode_table_block == 0 {
+        return None;
+    }
+    let overlap = bitmap_block < inode_end && inode_table_block < bitmap_end;
+    if overlap || data_block_start < bitmap_end || data_block_start < inode_end {
         return None;
     }
     Some(Superblock {

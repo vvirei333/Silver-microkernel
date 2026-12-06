@@ -38,15 +38,30 @@ def main(path: str) -> int:
     if block_size != BLOCK or total * BLOCK > len(image):
         print("FAIL: bad geometry")
         return 1
+    bitmap_blocks = ((total + 7) // 8 + BLOCK - 1) // BLOCK
+    inode_blocks = (inodes * INODE_SIZE + BLOCK - 1) // BLOCK
+    bitmap_end = bitmap + bitmap_blocks
+    inode_end = itable + inode_blocks
     if (
         bitmap >= total
         or itable >= total
         or data_start >= total
         or root >= inodes
         or itable * BLOCK + inodes * INODE_SIZE > len(image)
-        or bitmap * BLOCK + (total + 7) // 8 > len(image)
+        or bitmap * BLOCK + bitmap_blocks * BLOCK > len(image)
     ):
         print("FAIL: metadata out of range")
+        return 1
+    # The allocator starts at data_start; metadata regions must not overlap
+    # each other and must lie entirely before the data area.
+    if bitmap == 0 or itable == 0:
+        print("FAIL: metadata region starts at the superblock")
+        return 1
+    if bitmap < inode_end and itable < bitmap_end:
+        print("FAIL: bitmap and inode table overlap")
+        return 1
+    if data_start < bitmap_end or data_start < inode_end:
+        print("FAIL: data area starts inside metadata")
         return 1
 
     def used(block: int) -> bool:

@@ -2075,6 +2075,20 @@ pub fn mprotect(address: usize, length: usize, prot: u64) -> bool {
     with_group_owner(|task| task.mprotect_range(address, length, prot)).unwrap_or(false)
 }
 
+/// Describes the mapping starting at `address` for `mremap(2)`:
+/// `(page_count, prot, movable_by_copy)`.
+#[cfg(feature = "linux-abi")]
+pub fn mmap_region_info(address: usize) -> Option<(usize, u64, bool)> {
+    with_group_owner(|task| task.mmap_region_info(address))?
+}
+
+/// Extends a lazily-backed region in place when the following address space
+/// is free. `mremap(2)` without `MREMAP_MAYMOVE` uses this.
+#[cfg(feature = "linux-abi")]
+pub fn mmap_extend_region(address: usize, extra_pages: usize) -> bool {
+    with_group_owner(|task| task.mmap_extend_region(address, extra_pages)).unwrap_or(false)
+}
+
 /// Returns the current task's kernel-provided signal restorer page, creating
 /// it on first use.
 #[cfg(feature = "linux-abi")]

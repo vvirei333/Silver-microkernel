@@ -2249,7 +2249,18 @@ impl Task {
         } else {
             prot
         };
-        if !mmu::map_user_page_at(self.ttbr0, page, physical, map_prot) {
+        // The slot may already hold a read-only descriptor: a COW-shared
+        // anonymous page (fork) or a cached file object page mapped before the
+        // store. `map_user_page_at` refuses an occupied slot, so a write fault
+        // on such a page would be reported as the task's death. Repoint the
+        // existing descriptor instead; `remap` keeps the permission bits.
+        let was_mapped = mmu::user_page_is_mapped(self.ttbr0, page);
+        let mapped = if was_mapped {
+            mmu::remap_user_pages_at(self.ttbr0, page, physical, 1, map_prot)
+        } else {
+            mmu::map_user_page_at(self.ttbr0, page, physical, map_prot)
+        };
+        if !mapped {
             frame_allocator::free_page_tagged(physical, generation);
             self.release_frames(1);
             lazy_fail!(b"map");
@@ -2816,6 +2827,66 @@ impl Task {
 
     pub(super) fn munmap(&mut self, address: usize, length: usize) -> bool {
         self.munmap_range(address, length)
+    }
+
+    /// Describes the mapping that starts at `address`: `(page_count, prot,
+    /// movable_by_copy)`. `mremap` only needs a region whose start matches the
+    /// requested old address; a copy is safe for private anonymous and private
+    /// file mappings, but never for a shared window (the frames belong to an
+    /// object another process may also map).
+    #[cfg(feature = "linux-abi")]
+    pub(super) fn mmap_region_info(&self, address: usize) -> Option<(usize, u64, bool)> {
+        let region = self
+            .mmap_regions
+            .iter()
+            .find(|region| region.virtual_address == address)?;
+        let copyable = !region.shared.is_some() && !region.file_shared;
+        Some((region.page_count, region.prot, copyable))
+    }
+
+    /// Grows a lazily-backed region in place when the address space right
+    /// after it is free. Used by `mremap` without `MREMAP_MAYMOVE`.
+    #[cfg(feature = "linux-abi")]
+    pub(super) fn mmap_extend_region(&mut self, address: usize, extra_pages: usize) -> bool {
+        let Some(index) = self
+            .mmap_regions
+            .iter()
+            .position(|region| region.virtual_address == address)
+        else {
+            return false;
+        };
+        if !self.mmap_regions[index].lazy || extra_pages == 0 {
+            return false;
+        }
+        let page_count = self.mmap_regions[index].page_count;
+        let Some(new_count) = page_count.checked_add(extra_pages) else {
+            return false;
+        };
+        if new_count > mmu::USER_MMAP_MAX_PAGES {
+            return false;
+        }
+        let Some(span) = page_count.checked_mul(PAGE_SIZE) else {
+            return false;
+        };
+        let Some(end) = address.checked_add(span) else {
+            return false;
+        };
+        let Some(extra_span) = extra_pages.checked_mul(PAGE_SIZE) else {
+            return false;
+        };
+        if !self.range_is_free(end, extra_span) {
+            return false;
+        }
+        if !silver_microkernel::mmap_quota_ok(
+            self.mmap_bytes,
+            extra_span,
+            MAX_MMAP_BYTES_PER_TASK,
+        ) {
+            return false;
+        }
+        self.mmap_regions[index].page_count = new_count;
+        self.mmap_bytes += extra_span;
+        true
     }
 
     /// Flushes dirty pages of every writable shared file mapping that
