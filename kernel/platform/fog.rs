@@ -224,18 +224,25 @@ pub fn probe(params: &BootParams) -> FogInfo {
     };
     #[cfg(feature = "crosvm")]
     mark(b'a');
+    #[cfg(feature = "crosvm")]
+    {
+        // Copy the live tree before parsing: the shim can still write that
+        // page while the payload runs, and a torn read here parks the kernel
+        // before the console exists.
+        if let Some(first) = Fdt::new(data) {
+            let size = first.total_size().min(data.len());
+            cache_dtb(&data[..size]);
+        }
+    }
+    #[cfg(feature = "crosvm")]
+    let data = dtb_slice(params).unwrap_or(data);
+
+    #[cfg(feature = "crosvm")]
+    mark(b'b');
     let Some(tree) = Fdt::new(data) else {
         set_info(result);
         return result;
     };
-    #[cfg(feature = "crosvm")]
-    {
-        let size = tree.total_size().min(data.len());
-        cache_dtb(&data[..size]);
-    }
-
-    #[cfg(feature = "crosvm")]
-    mark(b'b');
     result.have_fdt = true;
     result.fdt_size = tree.total_size();
     result.boot_cpuid = tree.boot_cpuid();
@@ -306,6 +313,8 @@ pub fn probe(params: &BootParams) -> FogInfo {
         result.uart_kind = uart.kind;
         result.uart_irq = uart.irq.unwrap_or(default_uart_irq);
     }
+    #[cfg(feature = "crosvm")]
+    mark(b'1');
 
     // The interrupt controller is the other half of "the kernel keeps
     // running": without a working timer there is no preemption and no sleep.
@@ -320,7 +329,11 @@ pub fn probe(params: &BootParams) -> FogInfo {
         30
     };
     let timer_node_irq = tree.timer_irq();
+    #[cfg(feature = "crosvm")]
+    mark(b'2');
     let timer_raw = tree.timer_raw();
+    #[cfg(feature = "crosvm")]
+    mark(b'3');
     result.timer_node = timer_raw.found;
     result.timer_cells_len = timer_raw.len;
     result.timer_cells = timer_raw.cells;

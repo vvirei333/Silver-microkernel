@@ -331,6 +331,30 @@ pub extern "C" fn silver_handle_exception(kind: u64, esr: u64, elr: u64, far: u6
     // reported through a synthetic kind) cannot be resumed without risking
     // kernel state. The panic module owns the banner, the code mapping, the
     // ramoops record and the final wfe loop.
+    #[cfg(feature = "crosvm")]
+    {
+        // First-fault evidence before the banner replays the log: on a slow
+        // emulated UART the tail can take minutes and a nested fault would
+        // otherwise hide the original registers.
+        fn hx(mut v: u64) {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            let mut buf = [0u8; 16];
+            for slot in buf.iter_mut().rev() {
+                *slot = HEX[(v & 0xf) as usize];
+                v >>= 4;
+            }
+            crate::ns16550::write_bytes(&buf);
+        }
+        crate::ns16550::write_str("\r\nEXC kind=");
+        hx(kind);
+        crate::ns16550::write_str(" esr=");
+        hx(esr);
+        crate::ns16550::write_str(" elr=");
+        hx(elr);
+        crate::ns16550::write_str(" far=");
+        hx(far);
+        crate::ns16550::write_str("\r\n");
+    }
     let (code, name) = crate::panic::code_for_kind(kind);
     crate::panic::halt(code, name, esr, elr, far)
 }
