@@ -285,6 +285,14 @@ pub extern "C" fn silver_irq_signal_return(frame: *mut u64) {
 /// bank on the kernel stack; the result is written into frame[0] (x0).
 #[no_mangle]
 extern "C" fn silver_handle_syscall(frame: *mut u64) {
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    {
+        static ENTRIES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        let n = ENTRIES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        if n < 8 {
+            crate::ns16550::write_str("[svc]\r\n");
+        }
+    }
     // The watched page was made writable to let a logged store retire; the
     // store has executed by now, so read-only protection goes back on.
     #[cfg(feature = "gdb-stub")]
@@ -303,6 +311,37 @@ extern "C" fn silver_handle_syscall(frame: *mut u64) {
     crate::gic::diag_timer_snapshot();
     let number = frame[8]; // x8 carries the call number
     crate::smp::probe(22);
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    {
+        static CALLS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        let n = CALLS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        if n < 48 {
+            fn dec(value: u64) {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                let mut text = [0u8; 16];
+                let mut i = 16;
+                let mut v = value;
+                loop {
+                    i -= 1;
+                    text[i] = HEX[(v & 0xf) as usize];
+                    v >>= 4;
+                    if i == 8 {
+                        break;
+                    }
+                }
+                crate::ns16550::write_bytes(&text[i..]);
+            }
+            crate::ns16550::write_str("[sc] t=");
+            dec(scheduler::current_task_id());
+            crate::ns16550::write_str(" n=");
+            dec(number);
+            crate::ns16550::write_str(" a0=");
+            dec(frame[0]);
+            crate::ns16550::write_str(" a1=");
+            dec(frame[1]);
+            crate::ns16550::write_str("\r\n");
+        }
+    }
 
     let result = dispatch_for_personality(frame, number);
 

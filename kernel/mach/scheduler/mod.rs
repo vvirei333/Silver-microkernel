@@ -220,6 +220,65 @@ fn trace_switch(from: u64, to: u64, sp: u64, elr: u64) {
             .write((from, to, sp, elr));
         core::ptr::addr_of_mut!(TRACE_POS).write((pos + 1) % TRACE_LEN);
     }
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    {
+        static SWITCHES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        let n = SWITCHES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        if n < 10 {
+            fn dec(value: u64) {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                let mut text = [0u8; 16];
+                for (index, slot) in text.iter_mut().enumerate() {
+                    *slot = HEX[((value >> (60 - index * 4)) & 0xf) as usize];
+                }
+                crate::ns16550::write_bytes(&text);
+            }
+            crate::ns16550::write_str("[sw] ");
+            dec(from);
+            crate::ns16550::write_str("->");
+            dec(to);
+            crate::ns16550::write_str(" sp=");
+            dec(sp);
+            crate::ns16550::write_str(" elr=");
+            dec(elr);
+            crate::ns16550::write_str("\r\n");
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn silver_mark_user_entry(entry: u64, sp: u64) {
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    {
+        static N: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        if n < 6 {
+            let ttbr0: u64;
+            let user_sp: u64;
+            unsafe {
+                core::arch::asm!("mrs {}, ttbr0_el1", out(reg) ttbr0, options(nomem, nostack));
+                core::arch::asm!("mrs {}, sp_el0", out(reg) user_sp, options(nomem, nostack));
+            }
+            fn hex(value: u64) {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                let mut text = [0u8; 16];
+                for (index, slot) in text.iter_mut().enumerate() {
+                    *slot = HEX[((value >> (60 - index * 4)) & 0xf) as usize];
+                }
+                crate::ns16550::write_bytes(&text);
+            }
+            crate::ns16550::write_str("[uent] e=");
+            hex(entry);
+            crate::ns16550::write_str(" usp=");
+            hex(user_sp);
+            crate::ns16550::write_str(" arg=");
+            hex(sp);
+            crate::ns16550::write_str(" ttbr0=");
+            hex(ttbr0);
+            crate::ns16550::write_str("\r\n");
+        }
+    }
+    let _ = (entry, sp);
 }
 
 pub fn dump_switch_trace() {
@@ -502,6 +561,9 @@ silver_user_bootstrap:
     add x9, x9, {fp_offset}
     mov x0, x9
     bl silver_fp_restore
+    mov x0, x19
+    mov x1, x20
+    bl silver_mark_user_entry
     mov x0, x20
     msr elr_el1, x19
     mov x9, xzr

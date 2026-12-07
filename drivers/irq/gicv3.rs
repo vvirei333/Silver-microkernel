@@ -745,6 +745,26 @@ pub fn end_interrupt(acknowledge_register: u32) {
 pub fn handle_irq() {
     let acknowledge_register = acknowledge();
     let irq = acknowledge_register & 0x3FF;
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    {
+        static IRQS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        let n = IRQS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        if n < 24 {
+            fn hex16(value: u64) {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                let mut text = [0u8; 16];
+                for (index, slot) in text.iter_mut().enumerate() {
+                    *slot = HEX[((value >> (60 - index * 4)) & 0xf) as usize];
+                }
+                crate::ns16550::write_bytes(&text);
+            }
+            crate::ns16550::write_str("[irqn] ");
+            hex16(u64::from(irq));
+            crate::ns16550::write_str(" t=");
+            hex16(scheduler::current_task_id());
+            crate::ns16550::write_str("\r\n");
+        }
+    }
 
     match irq {
         RESCHEDULE_IRQ => {
@@ -761,6 +781,35 @@ pub fn handle_irq() {
         _ if irq == timer_irq() => {
             timer::handle_irq();
             end_interrupt(acknowledge_register);
+            #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+            {
+                static TICKS_SEEN: core::sync::atomic::AtomicU32 =
+                    core::sync::atomic::AtomicU32::new(0);
+                let n = TICKS_SEEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                if n >= 2 && n < 14 {
+                    let elr: u64;
+                    let spsr: u64;
+                    unsafe {
+                        core::arch::asm!("mrs {}, elr_el1", out(reg) elr, options(nomem, nostack));
+                        core::arch::asm!("mrs {}, spsr_el1", out(reg) spsr, options(nomem, nostack));
+                    }
+                    fn hex(value: u64) {
+                        const HEX: &[u8; 16] = b"0123456789abcdef";
+                        let mut text = [0u8; 16];
+                        for (index, slot) in text.iter_mut().enumerate() {
+                            *slot = HEX[((value >> (60 - index * 4)) & 0xf) as usize];
+                        }
+                        crate::ns16550::write_bytes(&text);
+                    }
+                    crate::ns16550::write_str("[tick] t=");
+                    hex(scheduler::current_task_id());
+                    crate::ns16550::write_str(" elr=");
+                    hex(elr);
+                    crate::ns16550::write_str(" spsr=");
+                    hex(spsr);
+                    crate::ns16550::write_str("\r\n");
+                }
+            }
             // Diagnostic builds arm a one-shot PSCI reset; checking it on the
             // tick keeps the deadline independent of scheduler load.
             #[cfg(feature = "fog-auto-reset")]

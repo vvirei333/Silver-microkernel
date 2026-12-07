@@ -490,6 +490,27 @@ pub extern "C" fn kernel_main() -> ! {
 #[cfg(not(feature = "std"))]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    {
+        crate::ns16550::write_str("[PANIC] ");
+        if let Some(location) = info.location() {
+            crate::ns16550::write_str(location.file());
+            crate::ns16550::write_str(":");
+            let mut line = location.line() as u64;
+            let mut digits = [0u8; 20];
+            let mut start = digits.len();
+            loop {
+                start -= 1;
+                digits[start] = b'0' + (line % 10) as u8;
+                line /= 10;
+                if line == 0 {
+                    break;
+                }
+            }
+            crate::ns16550::write_bytes(&digits[start..]);
+            crate::ns16550::write_str("\r\n");
+        }
+    }
     {
         crate::panic::banner(crate::panic::RUST_PANIC, "rust panic");
         if let Some(location) = info.location() {

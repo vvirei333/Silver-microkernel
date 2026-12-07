@@ -136,6 +136,34 @@ pub fn cpu_init() {
 }
 
 pub fn handle_irq() {
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    {
+        static SEEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        let n = SEEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        if n < 16 {
+            let elr: u64;
+            let spsr: u64;
+            unsafe {
+                core::arch::asm!("mrs {}, elr_el1", out(reg) elr, options(nomem, nostack));
+                core::arch::asm!("mrs {}, spsr_el1", out(reg) spsr, options(nomem, nostack));
+            }
+            fn hex(value: u64) {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                let mut text = [0u8; 16];
+                for (index, slot) in text.iter_mut().enumerate() {
+                    *slot = HEX[((value >> (60 - index * 4)) & 0xf) as usize];
+                }
+                crate::ns16550::write_bytes(&text);
+            }
+            crate::ns16550::write_str("[t] t=");
+            hex(crate::scheduler::current_task_id());
+            crate::ns16550::write_str(" elr=");
+            hex(elr);
+            crate::ns16550::write_str(" spsr=");
+            hex(spsr);
+            crate::ns16550::write_str("\r\n");
+        }
+    }
     // Every CPU has its own timer PPI, but they exist for preemption only:
     // global time comes from `CNTPCT_EL0` (see `ticks`), otherwise N CPUs
     // would count N ticks per interval and every deadline would compress
