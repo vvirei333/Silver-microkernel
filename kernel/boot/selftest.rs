@@ -19,9 +19,20 @@ const DEEP_BOOT_SELFTESTS: bool = true;
 /// unless `fog-hw-selftests` asks for it.
 pub fn run() {
     fn fail(id: u64, what: &str) -> ! {
-        console::write_str("SELFTEST FAIL ");
-        console::write_str(what);
-        console::write_str("\r\n");
+        #[cfg(feature = "crosvm")]
+        {
+            /* Bypass console::write_str: the quiet image suppresses it, and a
+             * selftest name is the one thing worth the slow UART. */
+            crate::ns16550::write_str("\r\nSELFTEST FAIL ");
+            crate::ns16550::write_str(what);
+            crate::ns16550::write_str("\r\n");
+        }
+        #[cfg(not(feature = "crosvm"))]
+        {
+            console::write_str("SELFTEST FAIL ");
+            console::write_str(what);
+            console::write_str("\r\n");
+        }
         ram_log::log("SELFTEST FAIL");
         exceptions::silver_handle_exception(9, id, 0, 0)
     }
@@ -138,4 +149,7 @@ pub fn run() {
         console::write_str("DMA LEASE OK\r\n");
         ram_log::log("DMA LEASE OK");
     }
+
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::ns16550::write_str("[selftest ok]\r\n");
 }

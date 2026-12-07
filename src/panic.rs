@@ -54,7 +54,12 @@ pub fn banner(code: u64, name: &str) {
     // A hardware UART runs at a few dozen bytes per second, so replaying the
     // full 1.5 KiB tail delays the one line we need by minutes; the fog image
     // keeps only the last few log lines.
-    #[cfg(feature = "fog")]
+    #[cfg(feature = "fog-quiet")]
+    {
+        /* The direct EXC line already carries the first-fault registers; on a
+         * few-bytes-per-second UART the history tail is not worth the wait. */
+    }
+    #[cfg(all(feature = "fog", not(feature = "fog-quiet")))]
     crate::log::dump_tail(384);
     #[cfg(not(feature = "fog"))]
     crate::log::dump_tail(1536);

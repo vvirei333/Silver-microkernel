@@ -319,6 +319,11 @@ impl Line {
 }
 
 pub fn write_byte(byte: u8) {
+    #[cfg(feature = "fog-quiet")]
+    {
+        let _ = byte;
+        return;
+    }
     crate::fb_log::write_byte(byte);
     crate::log::capture(&[byte]);
     let _writer = WriterGuard::acquire();
@@ -331,6 +336,14 @@ pub fn write_byte(byte: u8) {
 }
 
 pub fn write_str(message: &str) {
+    #[cfg(feature = "fog-quiet")]
+    {
+        /* A hardware UART at a few bytes/s turns a full boot log into a
+         * multi-minute stall. The quiet image keeps only the direct NS16550
+         * markers and the explicit fault lines. */
+        let _ = message;
+        return;
+    }
     crate::fb_log::write_bytes(message.as_bytes());
     crate::log::capture(message.as_bytes());
     let _writer = WriterGuard::acquire();
@@ -354,6 +367,11 @@ pub fn write_bytes_unlogged(bytes: &[u8]) {
 }
 
 fn write_bytes_inner(bytes: &[u8], log: bool) {
+    #[cfg(feature = "fog-quiet")]
+    {
+        let _ = (bytes, log);
+        return;
+    }
     crate::fb_log::write_bytes(bytes);
     if log {
         crate::log::capture(bytes);

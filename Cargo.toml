@@ -38,6 +38,11 @@ linux-abi-trace = ["linux-abi"]
 # Minimal GDB remote stub on the second PL011 (QEMU -serial #2).
 gdb-stub = []
 fog = []
+# Diagnostic fog image with almost all console text suppressed: only the
+# single-byte boot markers, the panic banner and the direct EXC registers are
+# emitted. A hardware UART runs at a few bytes per second, so a full boot log
+# hides the first fault for minutes.
+fog-quiet = ["fog"]
 # Lenovo Y700 (SM8650 "kirby"): the same generic live-tree path as fog, with
 # the high DRAM window and the tree-provided GICv3/UART. Implies `fog` so the
 # probe/ramoops machinery is shared.
