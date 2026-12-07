@@ -38,6 +38,7 @@ pub fn run() {
     // Address-space reclamation invariants: partial unmap is refused without
     // touching the mapped page, teardown retires the root token once, and a
     // second teardown with the same token is refused.
+    ram_log::log("MMU RECLAIM TEST START");
     if !mmu::run_self_test() {
         exceptions::silver_handle_exception(9, 0, 0, 0);
     }
@@ -46,9 +47,11 @@ pub fn run() {
     // Enlarged DMA window: a first-fit run must cross a 2 MiB group boundary
     // and an oversized request must be refused. The display path depends on
     // this window holding two full-size surfaces.
+    ram_log::log("DMA WINDOW TEST START");
     if !mmu::run_dma_window_self_test() {
         exceptions::silver_handle_exception(9, 0, 0, 0);
     }
+    ram_log::log("DMA WINDOW OK");
     console::write_str("DMA WINDOW OK\r\n");
     ram_log::log("DMA WINDOW OK");
 
