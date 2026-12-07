@@ -351,7 +351,21 @@ pub fn probe(params: &BootParams) -> FogInfo {
     result.gic_v3 = gic
         .map(|info| info.kind == crate::fdt::GicKind::V3)
         .unwrap_or(false);
-    if let Some(gic) = gic {
+    if let Some(mut gic) = gic {
+        #[cfg(feature = "crosvm")]
+        {
+            // The Gunyah shim's payload tree advertises the shim's own GIC
+            // alias at 0x08000000/0x08010000, but crosvm's vGIC MMIO lives at
+            // 0x3FFF0000/0x3FFD0000 (the same addresses the XNU loader
+            // publishes). Accessing the shim alias logs MMIO-UNMAPPED and the
+            // redistributor walk never terminates.
+            if gic.distributor == 0x0800_0000 {
+                gic.distributor = 0x3FFF_0000;
+                gic.second = 0x3FFD_0000;
+                gic.stride = 0x2_0000;
+                gic.second_size = 0x2_0000;
+            }
+        }
         result.gic_dist_base = gic.distributor;
         result.gic_redist_base = gic.second;
         result.gic_stride = gic.stride;

@@ -425,6 +425,8 @@ pub extern "C" fn kernel_main() -> ! {
     }
 
     boot::interrupts::init();
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::ns16550::write_str("[irq ok]\r\n");
 
     // Touch and the on-screen keyboard are brought up lazily from the
     // scheduler idle loop (`osk::poll`), not here: that path runs with
@@ -433,6 +435,8 @@ pub extern "C" fn kernel_main() -> ! {
 
     vfs::init();
     seed::seed();
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::ns16550::write_str("[fs ok]\r\n");
     // The kernel streams SFS reads from the selected block device. Mutations
     // are disabled in this slice; /tmp is the writable filesystem.
     if sfs::loaded() {
@@ -472,6 +476,8 @@ pub extern "C" fn kernel_main() -> ! {
         console::write_str("BUNDLE SIGNATURES: none (integrity only)\r\n");
     }
 
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::ns16550::write_str("[boot ok]\r\n");
     boot::start::run()
 }
 

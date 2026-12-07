@@ -205,6 +205,24 @@ const GICD_CTLR_RWP: u32 = 1 << 31;
 /// Shared distributor setup: runs once on the boot CPU.
 pub fn init() {
     ensure_configured();
+    #[cfg(feature = "crosvm")]
+    {
+        fn hx(value: usize) {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            let mut text = [0u8; 16];
+            for (index, slot) in text.iter_mut().enumerate() {
+                *slot = HEX[((value >> (60 - index * 4)) & 0xf) as usize];
+            }
+            crate::ns16550::write_bytes(&text);
+        }
+        crate::ns16550::write_str("[gic] d=");
+        hx(GICD_BASE_PA.load(Ordering::Relaxed));
+        crate::ns16550::write_str(" r=");
+        hx(GICR_BASE_PA.load(Ordering::Relaxed));
+        crate::ns16550::write_str(" s=");
+        hx(GICR_STRIDE_RT.load(Ordering::Relaxed));
+        crate::ns16550::write_str("\r\n");
+    }
     TIMER_READY.store(false, Ordering::Relaxed);
     if GICD_BASE_PA.load(Ordering::Relaxed) == 0 {
         crate::console::write_str(

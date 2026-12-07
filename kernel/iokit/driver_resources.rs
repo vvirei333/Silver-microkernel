@@ -133,7 +133,19 @@ pub fn init(dtb: Option<&[u8]>) {
 
     // The interrupt controller is a device like any other: if the tree
     // describes one, that is the range drivers may be granted.
-    if let Some(gic) = tree.gic() {
+    if let Some(mut gic) = tree.gic() {
+        #[cfg(feature = "crosvm")]
+        {
+            // The Gunyah shim's payload tree advertises 0x08000000/0x08010000,
+            // but crosvm's vGIC MMIO is at 0x3FFF0000/0x3FFD0000. This runs
+            // after fog::probe, so the override must live here too.
+            if gic.distributor == 0x0800_0000 {
+                gic.distributor = 0x3FFF_0000;
+                gic.second = 0x3FFD_0000;
+                gic.stride = 0x2_0000;
+                gic.second_size = 0x2_0000;
+            }
+        }
         GIC_BASE.store(gic.distributor, Ordering::Release);
         let size = match gic.kind {
             crate::fdt::GicKind::V2 => 0x1000,
