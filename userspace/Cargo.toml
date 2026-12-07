@@ -11,6 +11,10 @@ license = "MIT"
 linux-abi = []
 # Hardware diagnostic image: run the seeded KMS probe once at shell startup.
 fog-drm-test = ["linux-abi"]
+# WerewolfOS product boot: start the Denial session automatically once the
+# shell is up. The kernel build passes this through when its own
+# `denial-autostart` feature is enabled.
+denial-autostart = ["linux-abi"]
 
 [dependencies]
 # Bare-metal TCP/IP stack. `std`/`alloc` stay off: the server uses fixed

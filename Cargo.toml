@@ -32,6 +32,10 @@ demo-tasks = []
 # the console userspace contain no Linux code at all; it can be removed from
 # the product by dropping one feature.
 linux-abi = []
+# WerewolfOS boot: start the Denial Wayland/Flutter session automatically once
+# the shell is up, instead of waiting for the user to type `linuxrun`. The
+# guest root disk must be attached (virtio-blk) and contain /sfs/sbin/init.
+denial-autostart = ["linux-abi"]
 # Opt-in diagnostic: print one console line per unsupported Linux ABI syscall
 # (capped), used while bringing up a libc.
 linux-abi-trace = ["linux-abi"]

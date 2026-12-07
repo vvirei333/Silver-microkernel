@@ -101,6 +101,9 @@ fn main() {
     if env::var_os("CARGO_FEATURE_FOG_DRM_TEST").is_some() {
         command.arg("--features").arg("fog-drm-test");
     }
+    if env::var_os("CARGO_FEATURE_DENIAL_AUTOSTART").is_some() {
+        command.arg("--features").arg("denial-autostart");
+    }
     let status = command
         .status()
         .expect("failed to invoke userspace cargo build");
