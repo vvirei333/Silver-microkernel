@@ -22,6 +22,20 @@ The native configuration: what boots from a plain Silver image.
 Build: `tools/build_alpine_*` and plain native images; the kernel crate
 without `linux-abi`.
 
+### crosvm + Gunyah image (Y700)
+
+The payload is loaded at `0x80600000` and the shim's DRAM window starts at
+`0x80000000`. Both are **link-time** values:
+
+```sh
+scripts/build-crosvm-image.sh          # sets SILVER_LINK_PA / SILVER_DRAM_BASE
+```
+
+Building with plain `cargo build` links at the fog default `0x40080000`; the
+boot stub then parks after the placement check (serial marker `B`) because the
+actual PC does not match. The script verifies the `.text` LMA before writing
+the Image.
+
 ## Mobile — PARTIALLY IMPLEMENTED (active development)
 
 The graphical configuration: real Linux desktop applications on Silver.
