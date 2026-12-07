@@ -17,7 +17,11 @@ pub fn run() -> ! {
     {
         console::write_str("SILVER PLATFORM READY\r\n");
         scheduler::init_fog();
+        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+        crate::ns16550::write_str("[sched init]\r\n");
         console::write_str("SILVER SCHEDULER START\r\n");
+        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+        crate::ns16550::write_str("[sched start]\r\n");
         scheduler::start();
     }
     #[cfg(not(feature = "fog"))]

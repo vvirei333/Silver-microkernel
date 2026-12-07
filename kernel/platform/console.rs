@@ -369,8 +369,12 @@ pub fn write_bytes_unlogged(bytes: &[u8]) {
 fn write_bytes_inner(bytes: &[u8], log: bool) {
     #[cfg(feature = "fog-quiet")]
     {
-        let _ = (bytes, log);
-        return;
+        // Suppress kernel log traffic only; userspace `write` goes through
+        // `write_bytes_unlogged` (log == false) and must stay visible.
+        if log {
+            let _ = bytes;
+            return;
+        }
     }
     crate::fb_log::write_bytes(bytes);
     if log {

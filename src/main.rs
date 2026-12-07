@@ -427,6 +427,12 @@ pub extern "C" fn kernel_main() -> ! {
     boot::interrupts::init();
     #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
     crate::ns16550::write_str("[irq ok]\r\n");
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::ns16550::write_str(if crate::timer::available() {
+        "[timer ok]\r\n"
+    } else {
+        "[timer off]\r\n"
+    });
 
     // Touch and the on-screen keyboard are brought up lazily from the
     // scheduler idle loop (`osk::poll`), not here: that path runs with
