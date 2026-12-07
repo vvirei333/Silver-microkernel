@@ -220,7 +220,7 @@ fn trace_switch(from: u64, to: u64, sp: u64, elr: u64) {
             .write((from, to, sp, elr));
         core::ptr::addr_of_mut!(TRACE_POS).write((pos + 1) % TRACE_LEN);
     }
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    #[cfg(feature = "crosvm-trace")]
     {
         static SWITCHES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
         let n = SWITCHES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
@@ -248,7 +248,7 @@ fn trace_switch(from: u64, to: u64, sp: u64, elr: u64) {
 
 #[no_mangle]
 pub extern "C" fn silver_mark_user_entry(entry: u64, sp: u64) {
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    #[cfg(feature = "crosvm-trace")]
     {
         static N: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);

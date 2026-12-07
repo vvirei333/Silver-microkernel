@@ -285,7 +285,7 @@ pub extern "C" fn silver_irq_signal_return(frame: *mut u64) {
 /// bank on the kernel stack; the result is written into frame[0] (x0).
 #[no_mangle]
 extern "C" fn silver_handle_syscall(frame: *mut u64) {
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    #[cfg(feature = "crosvm-trace")]
     {
         static ENTRIES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
         let n = ENTRIES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
@@ -311,7 +311,7 @@ extern "C" fn silver_handle_syscall(frame: *mut u64) {
     crate::gic::diag_timer_snapshot();
     let number = frame[8]; // x8 carries the call number
     crate::smp::probe(22);
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    #[cfg(feature = "crosvm-trace")]
     {
         static CALLS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
         let n = CALLS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);

@@ -10,7 +10,7 @@ pub extern "C" fn silver_handle_task_fault(esr: u64, elr: u64, far: u64) -> ! {
     // still hold one). Format matches the other kernel dumps: fixed-width
     // uppercase hex, \r\n line ends.
     {
-        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+        #[cfg(feature = "crosvm-trace")]
         {
             static FAULTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
             let n = FAULTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);

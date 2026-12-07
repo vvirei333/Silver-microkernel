@@ -136,7 +136,7 @@ pub fn cpu_init() {
 }
 
 pub fn handle_irq() {
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    #[cfg(feature = "crosvm-trace")]
     {
         static SEEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
         let n = SEEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);

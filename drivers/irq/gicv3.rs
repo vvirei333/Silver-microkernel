@@ -781,7 +781,7 @@ pub fn handle_irq() {
         _ if irq == timer_irq() => {
             timer::handle_irq();
             end_interrupt(acknowledge_register);
-            #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+            #[cfg(feature = "crosvm-trace")]
             {
                 static TICKS_SEEN: core::sync::atomic::AtomicU32 =
                     core::sync::atomic::AtomicU32::new(0);
