@@ -204,6 +204,12 @@ fn set_info(value: FogInfo) {
 /// stub enabled the high-half mapping but before the console exists, so it
 /// must not print. Returns the info it recorded; `valid == false` means the
 /// caller must stop instead of guessing a memory map.
+
+#[cfg(feature = "crosvm")]
+fn mark(byte: u8) {
+    crate::ns16550::write_byte(byte);
+}
+
 pub fn probe(params: &BootParams) -> FogInfo {
     let mut result = FogInfo::default();
 
@@ -216,11 +222,20 @@ pub fn probe(params: &BootParams) -> FogInfo {
         set_info(result);
         return result;
     };
+    #[cfg(feature = "crosvm")]
+    mark(b'a');
     let Some(tree) = Fdt::new(data) else {
         set_info(result);
         return result;
     };
+    #[cfg(feature = "crosvm")]
+    {
+        let size = tree.total_size().min(data.len());
+        cache_dtb(&data[..size]);
+    }
 
+    #[cfg(feature = "crosvm")]
+    mark(b'b');
     result.have_fdt = true;
     result.fdt_size = tree.total_size();
     result.boot_cpuid = tree.boot_cpuid();
@@ -236,6 +251,8 @@ pub fn probe(params: &BootParams) -> FogInfo {
         && FOG_COMPATIBLE
             .iter()
             .any(|needle| compatible_has(all_compatible, needle));
+    #[cfg(feature = "crosvm")]
+    mark(b'c');
     if !is_fog && !is_kirby {
         if cfg!(feature = "crosvm") {
             // Host-emulated guest: the tree is the authority. Everything the
@@ -310,6 +327,8 @@ pub fn probe(params: &BootParams) -> FogInfo {
     result.timer_from_fdt = timer_node_irq.is_some();
     let timer = timer_node_irq.unwrap_or(default_timer);
     result.timer_irq = timer;
+    #[cfg(feature = "crosvm")]
+    mark(b'd');
     let gic = tree.gic();
     let gic_raw = tree.gic_raw();
     result.gic_node = gic_raw.found;
@@ -339,8 +358,12 @@ pub fn probe(params: &BootParams) -> FogInfo {
     // Collect the live memory and reservation facts. The fixed array bounds
     // are deliberately generous for one SoC and the parser fails closed when a
     // tree has more entries than we can reason about.
+    #[cfg(feature = "crosvm")]
+    mark(b'e');
     let mut memory = [Region::default(); 16];
     let memory_count = tree.memory_regions(&mut memory);
+    #[cfg(feature = "crosvm")]
+    mark(b'f');
     let mut reserved = [Region::default(); 64];
     // `/reserved-memory` carve-outs fail closed too: an overflowing or
     // malformed `reg` must not be silently dropped from the exclusion list.
@@ -418,6 +441,8 @@ pub fn probe(params: &BootParams) -> FogInfo {
     // A V2 interrupt controller would need the GICv2 runtime path, which the
     // khaje port does not implement. Fail closed instead of programming a V3
     // frame at a V2 address.
+    #[cfg(feature = "crosvm")]
+    mark(b'g');
     result.valid = !truncated && !result.memory.is_empty() && result.gic_v3;
     set_info(result);
     result
@@ -606,7 +631,48 @@ fn copy_str(destination: &mut [u8], length: &mut usize, source: &str) {
     *length = count;
 }
 
+/// RAM copy of the live tree. crosvm places the FDT in the shim's 6 MiB
+/// window (`0x80200000`), outside the shared RAM window; later reads from
+/// that address can fault. Copy it once into .bss and serve every consumer
+/// from there.
+#[cfg(feature = "crosvm")]
+const DTB_COPY_CAPACITY: usize = 64 * 1024;
+#[cfg(feature = "crosvm")]
+static mut DTB_COPY: [u8; DTB_COPY_CAPACITY] = [0; DTB_COPY_CAPACITY];
+#[cfg(feature = "crosvm")]
+static DTB_COPY_LEN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(feature = "crosvm")]
+fn cache_dtb(data: &[u8]) {
+    if data.is_empty() || data.len() > DTB_COPY_CAPACITY {
+        return;
+    }
+    if DTB_COPY_LEN.load(core::sync::atomic::Ordering::Acquire) != 0 {
+        return;
+    }
+    unsafe {
+        let destination = core::ptr::addr_of_mut!(DTB_COPY) as *mut u8;
+        core::ptr::copy_nonoverlapping(data.as_ptr(), destination, data.len());
+    }
+    DTB_COPY_LEN.store(data.len(), core::sync::atomic::Ordering::Release);
+}
+
+#[cfg(feature = "crosvm")]
+fn cached_dtb() -> Option<&'static [u8]> {
+    let length = DTB_COPY_LEN.load(core::sync::atomic::Ordering::Acquire);
+    if length == 0 {
+        return None;
+    }
+    Some(unsafe {
+        core::slice::from_raw_parts(core::ptr::addr_of!(DTB_COPY) as *const u8, length)
+    })
+}
+
 pub(crate) fn dtb_slice<'a>(params: &BootParams) -> Option<&'a [u8]> {
+    #[cfg(feature = "crosvm")]
+    if let Some(copy) = cached_dtb() {
+        return Some(copy);
+    }
     let start = params.dtb_pa;
     let size = params.dtb_size;
     if start == 0 || size == 0 {

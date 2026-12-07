@@ -11,6 +11,11 @@ use alloc::boxed::Box;
 use crate::boot_metrics;
 use crate::{allocator, console, exceptions, frame_allocator, memory, ram_log};
 
+#[cfg(feature = "crosvm")]
+fn mark(byte: u8) {
+    crate::ns16550::write_byte(byte);
+}
+
 /// Minimal boot framebuffer proof. On the phone the Redmi `cont_splash`
 /// region is painted directly; on QEMU (and any non-fog profile) a small
 /// frame-allocator surface validates the writer without a display.
@@ -75,15 +80,23 @@ fn simplefb_boot() {
 /// caller keeps that allocation until the boot self-tests have run, so the
 /// heap is provably still valid once they have exercised the allocator.
 pub fn init() -> (usize, Box<u64>) {
+    #[cfg(feature = "crosvm")]
+    mark(b'1');
     let memory_map = memory::current();
     if !memory_map.is_valid() || memory_map.available.is_empty() {
         #[cfg(feature = "fog")]
         console::write_str("SILVER FOG HALT: invalid memory map\r\n");
         exceptions::silver_handle_exception(6, 0, 0, 0);
     }
+    #[cfg(feature = "crosvm")]
+    mark(b'2');
     let available_pages = frame_allocator::init(memory_map.available);
-
-    if !memory_map.is_valid() || available_pages == 0 || !frame_allocator::run_self_test() {
+    #[cfg(feature = "crosvm")]
+    mark(b'3');
+    let self_test = frame_allocator::run_self_test();
+    #[cfg(feature = "crosvm")]
+    mark(b'4');
+    if !memory_map.is_valid() || available_pages == 0 || !self_test {
         exceptions::silver_handle_exception(6, 0, 0, 0);
     }
     ram_log::log("FRAME ALLOC OK");
@@ -93,6 +106,8 @@ pub fn init() -> (usize, Box<u64>) {
     // `sfs_format::fsck`, which now tracks one bit per data block (a 16 MiB
     // rootfs has more blocks than a single file's `MAX_FILE_BLOCKS` window and
     // no longer fits a fixed stack array).
+    #[cfg(feature = "crosvm")]
+    mark(b'5');
     let Some(heap_base) = allocator::init() else {
         exceptions::silver_handle_exception(7, 0, 0, 0);
     };

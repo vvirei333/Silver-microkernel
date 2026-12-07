@@ -31,12 +31,16 @@ pub fn init(dtb: Option<&[u8]>) -> bool {
     }
     // A PCI SD host controller is a generic fallback: firmware-assigned BAR
     // on real ECAM boards, a fixed test window on QEMU's direct-kernel boot.
+    // The crosvm guest FDT names QEMU's ECAM address, but Gunyah does not map
+    // that physical window, so probing it is a synchronous external abort.
+    #[cfg(not(feature = "crosvm"))]
     if let Some(base) = crate::pci_boot::sdhci_base() {
         if crate::sdhci::init_at(base, 0x100, crate::sdhci::Variant::Generic) {
             install_sdhci();
             return true;
         }
     }
+    #[cfg(not(feature = "crosvm"))]
     if ecam_available(dtb) && crate::virtio_blk::init() {
         install(Device {
             name: "virtio-blk",

@@ -59,7 +59,7 @@ pub fn write_byte(byte: u8) {
     }
     let base = crate::memory::phys_to_virt(BASE_PA.load(Ordering::Relaxed) as usize);
     // Bounded wait: a dead emulator must not hang the console forever.
-    for _ in 0..100_000 {
+    for _ in 0..10_000 {
         if read(base, LSR) & LSR_THRE != 0 {
             break;
         }
