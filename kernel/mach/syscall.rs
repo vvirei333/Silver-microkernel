@@ -139,6 +139,10 @@ pub const SYS_KLOG: u64 = 110;
 /// (0 base, 1 size, 2 intid, 3 kind) so the userspace console driver binds to
 /// the tree instead of a hard-coded address. Requires `CAP_MMIO`.
 pub const SYS_UART_INFO: u64 = 111;
+/// Generic device port used by an EL0 server (attach/fetch/reply).
+pub const SYS_PORT_ATTACH: u64 = 112;
+pub const SYS_PORT_FETCH: u64 = 113;
+pub const SYS_PORT_REPLY: u64 = 114;
 
 const ARGUMENT_LIMIT: usize = 192;
 const PATH_LIMIT: usize = 191;
@@ -395,6 +399,9 @@ fn dispatch_for_personality(frame: &mut [u64; FRAME_QUADWORDS], number: u64) -> 
         SYS_LOG_DUMP => sys_log_dump(frame[0], frame[1]),
         SYS_KLOG => sys_klog(frame[0], frame[1]),
         SYS_UART_INFO => sys_uart_info(frame[0]),
+        SYS_PORT_ATTACH => sys_port_attach(),
+        SYS_PORT_FETCH => sys_port_fetch(frame[0], frame[1]),
+        SYS_PORT_REPLY => sys_port_reply(frame[0], frame[1], frame[2]),
         SYS_PLATFORM_INFO => sys_platform_info(frame[0], frame[1]),
         SYS_TASK_LIST => sys_task_list(frame[0], frame[1]),
         SYS_SPAWN_ARGS => sys_spawn_with_args(frame[0], frame[1], frame[2], frame[3]),
@@ -1483,6 +1490,59 @@ fn sys_klog(ptr: u64, len: u64) -> u64 {
     }
     crate::console::write_bytes(&bytes);
     0
+}
+
+/// Admin right for the single device-port server. It is the same trust class
+/// as console lending: a boot-time service, not an arbitrary client.
+fn sys_port_attach() -> u64 {
+    if !scheduler::current_task_has_rights(capability::CAP_CONSOLE_GRANT) {
+        return SYSCALL_ERROR;
+    }
+    if crate::port::attach() {
+        0
+    } else {
+        SYSCALL_ERROR
+    }
+}
+
+/// `SYS_PORT_FETCH(buffer, capacity)`: copies the pending request and returns
+/// `(seq << 32) | length`, or `SYSCALL_ERROR` when nothing is queued.
+fn sys_port_fetch(ptr: u64, capacity: u64) -> u64 {
+    if !scheduler::current_task_has_rights(capability::CAP_CONSOLE_GRANT) {
+        return SYSCALL_ERROR;
+    }
+    let capacity = capacity as usize;
+    if capacity < crate::port::MAX_BUFFER || ptr == 0 {
+        return SYSCALL_ERROR;
+    }
+    let mut buffer = alloc::vec![0_u8; crate::port::MAX_BUFFER];
+    let Some((seq, len)) = crate::port::take_write(&mut buffer) else {
+        return SYSCALL_ERROR;
+    };
+    if user_memory::copy_to_user(&buffer[..len], ptr).is_err() {
+        return SYSCALL_ERROR;
+    }
+    ((seq & 0xffff_ffff) << 32) | (len as u64 & 0xffff_ffff)
+}
+
+/// `SYS_PORT_REPLY(seq, buffer, length)`: publishes the reply for `seq`.
+fn sys_port_reply(seq: u64, ptr: u64, length: u64) -> u64 {
+    if !scheduler::current_task_has_rights(capability::CAP_CONSOLE_GRANT) {
+        return SYSCALL_ERROR;
+    }
+    let length = length as usize;
+    if length > crate::port::MAX_BUFFER || (length != 0 && ptr == 0) {
+        return SYSCALL_ERROR;
+    }
+    let mut buffer = alloc::vec![0_u8; length];
+    if user_memory::copy_from_user(ptr, &mut buffer).is_err() {
+        return SYSCALL_ERROR;
+    }
+    if crate::port::complete(seq, &buffer) {
+        0
+    } else {
+        SYSCALL_ERROR
+    }
 }
 
 fn sys_uart_info(which: u64) -> u64 {
