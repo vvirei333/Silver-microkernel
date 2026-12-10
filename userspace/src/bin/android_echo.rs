@@ -18,11 +18,16 @@ mod ipc;
 mod syscall;
 
 use core::panic::PanicInfo;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 const CODE_ECHO: u32 = 1;
 const CODE_PING: u32 = 2;
 const CODE_CHECKSUM: u32 = 3;
 const CODE_CAP: u32 = 4;
+const CODE_COUNT: u32 = 5;
+const CODE_ONEWAY: u32 = 100;
+
+static ONEWAY_COUNT: AtomicU32 = AtomicU32::new(0);
 
 struct Echo;
 
@@ -69,6 +74,12 @@ impl android::Handler for Echo {
         data: &[u8],
         out: &mut [u8],
     ) -> usize {
+        if header.oneway() {
+            if header.code == CODE_ONEWAY {
+                ONEWAY_COUNT.fetch_add(1, Ordering::Relaxed);
+            }
+            return 0;
+        }
         let reply = android_proto::binder::TxHeader {
             command: android_proto::binder::BR_REPLY,
             code: header.code,
@@ -77,6 +88,15 @@ impl android::Handler for Echo {
             data_size: 0,
             offsets: 0,
         };
+        if header.code == CODE_COUNT {
+            return android_proto::binder::encode(
+                reply,
+                &ONEWAY_COUNT.load(Ordering::Relaxed).to_le_bytes(),
+                &[],
+                out,
+            )
+            .unwrap_or(0);
+        }
         android_proto::binder::encode(reply, data, &[], out).unwrap_or(0)
     }
 

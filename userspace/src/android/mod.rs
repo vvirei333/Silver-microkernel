@@ -168,6 +168,8 @@ pub struct ServiceManager {
     inbox: android_proto::Inbox<4>,
     relays: android_proto::RelayTable,
     pool: Pool,
+    /// Transaction id source for oneway binder frames (no relay entry).
+    binder_txn: u32,
 }
 
 impl ServiceManager {
@@ -178,6 +180,7 @@ impl ServiceManager {
             inbox: android_proto::Inbox::new(),
             relays: android_proto::RelayTable::new(),
             pool: Pool::new(),
+            binder_txn: 1,
         }
     }
 
@@ -349,8 +352,37 @@ impl ServiceManager {
             return;
         };
         if !syscall::task_alive(target) {
+            if kind == android_proto::Kind::Binder {
+                // Binder answers a dead target with BR_DEAD_REPLY; a oneway
+                // call is simply dropped.
+                if let Ok(header) = android_proto::binder::TxHeader::decode(&payload[4..]) {
+                    if header.oneway() {
+                        return;
+                    }
+                    let dead = android_proto::binder::TxHeader {
+                        command: android_proto::binder::BR_DEAD_REPLY,
+                        code: header.code,
+                        flags: 0,
+                        sender_pid: 0,
+                        data_size: 0,
+                        offsets: 0,
+                    };
+                    reply(caller, android_proto::Kind::Binder, caller_txn, &dead.encode());
+                    return;
+                }
+            }
             reply(caller, android_proto::Kind::Error, caller_txn, b"EDEAD");
             return;
+        }
+        if kind == android_proto::Kind::Binder {
+            if let Ok(header) = android_proto::binder::TxHeader::decode(&payload[4..]) {
+                if header.oneway() {
+                    let txn = self.binder_txn;
+                    self.binder_txn = self.binder_txn.wrapping_add(1).max(1);
+                    let _ = send_frames(target, kind, txn, &payload[4..]);
+                    return;
+                }
+            }
         }
         if kind == android_proto::Kind::TransactShared {
             // The manager owns the pool, so it is the one that can lease the
@@ -601,6 +633,21 @@ impl Client {
         self.request(android_proto::Kind::Binder, &payload[..end])
     }
 
+    /// Sends a oneway binder-lite message. No reply is awaited; the manager
+    /// drops it silently if the target is gone (binder semantics).
+    pub fn binder_transact_oneway(&mut self, handle: u32, message: &[u8]) -> bool {
+        let end = 4 + message.len();
+        if end > android_proto::MAX_PAYLOAD {
+            return false;
+        }
+        let txn = self.next_txn;
+        self.next_txn = self.next_txn.wrapping_add(1).max(1);
+        let mut payload = [0_u8; android_proto::MAX_PAYLOAD];
+        android_proto::put_u32(&mut payload, handle);
+        payload[4..end].copy_from_slice(message);
+        send_frames(self.server, android_proto::Kind::Binder, txn, &payload[..end])
+    }
+
     /// Sends a transaction that names a capability delegated beforehand with
     /// `SYS_CAP_GRANT`/`SYS_DMA_GRANT_SELF`. The service resolves it from its
     /// own table; the id is never sent over the wire.
@@ -792,7 +839,9 @@ impl Server {
                     let body_end = body_start + header.data_size as usize;
                     let mut out = [0_u8; android_proto::MAX_PAYLOAD];
                     let out_len = handler.transact_binder(&header, &data[body_start..body_end], &mut out);
-                    reply(sender, android_proto::Kind::Binder, txn, &out[..out_len]);
+                    if !header.oneway() {
+                        reply(sender, android_proto::Kind::Binder, txn, &out[..out_len]);
+                    }
                 }
                 android_proto::Kind::Hello => {
                     reply(sender, android_proto::Kind::Reply, txn, b"ANDROID-1");

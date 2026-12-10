@@ -199,6 +199,60 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
         ok
     };
 
+    // Oneway delivery + BR_REPLY counter query.
+    let oneway_ok = {
+        use android_proto::binder;
+        let header = binder::TxHeader {
+            command: binder::BC_TRANSACTION,
+            code: 100,
+            flags: binder::TF_ONE_WAY,
+            sender_pid: 0,
+            data_size: 0,
+            offsets: 0,
+        };
+        let mut message = [0_u8; 64];
+        let len = binder::encode(header, b"", &[], &mut message).unwrap_or(0);
+        let sent = client.binder_transact_oneway(handle, &message[..len]);
+        let query = binder::TxHeader {
+            command: binder::BC_TRANSACTION,
+            code: 5,
+            flags: 0,
+            sender_pid: 0,
+            data_size: 0,
+            offsets: 0,
+        };
+        let qlen = binder::encode(query, b"", &[], &mut message).unwrap_or(0);
+        let mut count: u64 = u64::MAX;
+        let counted = match client.binder_transact(handle, &message[..qlen]) {
+            Some((android_proto::Kind::Binder, reply)) => match binder::TxHeader::decode(reply) {
+                Ok(parsed) if parsed.data_size == 4 => {
+                    count = u32::from_le_bytes([
+                        reply[binder::HEADER_LEN],
+                        reply[binder::HEADER_LEN + 1],
+                        reply[binder::HEADER_LEN + 2],
+                        reply[binder::HEADER_LEN + 3],
+                    ]) as u64;
+                    count >= 1
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        syscall::print("P5 oneway sent=");
+        syscall::print_dec_u64(u64::from(sent));
+        syscall::print(" count=");
+        syscall::print_dec_u64(count);
+        syscall::print("\r\n");
+        if sent && counted {
+            record(b"probe: oneway ok\n");
+            syscall::print("P5 ONEWAY OK\r\n");
+        } else {
+            record(b"probe: oneway failed\n");
+            syscall::print("P5 ONEWAY FAIL\r\n");
+        }
+        sent && counted
+    };
+
     let mut passed = false;
     for _ in 0..40 {
         let ping_ok = match client.transact(handle, CODE_PING, b"") {
@@ -212,7 +266,7 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
                 _ => false,
             }
         };
-        if shared_ok && cap_ok && binder_ok && ping_ok && echo_ok {
+        if shared_ok && cap_ok && binder_ok && oneway_ok && ping_ok && echo_ok {
             passed = true;
             break;
         }

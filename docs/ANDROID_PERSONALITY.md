@@ -43,7 +43,8 @@ Silver microkernel (mach core: tasks, threads, mailboxes, frames, caps)
   a 24-byte transaction header (code, flags, sender, data/offset sizes) and
   `(member, target)` offset pairs, host-tested. This is the bytes a
   `libbinder`-shaped caller will place inside a framed transaction; the
-  kernel never parses them.
+  kernel never parses them. Oneway calls are delivered without a reply, and a
+  dead target produces `BR_DEAD_REPLY` (a oneway call is dropped).
 - Shared-memory heap (`Kind::AllocBuffer`): the manager owns one fixed DMA
   pool and is the only personality task with `CAP_MMIO`. Clients lease a
   block, map it, and the manager re-leases the same range to the destination
@@ -98,6 +99,22 @@ grow into a second Linux:
 - **Size budget review.** Kernel growth is reviewed per phase; a helper that
   only one personality needs belongs in EL0.
 
+### Baseline (QEMU TCG, 1 vCPU, 2026-12-10)
+
+Recorded with the shell's `bench all` so later phases can be compared. These
+are emulation numbers, not hardware; they bound regressions, not the product.
+
+| Operation | ns/op | ops/s |
+|---|---:|---:|
+| syscall (`SYS_WHOAMI`) | 3321 | 301k |
+| scheduler yield | 5416 | 185k |
+| fs open+close (ram) | 13167 | 76k |
+| vm warm touch (1 MiB) | 30 | 33.2M |
+| memcpy 64 KiB | 257768 | 3.9k (242 MiB/s) |
+
+Hardware numbers (tablet, KVM-backed QEMU) remain UNPROVEN and are reported
+separately when measured.
+
 ## Lean shell policy
 
 The product shell is AOSP 16 without GMS. "Lean" means no redundant services,
@@ -149,7 +166,7 @@ The rest stays on the roadmap and must be reported as unproven until tested.
 | 3 (done) | handle passing | `TransactHandle` resolves a delegated capability; undelegated rights fail with `EPERM` |
 | 4 (done) | heap service | only the manager holds `CAP_MMIO`; clients map leased ranges without it |
 | 4 | AOSP libbinder shim | unmodified `libbinder` client reaches a Silver-hosted service |
-| 5 | libbinder shim | binder-lite wire types done; unmodified `libbinder` client reaches a Silver-hosted service next |
+| 5 (wire done) | libbinder shim | binder-lite transactions, oneway and `BR_DEAD_REPLY` pass end to end; unmodified `libbinder` is next |
 | 6 | servicemanager + zygote bootstrap | `app_process` starts and registers |
 | 6 | HAL shims (composer, input, audio, sensors) | SurfaceFlinger presents a software-composed frame |
 
