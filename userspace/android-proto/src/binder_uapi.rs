@@ -421,6 +421,94 @@ impl<'a> WriteCursor<'a> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Building the read buffer
+// ---------------------------------------------------------------------------
+
+/// Appends driver replies to the read half of `BINDER_WRITE_READ`. The caller
+/// owns the destination slice; this type never allocates and fails closed when
+/// the buffer is too small.
+pub struct ReadWriter<'a> {
+    out: &'a mut [u8],
+    offset: usize,
+}
+
+impl<'a> ReadWriter<'a> {
+    pub fn new(out: &'a mut [u8]) -> Self {
+        Self { out, offset: 0 }
+    }
+
+    pub fn len(&self) -> usize {
+        self.offset
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.offset == 0
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> Result<usize, ParseError> {
+        let end = self.offset.checked_add(bytes.len()).ok_or(ParseError::ShortBuffer)?;
+        if end > self.out.len() {
+            return Err(ParseError::ShortBuffer);
+        }
+        self.out[self.offset..end].copy_from_slice(bytes);
+        self.offset = end;
+        Ok(bytes.len())
+    }
+
+    /// A zero-length status command: `BR_NOOP`, `BR_TRANSACTION_COMPLETE`,
+    /// `BR_DEAD_REPLY`, `BR_FAILED_REPLY`, `BR_FINISHED`, `BR_SPAWN_LOOPER`.
+    pub fn status(&mut self, command: u32) -> Result<usize, ParseError> {
+        if !matches!(
+            command,
+            BR_NOOP
+                | BR_TRANSACTION_COMPLETE
+                | BR_DEAD_REPLY
+                | BR_FAILED_REPLY
+                | BR_FINISHED
+                | BR_SPAWN_LOOPER
+        ) {
+            return Err(ParseError::BadCommand(command));
+        }
+        self.append(&command.to_le_bytes())
+    }
+
+    /// A fixed-argument driver command (`BR_DEAD_BINDER`,
+    /// `BR_CLEAR_DEATH_NOTIFICATION_DONE`, ...). The argument must match the
+    /// command's `_IOC_SIZE`.
+    pub fn fixed(&mut self, command: u32, argument: &[u8]) -> Result<usize, ParseError> {
+        let size = ((command >> 16) & 0x3fff) as usize;
+        if size != argument.len() || command == BR_TRANSACTION || command == BR_REPLY {
+            return Err(ParseError::BadCommand(command));
+        }
+        let mut total = self.append(&command.to_le_bytes())?;
+        total += self.append(argument)?;
+        Ok(total)
+    }
+
+    /// A `BR_TRANSACTION` or `BR_REPLY` followed by its parcel and offsets.
+    /// `data_size`/`offsets_size` are filled from the slices; the pointer
+    /// fields stay as the caller set them (they name the receiver's buffer).
+    pub fn transaction(
+        &mut self,
+        command: u32,
+        mut data: TransactionData,
+        payload: &[u8],
+        offsets: &[u8],
+    ) -> Result<usize, ParseError> {
+        if command != BR_TRANSACTION && command != BR_REPLY {
+            return Err(ParseError::BadCommand(command));
+        }
+        data.data_size = payload.len() as u64;
+        data.offsets_size = offsets.len() as u64;
+        let mut total = self.append(&command.to_le_bytes())?;
+        total += self.append(&data.encode())?;
+        total += self.append(payload)?;
+        total += self.append(offsets)?;
+        Ok(total)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -609,5 +697,93 @@ mod tests {
             WriteCursor::new(&buffer).next(),
             Err(ParseError::BadTransaction) | Err(ParseError::ShortBuffer)
         ));
+    }
+
+    #[test]
+    fn read_writer_emits_status_and_transaction() {
+        let mut out = [0_u8; 4 + 4 + 4 + 64 + 4 + 8];
+        let mut writer = ReadWriter::new(&mut out);
+        writer.status(BR_NOOP).unwrap();
+        writer.status(BR_TRANSACTION_COMPLETE).unwrap();
+        let txn = TransactionData {
+            target: 0x77,
+            code: 2,
+            ..Default::default()
+        };
+        writer
+            .transaction(BR_TRANSACTION, txn, b"data", &[0; 8])
+            .unwrap();
+        let used = writer.len();
+        assert_eq!(
+            u32::from_le_bytes(out[0..4].try_into().unwrap()),
+            BR_NOOP
+        );
+        assert_eq!(
+            u32::from_le_bytes(out[4..8].try_into().unwrap()),
+            BR_TRANSACTION_COMPLETE
+        );
+        assert_eq!(
+            u32::from_le_bytes(out[8..12].try_into().unwrap()),
+            BR_TRANSACTION
+        );
+        let decoded = TransactionData::decode(&out[12..76]).unwrap();
+        assert_eq!(decoded.data_size, 4);
+        assert_eq!(decoded.offsets_size, 8);
+        assert_eq!(&out[76..80], b"data");
+        assert_eq!(used, out.len());
+    }
+
+    #[test]
+    fn read_writer_refuses_wrong_command_and_small_buffer() {
+        let mut out = [0_u8; 8];
+        let mut writer = ReadWriter::new(&mut out);
+        assert!(matches!(
+            writer.status(BC_TRANSACTION),
+            Err(ParseError::BadCommand(_))
+        ));
+        let mut tiny = [0_u8; 3];
+        let mut writer = ReadWriter::new(&mut tiny);
+        assert_eq!(writer.status(BR_NOOP), Err(ParseError::ShortBuffer));
+    }
+
+    #[test]
+    fn write_buffer_to_reply_roundtrip() {
+        // A client BC_TRANSACTION, as libbinder would put it in the write half.
+        let mut write = [0_u8; 4 + 64 + 2];
+        write[0..4].copy_from_slice(&BC_TRANSACTION.to_le_bytes());
+        let request = TransactionData {
+            target: 5,
+            code: 9,
+            data_size: 2,
+            ..Default::default()
+        };
+        write[4..68].copy_from_slice(&request.encode());
+        write[68..70].copy_from_slice(b"hi");
+
+        let mut cursor = WriteCursor::new(&write);
+        let Some(Command::Transaction { data, payload, .. }) = cursor.next().unwrap() else {
+            panic!("expected a transaction");
+        };
+        assert_eq!(data.handle(), 5);
+        assert_eq!(payload, b"hi");
+
+        // The shim answers with BR_REPLY carrying the same code and handle.
+        let mut read = [0_u8; 4 + 64 + 2];
+        let mut writer = ReadWriter::new(&mut read);
+        let reply = TransactionData {
+            target: data.target,
+            code: data.code,
+            ..Default::default()
+        };
+        writer.transaction(BR_REPLY, reply, b"ok", &[]).unwrap();
+
+        assert_eq!(
+            u32::from_le_bytes(read[0..4].try_into().unwrap()),
+            BR_REPLY
+        );
+        let decoded = TransactionData::decode(&read[4..68]).unwrap();
+        assert_eq!(decoded.handle(), 5);
+        assert_eq!(decoded.code, 9);
+        assert_eq!(&read[68..70], b"ok");
     }
 }
