@@ -38,6 +38,14 @@ linux-abi-trace = ["linux-abi"]
 # Android personality skeleton: embeds and supervises `android_init`, the EL0
 # service manager that speaks framed IPC. The kernel itself stays Android-
 # agnostic; this only adds the userspace image to the product.
+# WerewolfOS boot: start the Denial Wayland/Flutter session automatically once
+# the shell is up, instead of waiting for the user to type `linuxrun`.
+denial-autostart = ["linux-abi"]
+# Development images only: accept an unsigned recovery request.
+recovery-dev = []
+# Diagnostics only: write boot progress marks into the last sectors of the
+# block device.
+diag-marks = []
 android-personality = []
 # Minimal GDB remote stub on the second PL011 (QEMU -serial #2).
 gdb-stub = []

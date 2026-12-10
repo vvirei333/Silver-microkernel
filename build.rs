@@ -110,6 +110,9 @@ fn main() {
     if env::var_os("CARGO_FEATURE_ANDROID_PERSONALITY").is_some() {
         command.arg("--features").arg("android-personality");
     }
+    if env::var_os("CARGO_FEATURE_DENIAL_AUTOSTART").is_some() {
+        command.arg("--features").arg("denial-autostart");
+    }
     let status = command
         .status()
         .expect("failed to invoke userspace cargo build");

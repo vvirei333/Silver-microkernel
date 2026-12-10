@@ -12,6 +12,8 @@ linux-abi = []
 # Android personality skeleton: the service manager task is supervised by
 # silverd. The protocol module itself always builds, so host tests can run it.
 android-personality = []
+# WerewolfOS product boot: start the Denial session once the shell is up.
+denial-autostart = ["linux-abi"]
 # Hardware diagnostic image: run the seeded KMS probe once at shell startup.
 fog-drm-test = ["linux-abi"]
 
