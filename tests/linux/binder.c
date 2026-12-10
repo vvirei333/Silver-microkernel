@@ -92,7 +92,28 @@ static int transact(long fd, unsigned code, const unsigned char *write, unsigned
     return (int)wr.read_consumed;
 }
 
+
+/* Top-byte-ignore check: map a page, store a word, then read it back through
+ * a tagged pointer. A working TBI makes the top byte irrelevant. */
+static void tbi_test(void) {
+    long page = sys6(222, 0, 4096, 3, 0x22, -1, 0);
+    if (page < 0) {
+        put("TBI SKIP\n", 9);
+        return;
+    }
+    volatile unsigned int *plain = (volatile unsigned int *)page;
+    *plain = 0x5A5A1234u;
+    volatile unsigned int *tagged =
+        (volatile unsigned int *)((unsigned long)page | 0x0200000000000000UL);
+    if (*tagged == 0x5A5A1234u) {
+        put("TBI OK\n", 7);
+    } else {
+        put("TBI FAIL\n", 9);
+    }
+}
+
 void _start(void) {
+    tbi_test();
     long fd = sys3(56, -100, (long)"/dev/binder", 2);
     num("open binder: ", fd);
     if (fd < 0) { put("BINDER BRIDGE FAIL\n", 20); sys3(93, 1, 0, 0); for (;;) {} }
