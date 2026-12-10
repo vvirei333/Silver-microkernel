@@ -156,6 +156,24 @@ order of value:
 The skeleton only proves point 3's shape (handles are explicit capabilities).
 The rest stays on the roadmap and must be reported as unproven until tested.
 
+## `/dev/binder` transport skeleton
+
+The Linux ABI exposes `/dev/binder` (and `/dev/binderfs/binder`) as a synthetic
+character device, but only as a *transport*:
+
+- `BINDER_VERSION` reports protocol 8;
+- `BINDER_SET_MAX_THREADS`, `BINDER_SET_CONTEXT_MGR` and `BINDER_THREAD_EXIT`
+  are validated and accepted;
+- `BINDER_WRITE_READ` validates the 48-byte `binder_write_read`, caps both
+  buffers, and updates `write_consumed`/`read_consumed`.
+
+The kernel deliberately does not parse commands, own handles or deliver
+transactions. That contract is the seam for an EL0 broker built on
+`android_proto::broker`: the same uapi bytes it already parses in host tests
+will arrive through this device. Until the broker attaches, a write buffer is
+consumed with no read events, which keeps a probing `libbinder` from spinning
+and keeps binder semantics out of the microkernel.
+
 ## Staging
 
 | Phase | Deliverable | Done when |

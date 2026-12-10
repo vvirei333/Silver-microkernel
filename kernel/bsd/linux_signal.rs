@@ -19,6 +19,7 @@ use crate::{mmu, scheduler, user_memory};
 
 pub const SIGCHLD: u32 = 17;
 pub const SIGKILL: u32 = 9;
+pub const SIGSTOP: u32 = 19;
 pub const SIGSEGV: u32 = 11;
 
 /// One kernel `struct sigaction`: handler, flags, restorer, mask.

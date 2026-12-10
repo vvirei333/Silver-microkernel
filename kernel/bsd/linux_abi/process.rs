@@ -469,8 +469,13 @@ pub(super) fn linux_rt_sigaction(signal: u64, action_pointer: u64, old_pointer: 
     // POSIX/Linux do not permit changing SIGKILL or SIGSTOP dispositions.
     // In particular, accepting SIG_IGN for SIGKILL would make linux_kill's
     // ignored-disposition fast path bypass the unconditionally fatal signal.
-    if action_pointer != 0 && matches!(signal, crate::linux_signal::SIGKILL as u64 | 19) {
-        return errno(EINVAL);
+    if action_pointer != 0 {
+        // Match by value: a cast is not a pattern in current Rust.
+        let sigkill = u64::from(crate::linux_signal::SIGKILL);
+        let sigstop = u64::from(crate::linux_signal::SIGSTOP);
+        if signal == sigkill || signal == sigstop {
+            return errno(EINVAL);
+        }
     }
     let task = scheduler::current_task_id();
     if old_pointer != 0 {
