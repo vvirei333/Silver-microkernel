@@ -49,7 +49,11 @@ fi
 
 # Hold the FIFO read-write for the lifetime of the VM so stdin never hits EOF.
 exec 3<>"$D/cin"
-exec "$CROSVM" run --disable-sandbox --mem "$MEM_MB" --cpus 1 $BLOCK \
+GDB_FLAG=""
+if [ -n "${GDB:-}" ]; then
+    GDB_FLAG="--gdb $GDB"
+fi
+exec "$CROSVM" run --disable-sandbox --mem "$MEM_MB" --cpus 1 $BLOCK $GDB_FLAG \
     --hypervisor gunyah \
     --protected-vm-pseudo-unprotected \
     --hugepages --prepare-lend-mthp-mode single \
