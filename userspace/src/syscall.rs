@@ -118,6 +118,8 @@ pub const PROGRAM_ANDROID_INIT: u64 = 22;
 pub const PROGRAM_ANDROID_ECHO: u64 = 23;
 /// Android personality skeleton: phase-1 smoke test client.
 pub const PROGRAM_ANDROID_PROBE: u64 = 24;
+/// EL0 binder broker service.
+pub const PROGRAM_BINDERD: u64 = 25;
 /// Sentinel program ID for tasks spawned from a dynamically loaded ELF.
 pub const PROGRAM_DYNAMIC: u64 = u64::MAX - 1;
 /// May lend the console and write the unconditional diagnostic channel.

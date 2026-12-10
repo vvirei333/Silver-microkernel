@@ -28,7 +28,9 @@ const ANDROID_ECHO: usize = 6;
 #[cfg(feature = "android-personality")]
 const ANDROID_PROBE: usize = 7;
 #[cfg(feature = "android-personality")]
-const SERVICE_COUNT: usize = 8;
+const BINDERD: usize = 8;
+#[cfg(feature = "android-personality")]
+const SERVICE_COUNT: usize = 9;
 #[cfg(not(feature = "android-personality"))]
 const SERVICE_COUNT: usize = 5;
 
@@ -88,6 +90,8 @@ pub extern "C" fn _start(_argument: u64) -> ! {
         Service::new("android_echo", syscall::PROGRAM_ANDROID_ECHO),
         #[cfg(feature = "android-personality")]
         Service::new("android_probe", syscall::PROGRAM_ANDROID_PROBE),
+        #[cfg(feature = "android-personality")]
+        Service::new("binderd", syscall::PROGRAM_BINDERD),
     ];
 
     // Start in dependency order. A failure is not fatal any more: the same
@@ -193,6 +197,8 @@ fn try_start(index: usize, services: &mut [Service; SERVICE_COUNT]) -> bool {
         ANDROID_ECHO => start_android(syscall::PROGRAM_ANDROID_ECHO),
         #[cfg(feature = "android-personality")]
         ANDROID_PROBE => start_android(syscall::PROGRAM_ANDROID_PROBE),
+        #[cfg(feature = "android-personality")]
+        BINDERD => start_binderd(),
         _ => None,
     };
 
@@ -387,6 +393,11 @@ fn start_android(program: u64) -> Option<(u64, u64)> {
     };
     // `android_init` reports `ANDROID READY` to SilverD; give it our id.
     spawn_and_grant(program, syscall::task_id(), rights)
+}
+
+#[cfg(feature = "android-personality")]
+fn start_binderd() -> Option<(u64, u64)> {
+    spawn_and_grant(syscall::PROGRAM_BINDERD, 0, syscall::CAP_CONSOLE_GRANT)
 }
 
 /// Waits for Scout's `SCOUT READY` handshake.

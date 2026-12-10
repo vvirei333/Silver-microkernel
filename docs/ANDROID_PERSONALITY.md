@@ -174,6 +174,16 @@ will arrive through this device. Until the broker attaches, a write buffer is
 consumed with no read events, which keeps a probing `libbinder` from spinning
 and keeps binder semantics out of the microkernel.
 
+### EL0 broker (`binderd`)
+
+`binderd` is an ordinary supervised EL0 service. It registers as
+`binder.broker`, owns a `Broker` with the AOSP context manager, and answers
+requests whose payload is one `Kind::Binder` frame stream. A request carries
+the client's `BINDER_WRITE_READ` write buffer; the reply carries the broker's
+read buffer. Until the kernel bridge lands it also publishes `android.echo` on
+handle 1, so `getService` + a transaction can be exercised end to end from a
+native client.
+
 ## Staging
 
 | Phase | Deliverable | Done when |

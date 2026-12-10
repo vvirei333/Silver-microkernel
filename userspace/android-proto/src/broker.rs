@@ -93,6 +93,13 @@ impl Broker {
         true
     }
 
+    /// Registers a service name in the AOSP context manager. The broker still
+    /// routes transactions to `handle`, so a name and an endpoint are two views
+    /// of the same service.
+    pub fn add_service(&mut self, name: crate::aosp::Name, handle: u32) -> bool {
+        self.services.add(name, handle)
+    }
+
     pub fn is_registered(&self, handle: u32) -> bool {
         self.endpoints.iter().any(|e| e.alive && e.handle == handle)
     }
