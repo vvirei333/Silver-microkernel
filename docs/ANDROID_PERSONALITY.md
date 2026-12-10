@@ -167,6 +167,12 @@ character device, but only as a *transport*:
 - `BINDER_WRITE_READ` validates the 48-byte `binder_write_read`, caps both
   buffers, and updates `write_consumed`/`read_consumed`.
 
+`binderd` attaches to a generic EL0 port (`SYS_PORT_ATTACH/FETCH/REPLY`).
+When a server is attached, `BINDER_WRITE_READ` copies the write buffer to that
+server and waits for its read buffer; the kernel never parses a command. The
+port is a single in-flight 4 KiB spool with a task id and a sequence number, so
+it is a transport, not a binder implementation.
+
 The kernel deliberately does not parse commands, own handles or deliver
 transactions. That contract is the seam for an EL0 broker built on
 `android_proto::broker`: the same uapi bytes it already parses in host tests

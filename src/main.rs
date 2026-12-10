@@ -105,6 +105,9 @@ mod interrupts;
 #[cfg(not(feature = "std"))]
 #[path = "../kernel/mach/ipc.rs"]
 mod ipc;
+#[cfg(not(feature = "std"))]
+#[path = "../kernel/mach/port.rs"]
+mod port;
 #[path = "../kernel/conf/irq_policy.rs"]
 mod irq_policy;
 #[cfg(all(not(feature = "std"), feature = "linux-abi"))]

@@ -398,6 +398,39 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
             {
                 return errno(EINVAL);
             }
+            if crate::port::server_alive() {
+                if write_size as usize > crate::port::MAX_BUFFER
+                    || read_size as usize > crate::port::MAX_BUFFER
+                {
+                    return errno(ENOMEM);
+                }
+                let mut request = alloc::vec![0_u8; write_size as usize];
+                if write_size != 0
+                    && user_memory::copy_from_user(write_buffer, &mut request).is_err()
+                {
+                    return errno(EFAULT);
+                }
+                let Some(seq) = crate::port::submit(&request) else {
+                    return errno(EAGAIN);
+                };
+                if !crate::port::wait_done(seq) {
+                    return errno(EAGAIN);
+                }
+                let mut reply = alloc::vec![0_u8; crate::port::MAX_BUFFER];
+                let Some(length) = crate::port::take_read(&mut reply) else {
+                    return errno(EIO);
+                };
+                let copy = length.min(read_size as usize);
+                if copy != 0 && user_memory::copy_to_user(&reply[..copy], read_buffer).is_err() {
+                    return errno(EFAULT);
+                }
+                raw[8..16].copy_from_slice(&write_size.to_le_bytes());
+                raw[32..40].copy_from_slice(&(copy as u64).to_le_bytes());
+                if user_memory::copy_to_user(&raw, argument).is_err() {
+                    return errno(EFAULT);
+                }
+                return 0;
+            }
             raw[8..16].copy_from_slice(&write_size.to_le_bytes());
             raw[32..40].copy_from_slice(&read_consumed.to_le_bytes());
             if user_memory::copy_to_user(&raw, argument).is_err() {
