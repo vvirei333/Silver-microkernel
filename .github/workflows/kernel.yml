@@ -42,7 +42,7 @@ jobs:
           set -o pipefail
           SILVER_LINK_PA=0x80600000 SILVER_DRAM_BASE=0x80000000 SILVER_KERNEL_VIRT_BASE=0 \
           cargo build --release --target aarch64-unknown-none \
-            --no-default-features --features no_std,gunyah-vm,android-personality,linux-abi 2>&1 | tee build-vm.log
+            --no-default-features --features no_std,gunyah-vm,android-personality,linux-abi,binder-probe 2>&1 | tee build-vm.log
 
       - name: Surface build failure
         if: failure()

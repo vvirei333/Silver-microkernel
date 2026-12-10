@@ -180,6 +180,16 @@ will arrive through this device. Until the broker attaches, a write buffer is
 consumed with no read events, which keeps a probing `libbinder` from spinning
 and keeps binder semantics out of the microkernel.
 
+### Embedded bridge probe
+
+The `binder-probe` feature builds `tests/linux/binder.c` with the available
+AArch64 GCC and seeds it as `/bin/linux-binder`; `binder` in Howl runs it. It
+checks `BINDER_VERSION`, submits a real `BC_TRANSACTION` to handle 0 and
+verifies the `getService("android.echo")` reply. In the identity VM profile the
+probe is linked at `0x4000_0000` because slot 0 carries the kernel's MMIO
+identity mapping, so a Linux ELF at `0x0040_0000` cannot be installed there.
+The full path reports `BINDER BRIDGE PASS` inside the Gunyah VM without a disk.
+
 ### EL0 broker (`binderd`)
 
 `binderd` is an ordinary supervised EL0 service. It registers as

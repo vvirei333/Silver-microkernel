@@ -177,6 +177,8 @@ pub(super) fn spawn_linux_alias(name: &str) -> Option<u64> {
         b"/sfs/apps/".as_slice(),
         b"/sfs/".as_slice(),
         b"/sfs/linux-".as_slice(),
+        b"/bin/".as_slice(),
+        b"/bin/linux-".as_slice(),
     ] {
         let total = prefix.len() + name.len();
         if total >= path.len() {
