@@ -16,6 +16,21 @@ jobs:
           targets: aarch64-unknown-none
           components: clippy, rustfmt
 
+      - name: Restore AArch64 embedded toolchain
+        id: toolchain-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/toolchains
+          key: xpack-aarch64-none-elf-gcc-15.2.1-1.1
+
+      - name: Install AArch64 embedded toolchain
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/.local/toolchains"
+          curl -fsSL -o /tmp/xpack.tar.gz \
+            https://github.com/xpack-dev-tools/aarch64-none-elf-gcc-xpack/releases/download/v15.2.1-1.1/xpack-aarch64-none-elf-gcc-15.2.1-1.1-linux-x64.tar.gz
+          tar -xzf /tmp/xpack.tar.gz -C "$HOME/.local/toolchains"
+
       - name: Build QEMU profile
         run: |
           set -o pipefail
