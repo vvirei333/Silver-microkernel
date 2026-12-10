@@ -25,6 +25,12 @@ pub const CRASH_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/crash.elf
 #[cfg(feature = "fog-drm-test")]
 pub const DRMKMS_ELF: &[u8] = include_bytes!("../build/drmkms");
 
+/// Freestanding `/dev/binder` probe, built by `build.rs` when the
+/// `binder-probe` feature is on. An empty blob means no cross compiler was
+/// available; the seed then skips it and the shell says so.
+#[cfg(feature = "binder-probe")]
+pub const BINDER_ELF: &[u8] = include_bytes!("../../build/linux-binder");
+
 /// Built-in apps, installed into `/sfs` and launched from there by SilverHome.
 
 /// Installs the built-in app bundles into the mounted SFS. Called after
@@ -104,6 +110,10 @@ pub fn seed() {
     }
     if crate::vfs::seed_file("/", "/bin/writeprobe", WRITEPROBE_ELF).is_err() {
         crate::console::write_str("SEED: failed to seed /bin/writeprobe\r\n");
+    }
+    #[cfg(feature = "binder-probe")]
+    if !BINDER_ELF.is_empty() && crate::vfs::seed_file("/", "/bin/linux-binder", BINDER_ELF).is_err() {
+        crate::console::write_str("SEED: failed to seed /bin/linux-binder\r\n");
     }
     #[cfg(feature = "fog-drm-test")]
     if crate::vfs::seed_file("/", "/bin/drmkms", DRMKMS_ELF).is_err() {
