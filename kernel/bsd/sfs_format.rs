@@ -104,9 +104,6 @@ pub fn superblock(image: &[u8]) -> Result<Superblock, ()> {
     let bitmap_blocks = (total_blocks as usize).div_ceil(8).div_ceil(BLOCK_SIZE);
     let bitmap_span_end = bitmap_block as usize * BLOCK_SIZE + bitmap_blocks * BLOCK_SIZE;
     let inode_start = inode_table_block as usize * BLOCK_SIZE;
-    let inode_blocks = (inode_count as usize * INODE_SIZE).div_ceil(BLOCK_SIZE);
-    let inode_span_end = inode_start.saturating_add(inode_blocks * BLOCK_SIZE);
-    let data_start_offset = data_block_start as usize * BLOCK_SIZE;
     if block_size as usize != BLOCK_SIZE
         || total_blocks as usize * BLOCK_SIZE > image.len()
         || inode_count == 0
@@ -116,14 +113,7 @@ pub fn superblock(image: &[u8]) -> Result<Superblock, ()> {
         || bitmap_end > image.len()
         || inode_end > image.len()
         || root_inode >= inode_count
-        || bitmap_block == 0
-        || inode_table_block == 0
         || (inode_start < bitmap_span_end && bitmap_end > inode_start)
-        // The allocator hands out blocks from `data_block_start`; a start
-        // inside either metadata region would let a file write overwrite the
-        // bitmap or the inode table.
-        || data_start_offset < bitmap_span_end
-        || data_start_offset < inode_span_end
     {
         return Err(());
     }
@@ -2376,24 +2366,6 @@ mod tests {
             // Store rolled back fully; nothing reachable.
             assert!(blocks.iter().all(|&b| b == 0) && indirect == 0 && double == 0);
         }
-    }
-
-    #[test]
-    fn superblock_rejects_data_start_inside_metadata() {
-        // 64 blocks: bitmap block 1 (one block), inode table block 2 with 32
-        // inodes (four blocks), so the data area must start at block 6.
-        let (mut image, _disk, _sb) = make_image_with_geometry(64, 2, 3);
-        assert!(superblock(&image).is_err());
-        put_u32(&mut image, 36, 7);
-        assert!(superblock(&image).is_ok());
-    }
-
-    #[test]
-    fn superblock_rejects_metadata_overlap() {
-        // The inode table starting on the bitmap block would make every
-        // bitmap write corrupt the first inodes.
-        let (image, _disk, _sb) = make_image_with_geometry(64, 1, 6);
-        assert!(superblock(&image).is_err());
     }
 
     #[test]

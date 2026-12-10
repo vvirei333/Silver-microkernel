@@ -15,22 +15,18 @@
 const FOG_BUILD_FLAG: u32 = if cfg!(feature = "fog") { 1 } else { 0 };
 #[cfg(all(not(feature = "std"), target_arch = "aarch64"))]
 const FOG_RELOC_FLAG: u32 = if cfg!(feature = "fog-reloc") { 1 } else { 0 };
-#[cfg(all(not(feature = "std"), target_arch = "aarch64"))]
-const CROSVM_FLAG: u32 = if cfg!(feature = "crosvm") { 1 } else { 0 };
 
 #[cfg(all(not(feature = "std"), target_arch = "aarch64"))]
 core::arch::global_asm!(
     r#"
     .set FOG_BUILD, {fog_build}
     .set FOG_RELOC, {fog_reloc}
-    .set CROSVM, {crosvm}
     // The boot-stub paint ladder is gone with the graphics subsystem; the
     // flag stays so the historical `.if FOG_PAINT` blocks assemble away.
     .set FOG_PAINT, 0
 "#,
     fog_build = const FOG_BUILD_FLAG,
     fog_reloc = const FOG_RELOC_FLAG,
-    crosvm = const CROSVM_FLAG,
 );
 
 #[cfg(all(not(feature = "std"), target_arch = "aarch64"))]
@@ -152,15 +148,6 @@ _start:
     dsb sy
     isb
 
-    // Diagnostics for the host-emulated guest: one byte to the NS16550A at
-    // 0x3f8 proves the payload was entered and the MMU-off path completed.
-    // Never assembled into a real-device image.
-.if CROSVM
-    ldr x20, =0x3f8
-    mov w21, #0x41                  // 'A' entry reached
-    strb w21, [x20]
-.endif
-
     // --- FOG: check the placement, relocate only when explicitly enabled --
     // ABL chooses the placement; the linker chooses the address all absolute
     // references were built for. The default fog build does NOT copy: a
@@ -235,18 +222,11 @@ _start:
 41:
     // DTB size: bounded check first; a wild x0 must not fault.
     cbz x22, 42f
-    // Validate the FDT pointer against the one gigabyte the boot stub maps
-    // at __dram_base, not a QEMU/fog constant: a real board may place the
-    // tree anywhere in its first mapped bank.
-    ldr x26, =__dram_base
+    ldr x26, =0x40000000
     cmp x22, x26
     b.lo 42f
-    mov x27, #0x4000
-    movk x27, #0x0000, lsl #16
-    lsl x27, x27, #16               // x27 = 1 GiB
-    add x27, x26, x27
-    sub x27, x27, #40               // DRAM_END - 40-byte FDT header
-    cmp x22, x27
+    ldr x26, =0x7FFFFFD8            // DRAM_END - 40-byte FDT header
+    cmp x22, x26
     b.hi 42f
     ldr w26, [x22, #4]
     rev w26, w26
@@ -294,27 +274,23 @@ _start:
 
     // Check BOTH ends of the destination: a valid start whose end leaves the
     // mapped gigabyte is refused.
-    ldr x17, =__dram_base
+    ldr x17, =0x40000000
     cmp x13, x17
     b.lo .Lfog_park
-    mov x18, #0x4000
-    lsl x18, x18, #16               // 1 GiB mapped window
-    add x18, x17, x18
-    cmp x13, x18
+    ldr x17, =0x80000000
+    cmp x13, x17
     b.hs .Lfog_park
-    cmp x16, x18
+    cmp x16, x17
     b.hi .Lfog_park
 
     // The source must fit the same mapped window.
-    ldr x17, =__dram_base
+    ldr x17, =0x40000000
     cmp x23, x17
     b.lo .Lfog_park
-    mov x18, #0x4000
-    lsl x18, x18, #16
-    add x18, x17, x18
-    cmp x23, x18
+    ldr x17, =0x80000000
+    cmp x23, x17
     b.hs .Lfog_park
-    cmp x15, x18
+    cmp x15, x17
     b.hi .Lfog_park
     orr w24, w24, #(1 << 3)         // RELOC_CHECK_BOUNDS
 
@@ -479,11 +455,6 @@ _start:
     mov x24, #1                     // diagnosed and parked after the record
 .endif
 .Lfog_at_link:
-.if CROSVM
-    ldr x20, =0x3f8
-    mov w21, #0x42                  // 'B' placement policy passed
-    strb w21, [x20]
-.endif
 .if FOG_PAINT
     // Blue: the placement policy passed (at-link or the checked copy ran).
     FOG_FILL 0x5C000000, 0x5C800000, 0x00FF, 0xFF00
@@ -531,11 +502,6 @@ _start:
 .Lfog_diag_done:
 .endif
 .endif
-.if CROSVM
-    ldr x20, =0x3f8
-    mov w21, #0x43                  // 'C' stack/cache/mmu path begins
-    strb w21, [x20]
-.endif
 
     // --- Kimi steps 2-4: stack, image_size, full-image cache flush ---------
     // The final kernel stack lives in the image's NOLOAD .stack section,
@@ -561,11 +527,6 @@ _start:
     ic iallu
     dsb sy
     isb
-.if CROSVM
-    ldr x20, =0x3f8
-    mov w21, #0x44                  // 'D' image clean + icache done
-    strb w21, [x20]
-.endif
 
     mrs x2, CurrentEL
     lsr x2, x2, #2
@@ -632,11 +593,6 @@ _start:
     mov x2, #0x300000
     msr cpacr_el1, x2
     isb
-.if CROSVM
-    ldr x20, =0x3f8
-    mov w21, #0x46                  // 'F' EL normalized, before BSS
-    strb w21, [x20]
-.endif
 
     // Zero .bss through the low physical alias. The boot/final page tables
     // live there too; no Rust code may run before the high map is active.
@@ -652,11 +608,6 @@ _start:
     cmp x3, x4
     b.lo 2b
 3:
-.if CROSVM
-    ldr x20, =0x3f8
-    mov w21, #0x47                  // 'G' BSS zeroed
-    strb w21, [x20]
-.endif
     // TABLES layout (see mmu.rs):
     //   +0     low TTBR0 L0 (identity map during this boot stub only)
     //   +4096  high TTBR1 L0
@@ -724,40 +675,21 @@ _start:
     orr x0, x0, #(1 << 26)
     msr sctlr_el1, x0
     isb
-.if CROSVM
-    ldr x20, =0x3f8
-    mov w21, #0x4A                  // 'J' MMU enabled (low alias live)
-    strb w21, [x20]
-.endif
     tlbi vmalle1
     dsb ish
     isb
-.if CROSVM
-    ldr x20, =0x3f8
-    mov w21, #0x4B                  // 'K' TLB flushed
-    strb w21, [x20]
-.endif
+
 
     // The identity alias is still live here, so the next fetch is safe.
     // Jump to the linked high PC and never execute kernel code low again.
     ldr x0, =8f
     br x0
 8:
-.if CROSVM
-    ldr x20, =0x3f8
-    mov w21, #0x48                  // 'H' high alias reached
-    strb w21, [x20]
-.endif
     ldr x0, =__stack_top
     mov sp, x0
     ldr x1, =exception_vectors
     msr vbar_el1, x1
     isb
-.if CROSVM
-    ldr x20, =0x3f8
-    mov w21, #0x49                  // 'I' vectors installed, entering Rust
-    strb w21, [x20]
-.endif
     bl kernel_main
 1:
     wfe

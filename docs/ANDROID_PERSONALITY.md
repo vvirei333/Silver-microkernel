@@ -1,0 +1,116 @@
+# Android personality on Silver
+
+Status: **SKELETON**, 2026-12-09. The kernel is unchanged and contains no
+Android code. What exists is an EL0 service manager and a framed protocol; it
+registers with Scout as `android.servicemanager`. Target Android is **AOSP 16
+(API 36)**, the same userspace generation as the stock ZUXOS build.
+
+## Principle
+
+Silver is the mechanism layer. Android is a **personality**: one userspace
+world among several, exactly like XNU hosts Darwin without XNU containing
+Darwin's frameworks. The kernel may implement generic primitives that Android
+happens to need (IPC endpoints, shared memory objects, fences, resource
+groups); it must not grow an `#ifdef ANDROID` or a Zygote-shaped special case.
+
+```
+AOSP 16 userspace (bionic, servicemanager, zygote, ART, SurfaceFlinger)
+        │  framed IPC / later shared buffers + handle rights
+android_init (EL0, this skeleton)
+        │  native Silver ABI: send / receive / register / lookup / cap_grant
+Silver microkernel (mach core: tasks, threads, mailboxes, frames, caps)
+```
+
+## What is implemented now
+
+- `userspace/android-proto` — `no_std`, host-tested framing: 32-byte frames,
+  16-byte header, 16-byte chunk, transaction ids, in-order reassembly,
+  fail-closed on gaps/oversize/foreign transactions.
+- `userspace/src/android/mod.rs` — `ServiceManager` (register / lookup /
+  unregister) and `Client` (request/reply with timeout).
+- `userspace/src/bin/android_init.rs` — registers with the native name server
+  and runs the manager. Supervised by `silverd` when the `android-personality`
+  feature is on.
+- Shared-buffer transactions (`Kind::TransactShared`): the client allocates a
+  DMA run, grants it with `SYS_DMA_GRANT_SELF`, and the service maps it with
+  `SYS_MAP_PHYS`. The phase-2 probe checks a 4 KiB buffer by checksum.
+- Capability transactions (`Kind::TransactHandle`): the caller names the
+  target task and rights; the service resolves the delegated capability in
+  its own table with `SYS_CAP_FIND`. The capability id never crosses the wire,
+  and an undelegated right is refused with `EPERM` (phase-3 probe covers both
+  the positive and negative case).
+- Shared-memory heap (`Kind::AllocBuffer`): the manager owns one fixed DMA
+  pool and is the only personality task with `CAP_MMIO`. Clients lease a
+  block, map it, and the manager re-leases the same range to the destination
+  service when a shared transaction names it. The kernel now accepts a
+  target-scoped `CAP_DMA_SHARE` lease as sufficient authority to map that
+  range; `CAP_MMIO` remains required for allocating/owning DMA and for plain
+  device mappings.
+- Kernel wiring: program id 22 and feature-gated embedding only. No syscall,
+  no scheduler, and no memory-management change.
+
+`Transact` deliberately returns `ENOSYS`: a transaction that crosses a third
+task needs a handle table with rights and a reply relay. Shipping the name
+registry first keeps the seam honest.
+
+## Kernel/Android boundary
+
+| Android expectation | Silver mechanism | Where it belongs |
+|---|---|---|
+| binder nodes, refs, transactions | mailbox IPC + transaction framing | EL0 service (`android_init`, later `binder` task) |
+| binder object handle | capability (`SYS_CAP_GRANT`) | kernel mechanism, EL0 policy |
+| ashmem / memfd | shared memory object | kernel VM object, EL0 allocator service |
+| dma-buf heaps | exported buffer object | kernel VM/IO, EL0 heap service |
+| sync fences | generic fence/timeline object | kernel object, EL0 users |
+| property, logd, tombstoned | ordinary services | EL0 |
+| SELinux policy | generic MAC hook (LSM-shaped) | kernel hook, EL0 policy store |
+| lowmemorykiller, wakelocks | resource-pressure and power hooks | kernel mechanism, EL0 policy |
+| /proc, sysfs, cgroups | introspection + resource groups | BSD layer + EL0 |
+
+AOSP accepts this shape because every row above is a **contract**, not a
+syscall name. The personality translates contracts to Silver objects; the
+kernel never learns what a "binder node" is.
+
+## Security stance
+
+"AOSP 16 as secure as XNU" is achievable but not automatic. It needs, in
+order of value:
+
+1. verified boot chain and a signed system image (Silver capability model
+   makes ambient root unnecessary, which is a genuine advantage over Android
+   on Linux);
+2. SELinux (or an equivalent MAC) enabled and enforcing, per-domain, with
+   `neverallow`-style compile-time policy checks;
+3. per-process sandbox: no ambient file descriptors, explicit handle rights,
+   seccomp-BPF equivalent at the personality boundary;
+4. hardware mitigations: PAC/BTI, PAN/UAO, W^X, zeroed frames, guard pages,
+   and MTE when the platform exposes it;
+5. crash containment and a userspace watchdog instead of a single monolithic
+   `init`.
+
+The skeleton only proves point 3's shape (handles are explicit capabilities).
+The rest stays on the roadmap and must be reported as unproven until tested.
+
+## Staging
+
+| Phase | Deliverable | Done when |
+|---|---|---|
+| 0 (now) | framing + name registry | host tests pass; `android_init` builds and registers |
+| 1 | transaction relay with caller id | two EL0 tasks exchange a request/reply through the manager |
+| 2 (done) | payload memory object | shared buffer through the manager's heap; 4 KiB checksum probe |
+| 3 (done) | handle passing | `TransactHandle` resolves a delegated capability; undelegated rights fail with `EPERM` |
+| 4 (done) | heap service | only the manager holds `CAP_MMIO`; clients map leased ranges without it |
+| 4 | AOSP libbinder shim | unmodified `libbinder` client reaches a Silver-hosted service |
+| 5 | servicemanager + zygote bootstrap | `app_process` starts and registers |
+| 6 | HAL shims (composer, input, audio, sensors) | SurfaceFlinger presents a software-composed frame |
+
+Each phase is feature-gated and keeps the native configuration green. No phase
+may add an Android branch to the kernel; if a mechanism is needed, it enters
+the kernel with a generic name and a native test.
+
+## Non-goals
+
+- Porting a Pixel system image or a vendor blob set.
+- Running Android's Linux kernel drivers unchanged.
+- Making the native ABI look like binder. Binder semantics live above the
+  framing, in EL0.

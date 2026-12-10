@@ -35,7 +35,7 @@ feature is fail-closed when absent.
 ## Images and testing
 
 - `tools/build_glibc_denial.py` — the Mobile configuration image
-  (Alpine boot chain + Debian arm64 runtime + Denial WM).
+  (Android personality, or the Alpine boot chain + Debian arm64 runtime).
 - `tools/boot_dump.py` — boots an image, waits for a marker, takes a
   pmemsave dump via the QEMU monitor (`--dump`, `--dump-size`, `--timeout`).
 - `tests/linux/` — freestanding Linux-ABI probes; add one per fixed bug

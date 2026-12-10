@@ -16,7 +16,6 @@
 pub enum DriverKind {
     Pl011,
     GeniUart,
-    Ns16550,
 }
 
 /// How the kernel will talk to the operator.
@@ -24,7 +23,6 @@ pub enum DriverKind {
 pub enum ConsoleTransport {
     Pl011,
     Geni,
-    Ns16550,
     /// No console this kernel can drive. Every write becomes a no-op.
     None,
 }
@@ -44,7 +42,6 @@ pub fn choose_console(
     match described.or(builtin) {
         Some(DriverKind::Pl011) => ConsoleTransport::Pl011,
         Some(DriverKind::GeniUart) => ConsoleTransport::Geni,
-        Some(DriverKind::Ns16550) => ConsoleTransport::Ns16550,
         None => ConsoleTransport::None,
     }
 }

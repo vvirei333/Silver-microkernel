@@ -10,30 +10,6 @@ pub extern "C" fn silver_handle_task_fault(esr: u64, elr: u64, far: u64) -> ! {
     // still hold one). Format matches the other kernel dumps: fixed-width
     // uppercase hex, \r\n line ends.
     {
-        #[cfg(feature = "crosvm-trace")]
-        {
-            static FAULTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-            let n = FAULTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            if n < 8 {
-                fn hex(value: u64) {
-                    const HEX: &[u8; 16] = b"0123456789abcdef";
-                    let mut text = [0u8; 16];
-                    for (index, slot) in text.iter_mut().enumerate() {
-                        *slot = HEX[((value >> (60 - index * 4)) & 0xf) as usize];
-                    }
-                    crate::ns16550::write_bytes(&text);
-                }
-                crate::ns16550::write_str("[fault] t=");
-                hex(scheduler::current_task_id());
-                crate::ns16550::write_str(" esr=");
-                hex(esr);
-                crate::ns16550::write_str(" elr=");
-                hex(elr);
-                crate::ns16550::write_str(" far=");
-                hex(far);
-                crate::ns16550::write_str("\r\n");
-            }
-        }
         let task_id = scheduler::current_task_id();
         console::write_str("Task ");
         console::write_dec_u64(task_id);
@@ -355,30 +331,6 @@ pub extern "C" fn silver_handle_exception(kind: u64, esr: u64, elr: u64, far: u6
     // reported through a synthetic kind) cannot be resumed without risking
     // kernel state. The panic module owns the banner, the code mapping, the
     // ramoops record and the final wfe loop.
-    #[cfg(feature = "crosvm")]
-    {
-        // First-fault evidence before the banner replays the log: on a slow
-        // emulated UART the tail can take minutes and a nested fault would
-        // otherwise hide the original registers.
-        fn hx(mut v: u64) {
-            const HEX: &[u8; 16] = b"0123456789abcdef";
-            let mut buf = [0u8; 16];
-            for slot in buf.iter_mut().rev() {
-                *slot = HEX[(v & 0xf) as usize];
-                v >>= 4;
-            }
-            crate::ns16550::write_bytes(&buf);
-        }
-        crate::ns16550::write_str("\r\nEXC kind=");
-        hx(kind);
-        crate::ns16550::write_str(" esr=");
-        hx(esr);
-        crate::ns16550::write_str(" elr=");
-        hx(elr);
-        crate::ns16550::write_str(" far=");
-        hx(far);
-        crate::ns16550::write_str("\r\n");
-    }
     let (code, name) = crate::panic::code_for_kind(kind);
     crate::panic::halt(code, name, esr, elr, far)
 }

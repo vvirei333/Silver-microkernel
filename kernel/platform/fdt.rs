@@ -102,8 +102,6 @@ pub enum UartKind {
     Geni,
     /// ARM PL011 (QEMU `virt`).
     Pl011,
-    /// NS16550A and compatibles (crosvm `hardware=serial`).
-    Ns16550,
 }
 
 /// The information the kernel needs from one UART node.
@@ -1592,14 +1590,9 @@ impl<'a> Visitor<'a> for UartFinder {
                     } else if text == "qcom,geni-uart" {
                         state.is_uart = true;
                         state.kind = Some(UartKind::Geni);
-                    } else if text == "arm,pl011" || text == "arm,sbsa-uart" {
-                        // crosvm's virtio/Gunyah FDT advertises the SBSA UART,
-                        // which is a PL011 subset on the same MMIO layout.
+                    } else if text == "arm,pl011" {
                         state.is_uart = true;
                         state.kind = Some(UartKind::Pl011);
-                    } else if text == "ns16550a" || text == "ns16550" || text == "ns8250" {
-                        state.is_uart = true;
-                        state.kind = Some(UartKind::Ns16550);
                     }
                 }
             }
@@ -1878,10 +1871,8 @@ impl<'a, 'o> Visitor<'a> for DriverFinder<'o> {
             "compatible" => {
                 let mut rest = value;
                 while let Some(text) = next_string(&mut rest) {
-                    if text == "arm,pl011" || text == "arm,sbsa-uart" {
+                    if text == "arm,pl011" {
                         state.kind = Some(DriverKind::Pl011);
-                    } else if text == "ns16550a" || text == "ns16550" || text == "ns8250" {
-                        state.kind = Some(DriverKind::Ns16550);
                     } else if text == "qcom,geni-uart" || text == "qcom,geni-debug-uart" {
                         state.kind = Some(DriverKind::GeniUart);
                     }
@@ -3073,7 +3064,7 @@ mod tests {
     #[test]
     fn uart_reference_clock_is_read_from_the_node() {
         // A UART's baud divisor depends on its reference clock: QEMU's PL011
-        // runs at 24 MHz, a BCM2712 debug UART at 48 MHz. Reading it from the tree
+        // runs at 24 MHz, a 48 MHz debug UART at 48 MHz. Reading it from the tree
         // is what removes the last hardcoded number from the console path.
         let mut dtb = Dtb::new();
         dtb.begin("");

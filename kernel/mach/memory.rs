@@ -39,16 +39,9 @@ pub const DRAM_SIZE: usize = 1024 * 1024 * 1024;
 /// bank on every fog-family variant (the bank is ~991 MiB). The actual live
 /// map and every reservation are read from the FDT at boot; this constant is
 /// only the *mapped* window, never a claim about free memory.
-// Kirby loads the boot image at 0xa801_0000, inside the low 1 GiB page-table
-// window that starts at 0x8000_0000. The boot stub maps exactly one gigabyte
-// at `__dram_base`, so the frame-allocator window is clipped to this range.
-#[cfg(feature = "kirby")]
-pub const DRAM_BASE: usize = 0x8000_0000;
-#[cfg(feature = "kirby")]
-pub const DRAM_SIZE: usize = 0x4000_0000;
-#[cfg(all(feature = "fog", not(feature = "kirby")))]
+#[cfg(feature = "fog")]
 pub const DRAM_BASE: usize = 0x4000_0000;
-#[cfg(all(feature = "fog", not(feature = "kirby")))]
+#[cfg(feature = "fog")]
 pub const DRAM_SIZE: usize = 0x4000_0000;
 pub const DRAM_END: usize = DRAM_BASE + DRAM_SIZE;
 pub const DRAM: MemoryRegion = MemoryRegion::new(DRAM_BASE, DRAM_END);

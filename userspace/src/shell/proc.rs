@@ -493,8 +493,7 @@ pub(super) fn state_name(state: u64) -> &'static str {
 /// device access, which is a diagnosable state rather than a silent one.
 pub(super) fn grant_device_rights(cap_id: u64, task_id: u64, program: u64) {
     let rights = match program {
-        syscall::PROGRAM_NET_DRIVER
-        | syscall::PROGRAM_NET_SERVER => syscall::CAP_MMIO,
+        syscall::PROGRAM_NET_DRIVER | syscall::PROGRAM_NET_SERVER => syscall::CAP_MMIO,
         _ => return,
     };
     // Recipient must be the task ID: the CapId only names the shell's own entry
@@ -663,6 +662,12 @@ pub(super) fn spawn_program(program: Option<&str>, argument: Option<&str>, backg
         "wolfser" | "browser" => syscall::PROGRAM_WOLFSER,
         "net_driver" => syscall::PROGRAM_NET_DRIVER,
         "net_server" => syscall::PROGRAM_NET_SERVER,
+        #[cfg(feature = "android-personality")]
+        "android_init" => syscall::PROGRAM_ANDROID_INIT,
+        #[cfg(feature = "android-personality")]
+        "android_echo" => syscall::PROGRAM_ANDROID_ECHO,
+        #[cfg(feature = "android-personality")]
+        "android_probe" => syscall::PROGRAM_ANDROID_PROBE,
         _ => {
             syscall::print("Unknown program. See 'help' for the program list.\r\n");
             return;
