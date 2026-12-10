@@ -417,39 +417,94 @@ fn binder_inline_write_request(request: &[u8], write_buffer: u64) -> alloc::vec:
     out
 }
 
-/// Points each inline driver reply parcel at its copy inside the caller's read
-/// buffer. libbinder reads `data.ptr.buffer` directly, and that address must
-/// be valid in the client, so the kernel rewrites it after the broker's reply
-/// is placed at `read_buffer`.
-fn binder_fixup_reply(reply: &mut [u8], read_buffer: u64) {
+/// Splits the broker's `[command][transaction_data][parcel]` reply into the
+/// shape the binder ABI expects: a contiguous command stream followed by the
+/// parcels, with each `data.ptr.buffer` pointing at the caller's copy of its
+/// parcel. libbinder reads `data.ptr.buffer` directly and treats every byte up
+/// to `read_consumed` as another command, so the parcels must stay outside
+/// that range.
+///
+/// Returns `(buffer, command_bytes, used_bytes)`: `used_bytes` is what to copy
+/// to the caller, `command_bytes` is what `read_consumed` must report.
+fn binder_fixup_reply(
+    reply: &[u8],
+    read_buffer: u64,
+    read_size: usize,
+) -> Option<(alloc::vec::Vec<u8>, usize, usize)> {
     const BR_TRANSACTION: u32 = 0x4040_7202;
     const BR_REPLY: u32 = 0x4040_7203;
-    let mut offset = 0usize;
-    while offset + 4 <= reply.len() {
-        let command = u32::from_le_bytes(reply[offset..offset + 4].try_into().unwrap());
-        let size = ((command >> 16) & 0x3fff) as usize;
+    let u32_at = |at: usize| u32::from_le_bytes(reply[at..at + 4].try_into().unwrap());
+    let u64_at = |at: usize| u64::from_le_bytes(reply[at..at + 8].try_into().unwrap());
+
+    // The broker writes `[command][transaction_data][parcel]`. libbinder reads
+    // the command stream as `[command][transaction_data]` only and reaches the
+    // parcel through `data.ptr.buffer`; leaving the parcel inline makes the
+    // driver bytes after a reply look like another command ("BAD COMMAND 0").
+    // Pass 1: how many bytes do the commands alone occupy?
+    let mut src = 0usize;
+    let mut command_bytes = 0usize;
+    while src + 4 <= reply.len() {
+        let command = u32_at(src);
         if command == BR_TRANSACTION || command == BR_REPLY {
-            let struct_at = offset + 4;
-            if struct_at + 64 > reply.len() {
+            if src + 68 > reply.len() {
                 break;
             }
-            let data_size =
-                u64::from_le_bytes(reply[struct_at + 32..struct_at + 40].try_into().unwrap())
-                    as usize;
-            let inline_at = struct_at + 64;
-            let user_ptr = if data_size == 0 {
-                0
-            } else {
-                read_buffer + inline_at as u64
-            };
-            reply[struct_at + 48..struct_at + 56]
-                .copy_from_slice(&user_ptr.to_le_bytes());
-            reply[struct_at + 56..struct_at + 64].copy_from_slice(&0_u64.to_le_bytes());
-            offset = inline_at + data_size;
+            let data_size = u64_at(src + 4 + 32) as usize;
+            src = src.saturating_add(68).saturating_add(data_size);
+            command_bytes += 68;
         } else {
-            offset += 4 + size;
+            let size = ((command >> 16) & 0x3fff) as usize;
+            src = src.saturating_add(4 + size);
+            command_bytes += 4 + size;
         }
     }
+
+    // Pass 2: compact the commands, then park each parcel after them and point
+    // its `data.ptr.buffer` at the receiver's copy of that region.
+    // Alignment padding before the first parcel can make the compacted
+    // buffer up to 7 bytes longer than the broker's command stream.
+    let mut out = alloc::vec![0_u8; reply.len() + 8];
+    let mut scratch = (command_bytes + 7) & !7usize;
+    let mut command_at = 0usize;
+    let mut payload_seen = false;
+    let mut src = 0usize;
+    while src + 4 <= reply.len() {
+        let command = u32_at(src);
+        if command == BR_TRANSACTION || command == BR_REPLY {
+            if src + 68 > reply.len() {
+                break;
+            }
+            let data_size = u64_at(src + 4 + 32) as usize;
+            let inline_at = src + 68;
+            out[command_at..command_at + 68].copy_from_slice(&reply[src..src + 68]);
+            if data_size != 0 && inline_at + data_size <= reply.len() {
+                if scratch + data_size > read_size {
+                    return None;
+                }
+                out[scratch..scratch + data_size]
+                    .copy_from_slice(&reply[inline_at..inline_at + data_size]);
+                let user_ptr = read_buffer.wrapping_add(scratch as u64);
+                out[command_at + 4 + 48..command_at + 4 + 56]
+                    .copy_from_slice(&user_ptr.to_le_bytes());
+                out[command_at + 4 + 56..command_at + 4 + 64]
+                    .copy_from_slice(&0_u64.to_le_bytes());
+                payload_seen = true;
+                scratch += data_size;
+            } else if data_size != 0 {
+                out[command_at + 4 + 48..command_at + 4 + 56]
+                    .copy_from_slice(&0_u64.to_le_bytes());
+            }
+            command_at += 68;
+            src = inline_at + data_size;
+        } else {
+            let size = ((command >> 16) & 0x3fff) as usize;
+            out[command_at..command_at + 4 + size].copy_from_slice(&reply[src..src + 4 + size]);
+            command_at += 4 + size;
+            src += 4 + size;
+        }
+    }
+    let used = if payload_seen { scratch } else { command_bytes };
+    Some((out, command_bytes, used))
 }
 
 fn binder_ioctl(request: u64, argument: u64) -> u64 {
@@ -533,15 +588,29 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
                 let Some(length) = crate::port::take_read(&mut reply) else {
                     return errno(EIO);
                 };
-                let copy = length.min(read_size as usize);
-                if copy != 0 {
-                    binder_fixup_reply(&mut reply[..copy], read_buffer);
-                }
-                if copy != 0 && user_memory::copy_to_user(&reply[..copy], read_buffer).is_err() {
-                    return errno(EFAULT);
-                }
+                // `read_size == 0` is a write-only flush (BC_ACQUIRE,
+                // BC_RELEASE, BC_FREE_BUFFER ...). The broker still answers
+                // with BR_NOOP, but nothing may be handed back: a non-zero
+                // read_consumed without a copy leaves libbinder's mIn holding
+                // stale bytes, and the next transaction parses them as
+                // commands instead of issuing its own ioctl.
+                let want_read = read_size != 0;
+                let (out, command_bytes) = if want_read {
+                    let Some((out, command_bytes, used)) =
+                        binder_fixup_reply(&reply[..length], read_buffer, read_size as usize)
+                    else {
+                        return errno(ENOMEM);
+                    };
+                    let copy = used.min(read_size as usize);
+                    if copy != 0 && user_memory::copy_to_user(&out[..copy], read_buffer).is_err() {
+                        return errno(EFAULT);
+                    }
+                    (out, command_bytes)
+                } else {
+                    (alloc::vec::Vec::new(), 0usize)
+                };
                 raw[8..16].copy_from_slice(&write_size.to_le_bytes());
-                raw[32..40].copy_from_slice(&(copy as u64).to_le_bytes());
+                raw[32..40].copy_from_slice(&(command_bytes as u64).to_le_bytes());
                 if user_memory::copy_to_user(&raw, argument).is_err() {
                     return errno(EFAULT);
                 }
