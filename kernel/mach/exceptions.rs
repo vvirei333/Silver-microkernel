@@ -75,6 +75,10 @@ fn fault_ring_record(esr: u64, elr: u64, far: u64) {
 #[no_mangle]
 pub extern "C" fn silver_handle_user_fault(_frame: *mut u64, esr: u64, elr: u64, far: u64) -> u64 {
     fault_ring_record(esr, elr, far);
+    // TBI0 is on for user translations, so hardware ignored the top byte.
+    // Software region lookups must see the same untagged address or a tagged
+    // bionic/scudo pointer finds no mapping.
+    let far = far & 0x00ff_ffff_ffff_ffff;
     #[cfg(feature = "gdb-stub")]
     if crate::debug::is_watchpoint(esr) {
         crate::debug::disarm();

@@ -4333,6 +4333,9 @@ fn reap_dead_tasks(manager: &mut TaskManager) {
 /// covers) the faulting address, and the neighboring regions. Read-only, no
 /// allocation, no locks — runs in exception context.
 pub fn debug_fault_region(far: usize) {
+    // User pointers may carry a top-byte tag (bionic/scudo). Find the region
+    // by the untagged address, or the dump reports nothing useful.
+    let far = far & 0x00ff_ffff_ffff_ffff;
     let Some(task) = current_task_mut() else {
         console::write_str("FAULTCTX no task\r\n");
         return;
