@@ -29,7 +29,7 @@ case "${1:-help}" in
         printf '%s\r' "$*" > "$D/cin"
         ;;
     binder)
-        printf 'linuxrun /sfs/linux-binder\r' > "$D/cin"
+        printf 'binder\r' > "$D/cin"
         ;;
     help|*)
         cat <<'USAGE'

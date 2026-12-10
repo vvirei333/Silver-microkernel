@@ -172,7 +172,14 @@ pub(super) fn spawn_linux_alias(name: &str) -> Option<u64> {
         return None;
     }
     let mut path = [0_u8; 160];
-    for prefix in [b"/sfs/apps/".as_slice(), b"/sfs/".as_slice()] {
+    // Short name order: an installed bundle, the SFS root, then the Linux
+    // test naming convention (`/sfs/linux-<app>`). The last one means
+    // `linuxrun-binder` and `binder` both find the probe without a path.
+    for prefix in [
+        b"/sfs/apps/".as_slice(),
+        b"/sfs/".as_slice(),
+        b"/sfs/linux-".as_slice(),
+    ] {
         let total = prefix.len() + name.len();
         if total >= path.len() {
             continue;
