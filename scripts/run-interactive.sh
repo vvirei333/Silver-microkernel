@@ -13,6 +13,7 @@ set -eu
 
 D=${SILVER_DIR:-/data/local/tmp/silver}
 KERNEL=${KERNEL:-$D/silver.img}
+DISK=${DISK:-}
 MEM_MB=${MEM_MB:-512}
 CROSVM=${CROSVM:-$D/usr/bin/crosvm}
 CROSVM_LIBS=${CROSVM_LIBS:-$D/usr/lib}
@@ -26,9 +27,15 @@ mkfifo "$D/cin"
 ulimit -l unlimited 2>/dev/null || ulimit -l 8388608 2>/dev/null || true
 export LD_LIBRARY_PATH="$CROSVM_LIBS"
 
+BLOCK=""
+if [ -n "$DISK" ]; then
+    [ -r "$DISK" ] || { echo "run-interactive: disk not found at $DISK" >&2; exit 1; }
+    BLOCK="--block path=$DISK,ro=false"
+fi
+
 # Hold the FIFO read-write for the lifetime of the VM so stdin never hits EOF.
 exec 3<>"$D/cin"
-exec "$CROSVM" run --disable-sandbox --mem "$MEM_MB" --cpus 1 \
+exec "$CROSVM" run --disable-sandbox --mem "$MEM_MB" --cpus 1 $BLOCK \
     --hypervisor gunyah \
     --protected-vm-pseudo-unprotected \
     --hugepages --prepare-lend-mthp-mode single \
