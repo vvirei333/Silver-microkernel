@@ -63,6 +63,23 @@ impl android::Handler for Echo {
         }
     }
 
+    fn transact_binder(
+        &mut self,
+        header: &android_proto::binder::TxHeader,
+        data: &[u8],
+        out: &mut [u8],
+    ) -> usize {
+        let reply = android_proto::binder::TxHeader {
+            command: android_proto::binder::BR_REPLY,
+            code: header.code,
+            flags: 0,
+            sender_pid: 0,
+            data_size: 0,
+            offsets: 0,
+        };
+        android_proto::binder::encode(reply, data, &[], out).unwrap_or(0)
+    }
+
     fn transact_handle(
         &mut self,
         code: u32,

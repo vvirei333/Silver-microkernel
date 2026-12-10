@@ -76,6 +76,49 @@ AOSP accepts this shape because every row above is a **contract**, not a
 syscall name. The personality translates contracts to Silver objects; the
 kernel never learns what a "binder node" is.
 
+## Guardrails: stay a microkernel
+
+Android is the largest test of the personality model, so the kernel must not
+grow into a second Linux:
+
+- **No Android code in the kernel.** No binder driver, no ashmem/ion shim, no
+  `#ifdef ANDROID`. The kernel exposes generic objects; binder, heaps and
+  policies live in EL0.
+- **Mechanism only.** Nodes, handles and rights are EL0 bookkeeping; the
+  kernel checks capabilities, never Android semantics.
+- **Capability-only authority.** No ambient root. Every mapping, DMA range,
+  IRQ and device window is an explicit, revocable grant.
+- **Compile-out.** `android-personality` is optional: with the feature off the
+  kernel boots the console image and contains none of the personality code.
+- **Measured, not asserted.** Each phase lands with numbers: IPC round-trip,
+  shared-buffer switch, EL0 fault cost, idle RAM and boot time. A phase that
+  cannot show its cost does not merge.
+- **Fail closed.** Oversized payloads, unknown commands, foreign transactions
+  and undelegated rights are refused, not clamped or guessed.
+- **Size budget review.** Kernel growth is reviewed per phase; a helper that
+  only one personality needs belongs in EL0.
+
+## Lean shell policy
+
+The product shell is AOSP 16 without GMS. "Lean" means no redundant services,
+not a stripped-down unusable tablet:
+
+- **Launcher:** one minimal launcher. No Pixel Launcher, no live wallpapers,
+  no recommendation feeds.
+- **Apps:** one app per job (Files, Gallery, Camera, Browser, Settings). No
+  duplicate suites and no vendor store.
+- **Services:** print spooler, screensavers, wallpapers backup, traceur and
+  other unused system apps are disabled per user 0; telephony stays only if
+  the SKU actually has a modem.
+- **Keep working:** Wi-Fi, Bluetooth, display/120 Hz, audio, camera, stylus,
+  split-screen/desktop mode. These are acceptance items, not optional.
+- **Budget:** idle `system_server` + SystemUI + launcher should stay well
+  under 1 GiB PSS on the tablet; measure before/after every debloat change.
+
+`tools/android-lean.sh` is the conservative starting list; it only disables
+apps that cannot break boot, and every removal is reversible with
+`pm enable`.
+
 ## Security stance
 
 "AOSP 16 as secure as XNU" is achievable but not automatic. It needs, in

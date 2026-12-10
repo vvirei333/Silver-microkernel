@@ -57,6 +57,8 @@ pub enum Kind {
     /// Ask the manager's heap for a shared buffer. The manager owns the DMA
     /// run; the client receives a lease for the returned range.
     AllocBuffer = 10,
+    /// A binder-lite message (`android_proto::binder`) carried inline.
+    Binder = 11,
 }
 
 impl Kind {
@@ -72,6 +74,7 @@ impl Kind {
             8 => Ok(Self::TransactShared),
             9 => Ok(Self::TransactHandle),
             10 => Ok(Self::AllocBuffer),
+            11 => Ok(Self::Binder),
             _ => Err(Error::UnknownKind),
         }
     }

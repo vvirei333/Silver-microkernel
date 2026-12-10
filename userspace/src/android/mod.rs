@@ -237,17 +237,25 @@ impl ServiceManager {
             match kind {
                 // A reply from a service is relayed to the original caller
                 // with the caller's own transaction id.
-                android_proto::Kind::Reply | android_proto::Kind::Error => {
+                android_proto::Kind::Reply
+                | android_proto::Kind::Error
+                | android_proto::Kind::Binder => {
                     match self.relays.take(txn, sender) {
                         Some(relay) => {
                             reply(relay.caller, kind, relay.caller_txn, &payload[..len]);
+                        }
+                        // A Binder frame with no relay is a caller request:
+                        // it goes through the normal forward path.
+                        None if kind == android_proto::Kind::Binder => {
+                            self.forward(sender, txn, kind, &payload[..len]);
                         }
                         None => reply(sender, android_proto::Kind::Error, txn, b"EUNEXPECTED"),
                     }
                 }
                 android_proto::Kind::Transact
                 | android_proto::Kind::TransactShared
-                | android_proto::Kind::TransactHandle => {
+                | android_proto::Kind::TransactHandle
+                | android_proto::Kind::Binder => {
                     self.forward(sender, txn, kind, &payload[..len]);
                 }
                 android_proto::Kind::Hello => {
@@ -315,6 +323,7 @@ impl ServiceManager {
         };
         let min_len = match kind {
             android_proto::Kind::TransactShared | android_proto::Kind::TransactHandle => 20,
+            android_proto::Kind::Binder => 4 + android_proto::binder::HEADER_LEN,
             _ => 8,
         };
         if payload.len() < min_len {
@@ -576,6 +585,22 @@ impl Client {
         ))
     }
 
+    /// Sends a binder-lite message (`android_proto::binder`) to `handle`.
+    pub fn binder_transact(
+        &mut self,
+        handle: u32,
+        message: &[u8],
+    ) -> Option<(android_proto::Kind, &[u8])> {
+        let end = 4 + message.len();
+        if end > android_proto::MAX_PAYLOAD {
+            return None;
+        }
+        let mut payload = [0_u8; android_proto::MAX_PAYLOAD];
+        android_proto::put_u32(&mut payload, handle);
+        payload[4..end].copy_from_slice(message);
+        self.request(android_proto::Kind::Binder, &payload[..end])
+    }
+
     /// Sends a transaction that names a capability delegated beforehand with
     /// `SYS_CAP_GRANT`/`SYS_DMA_GRANT_SELF`. The service resolves it from its
     /// own table; the id is never sent over the wire.
@@ -626,6 +651,18 @@ pub trait Handler {
         out: &mut [u8],
     ) -> usize {
         self.transact(code, data, out)
+    }
+
+    /// Handles a binder-lite message. The default forwards the binder code
+    /// and payload to the inline handler, so a service opts into binder
+    /// semantics by overriding this.
+    fn transact_binder(
+        &mut self,
+        header: &android_proto::binder::TxHeader,
+        data: &[u8],
+        out: &mut [u8],
+    ) -> usize {
+        self.transact(header.code, data, out)
     }
 }
 
@@ -741,6 +778,21 @@ impl Server {
                     let mut out = [0_u8; android_proto::MAX_PAYLOAD];
                     let out_len = handler.transact_handle(code, cap, rights, body, &mut out);
                     reply(sender, android_proto::Kind::Reply, txn, &out[..out_len]);
+                }
+                android_proto::Kind::Binder => {
+                    use android_proto::binder;
+                    let header = match binder::TxHeader::decode(&data[..len]) {
+                        Ok(header) if binder::message_len(&header) == Some(len) => header,
+                        _ => {
+                            reply(sender, android_proto::Kind::Error, txn, b"EINVAL");
+                            continue;
+                        }
+                    };
+                    let body_start = binder::HEADER_LEN;
+                    let body_end = body_start + header.data_size as usize;
+                    let mut out = [0_u8; android_proto::MAX_PAYLOAD];
+                    let out_len = handler.transact_binder(&header, &data[body_start..body_end], &mut out);
+                    reply(sender, android_proto::Kind::Binder, txn, &out[..out_len]);
                 }
                 android_proto::Kind::Hello => {
                     reply(sender, android_proto::Kind::Reply, txn, b"ANDROID-1");

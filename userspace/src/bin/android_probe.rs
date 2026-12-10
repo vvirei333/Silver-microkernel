@@ -160,6 +160,45 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
         positive && negative
     };
 
+    // Phase 5: carry a binder-lite message over the real framed transport.
+    let binder_ok = {
+        use android_proto::binder;
+        let header = binder::TxHeader {
+            command: binder::BC_TRANSACTION,
+            code: 0x1234,
+            flags: 0,
+            sender_pid: 0,
+            data_size: 0,
+            offsets: 0,
+        };
+        let mut message = [0_u8; 64];
+        let len = binder::encode(header, b"binder-lite", &[], &mut message).unwrap_or(0);
+        let ok = match client.binder_transact(handle, &message[..len]) {
+            Some((android_proto::Kind::Binder, reply)) => {
+                match binder::TxHeader::decode(reply) {
+                    Ok(parsed)
+                        if parsed.command == binder::BR_REPLY
+                            && parsed.code == 0x1234
+                            && parsed.data_size as usize <= reply.len() - binder::HEADER_LEN =>
+                    {
+                        &reply[binder::HEADER_LEN..binder::HEADER_LEN + parsed.data_size as usize]
+                            == b"binder-lite"
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        if ok {
+            record(b"probe: binder ok\n");
+            syscall::print("P5 BINDER OK\r\n");
+        } else {
+            record(b"probe: binder failed\n");
+            syscall::print("P5 BINDER FAIL\r\n");
+        }
+        ok
+    };
+
     let mut passed = false;
     for _ in 0..40 {
         let ping_ok = match client.transact(handle, CODE_PING, b"") {
@@ -173,7 +212,7 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
                 _ => false,
             }
         };
-        if shared_ok && cap_ok && ping_ok && echo_ok {
+        if shared_ok && cap_ok && binder_ok && ping_ok && echo_ok {
             passed = true;
             break;
         }

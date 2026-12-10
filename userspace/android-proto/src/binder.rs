@@ -134,6 +134,14 @@ impl Offset {
     }
 }
 
+/// Total encoded length for a header: header, inline payload and offsets.
+pub fn message_len(header: &TxHeader) -> Option<usize> {
+    header
+        .data_size
+        .checked_add(header.offsets.saturating_mul(Offset::LEN as u32))
+        .map(|extra| HEADER_LEN + extra as usize)
+}
+
 /// Builds a complete binder-lite message: header, payload, offsets. Returns
 /// the total length written into `out`.
 pub fn encode(
