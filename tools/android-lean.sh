@@ -3,8 +3,9 @@
 # Usage: tools/android-lean.sh [serial]
 # Every change is reversible with: adb shell pm enable <package>
 set -u
-S=("${1:+-s "$1"}")
-say() { adb "${S[@]}" "$@"; }
+ADB=(adb)
+[ -n "${1:-}" ] && ADB=(adb -s "$1")
+say() { "${ADB[@]}" "$@"; }
 disable=(
   com.android.printspooler
   com.android.dreams.basic

@@ -837,6 +837,13 @@ impl Server {
                     };
                     let body_start = binder::HEADER_LEN;
                     let body_end = body_start + header.data_size as usize;
+                    // Offsets must point into the parcel, never past it.
+                    if binder::validate_offsets(&data[body_start..body_end], &data[body_end..len])
+                        .is_err()
+                    {
+                        reply(sender, android_proto::Kind::Error, txn, b"EBADOFFSET");
+                        continue;
+                    }
                     let mut out = [0_u8; android_proto::MAX_PAYLOAD];
                     let out_len = handler.transact_binder(&header, &data[body_start..body_end], &mut out);
                     if !header.oneway() {

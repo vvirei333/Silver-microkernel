@@ -134,6 +134,25 @@ impl Offset {
     }
 }
 
+/// Validates an offsets array against the payload it describes. Every member
+/// and target must point at a 4-byte handle inside the parcel; anything else
+/// is refused instead of being masked or clamped.
+pub fn validate_offsets(payload: &[u8], bytes: &[u8]) -> Result<(), Error> {
+    if bytes.len() % Offset::LEN != 0 {
+        return Err(Error::BadOffsets);
+    }
+    for chunk in bytes.chunks_exact(Offset::LEN) {
+        let offset = Offset::decode(chunk).ok_or(Error::BadOffsets)?;
+        for field in [offset.member, offset.target] {
+            let end = (field as usize).checked_add(4).ok_or(Error::BadOffsets)?;
+            if end > payload.len() {
+                return Err(Error::BadOffsets);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Total encoded length for a header: header, inline payload and offsets.
 pub fn message_len(header: &TxHeader) -> Option<usize> {
     header
@@ -248,6 +267,27 @@ mod tests {
         assert_eq!(
             encode(header, &payload, &[], &mut out).unwrap_err(),
             Error::PayloadTooLarge
+        );
+    }
+
+    #[test]
+    fn offsets_stay_inside_payload() {
+        let payload = [0_u8; 16];
+        let good = Offset { member: 4, target: 12 }.encode();
+        assert!(validate_offsets(&payload, &good).is_ok());
+        let bad_member = Offset { member: 14, target: 0 }.encode();
+        assert_eq!(
+            validate_offsets(&payload, &bad_member).unwrap_err(),
+            Error::BadOffsets
+        );
+        let bad_target = Offset { member: 0, target: 13 }.encode();
+        assert_eq!(
+            validate_offsets(&payload, &bad_target).unwrap_err(),
+            Error::BadOffsets
+        );
+        assert_eq!(
+            validate_offsets(&payload, &[0_u8; 3]).unwrap_err(),
+            Error::BadOffsets
         );
     }
 
