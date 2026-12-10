@@ -29,7 +29,7 @@ build() {
             SILVER_LINK_PA=0x80600000 SILVER_DRAM_BASE=0x80000000 \
                 SILVER_KERNEL_VIRT_BASE=0 \
                 cargo build --release --target "$target" \
-                --no-default-features --features no_std,gunyah-vm,android-personality
+                --no-default-features --features no_std,gunyah-vm,android-personality,linux-abi
             ;;
         linux)
             cargo build --release --target "$target" \

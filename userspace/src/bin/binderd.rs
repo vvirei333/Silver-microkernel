@@ -3,17 +3,16 @@
 
 //! EL0 binder broker.
 //!
-//! Receives `BINDER_WRITE_READ` write buffers over framed IPC, runs them
-//! through `android_proto::broker::Broker` (context manager included) and
-//! returns the read buffer. The kernel never sees binder commands; a later
-//! `/dev/binder` bridge only has to relay bytes to this service.
+//! Owns the uapi codec, the handle table and the AOSP context manager. It
+//! serves two transports:
 //!
-//! Wire format: one `Kind::Binder` payload per request, containing exactly the
-//! client's write buffer. The reply is a `Kind::Binder` payload with the
-//! broker's read buffer (the client sizes its read buffer from the uapi).
+//! - `Kind::Binder` frames over native IPC (client passes a write buffer,
+//!   receives a read buffer);
+//! - the kernel's generic port, which `/dev/binder` uses for `BINDER_WRITE_READ`
+//!   bytes. The kernel never looks inside them.
 //!
-//! For now the broker also registers `android.echo` on handle 1, so a probe
-//! can exercise `getService` and a transaction end to end without any HAL.
+//! It also registers `android.echo` on handle 1 so a probe can exercise
+//! `getService` plus a transaction without any HAL.
 
 #[path = "../ipc.rs"]
 mod ipc;
@@ -31,6 +30,9 @@ use android_proto::{Kind, Reassembler};
 
 const SERVICE_NAME: &str = "binder.broker";
 const ECHO_HANDLE: u32 = 1;
+/// The kernel port buffer is larger than the framed transport; broker replies
+/// still fit `MAX_PAYLOAD`.
+const PORT_BUFFER: usize = 4096;
 
 fn echo(_cookie: u64, _code: u32, input: &[u8], output: &mut [u8]) -> usize {
     let len = input.len().min(output.len());
@@ -41,12 +43,12 @@ fn echo(_cookie: u64, _code: u32, input: &[u8], output: &mut [u8]) -> usize {
 /// End-to-end context-manager check: a real uapi `BC_TRANSACTION` to handle 0
 /// asking for `android.echo`, parsed back as a `BR_REPLY` with a handle.
 fn selftest(broker: &mut Broker) -> bool {
-    let descriptor = Name::from_ascii(b"android.os.IServiceManager").unwrap_or_else(|| {
-        Name::from_units(&[b'a' as u16]).unwrap()
-    });
-    let service = Name::from_ascii(b"android.echo").unwrap_or_else(|| {
-        Name::from_units(&[b'a' as u16]).unwrap()
-    });
+    let Some(descriptor) = Name::from_ascii(b"android.os.IServiceManager") else {
+        return false;
+    };
+    let Some(service) = Name::from_ascii(b"android.echo") else {
+        return false;
+    };
     let mut parcel = [0_u8; 96];
     let mut writer = ParcelWriter::new(&mut parcel);
     if writer.write_string16(&descriptor).is_none() || writer.write_string16(&service).is_none() {
@@ -69,20 +71,16 @@ fn selftest(broker: &mut Broker) -> bool {
     let Ok(used) = broker.write_read(&write[..68 + parcel_len], &mut read) else {
         return false;
     };
-    if used < 80 {
-        return false;
-    }
-    if u32::from_le_bytes(read[0..4].try_into().unwrap()) != BR_TRANSACTION_COMPLETE {
-        return false;
-    }
-    if u32::from_le_bytes(read[4..8].try_into().unwrap()) != BR_REPLY {
+    if used < 80
+        || u32::from_le_bytes(read[0..4].try_into().unwrap()) != BR_TRANSACTION_COMPLETE
+        || u32::from_le_bytes(read[4..8].try_into().unwrap()) != BR_REPLY
+    {
         return false;
     }
     let Some(reply) = TransactionData::decode(&read[8..72]) else {
         return false;
     };
     let parcel = &read[72..72 + reply.data_size as usize];
-    // flat_binder_object type 3 ("handle") with handle 1.
     u32::from_le_bytes(parcel[0..4].try_into().unwrap()) == 3
         && u64::from_le_bytes(parcel[8..16].try_into().unwrap()) == u64::from(ECHO_HANDLE)
 }
@@ -109,10 +107,30 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
         syscall::klog(b"BINDERD: SELFTEST FAIL\r\n");
     }
 
+    // Attaching the port makes `/dev/binder` forward uapi buffers here.
+    let port_attached = syscall::port_attach();
+    if port_attached {
+        syscall::klog(b"BINDERD: port attached\r\n");
+    }
+
     let mut reassembler = Reassembler::new();
+    let mut port_request = [0_u8; PORT_BUFFER];
     loop {
+        if port_attached {
+            if let Some((seq, length)) = syscall::port_fetch(&mut port_request) {
+                let mut read = [0_u8; android_proto::MAX_PAYLOAD];
+                let reply = match broker.write_read(&port_request[..length], &mut read) {
+                    Ok(len) => &read[..len],
+                    Err(_) => &[][..],
+                };
+                let _ = syscall::port_reply(seq, reply);
+                continue;
+            }
+        }
+
         let mut message = ipc::Message::new(0, &[]);
-        if !syscall::receive(&mut message) {
+        if syscall::receive_timeout(&mut message, 0).is_err() {
+            syscall::sleep(5);
             continue;
         }
         let Ok(frame) = android_proto::Frame::decode(&message.payload) else {

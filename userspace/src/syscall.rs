@@ -83,6 +83,9 @@ const SYS_HEALTH: u64 = 86;
 const SYS_LOG_DUMP: u64 = 93;
 const SYS_KLOG: u64 = 110;
 const SYS_UART_INFO: u64 = 111;
+const SYS_PORT_ATTACH: u64 = 112;
+const SYS_PORT_FETCH: u64 = 113;
+const SYS_PORT_REPLY: u64 = 114;
 
 /// `prot` bits for `mmap`: read / write / execute.
 pub const PROT_READ: u64 = 1;
@@ -512,6 +515,20 @@ pub fn uart_info(which: u64) -> Option<u64> {
         SYSCALL_ERROR => None,
         value => Some(value),
     }
+}
+
+pub fn port_attach() -> bool {
+    unsafe { syscall0(SYS_PORT_ATTACH) == 0 }
+}
+
+pub fn port_fetch(buffer: &mut [u8]) -> Option<(u64, usize)> {
+    let packed = unsafe { syscall2(SYS_PORT_FETCH, buffer.as_mut_ptr() as u64, buffer.len() as u64) };
+    if packed == SYSCALL_ERROR { return None; }
+    Some((packed >> 32, (packed & 0xffff_ffff) as usize))
+}
+
+pub fn port_reply(seq: u64, bytes: &[u8]) -> bool {
+    unsafe { syscall3(SYS_PORT_REPLY, seq, bytes.as_ptr() as u64, bytes.len() as u64) == 0 }
 }
 
 pub fn task_id() -> u64 {
