@@ -2,6 +2,12 @@ use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
     println!("cargo:rerun-if-changed=userspace");
+    // Cargo does not treat a feature flip as a build-script input, but the
+    // userspace sub-build depends on these: without them the kernel can embed
+    // a silverd compiled without the Android services.
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_LINUX_ABI");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_FOG_DRM_TEST");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_ANDROID_PERSONALITY");
     // One source of truth for the release version: Cargo.toml. Modules use
     // `env!("SILVER_VERSION")`, and the userspace sub-build receives the same
     // value, so the kernel banner, `uname` and `utsname` can never disagree.
@@ -101,8 +107,8 @@ fn main() {
     if env::var_os("CARGO_FEATURE_FOG_DRM_TEST").is_some() {
         command.arg("--features").arg("fog-drm-test");
     }
-    if env::var_os("CARGO_FEATURE_DENIAL_AUTOSTART").is_some() {
-        command.arg("--features").arg("denial-autostart");
+    if env::var_os("CARGO_FEATURE_ANDROID_PERSONALITY").is_some() {
+        command.arg("--features").arg("android-personality");
     }
     let status = command
         .status()
@@ -114,6 +120,9 @@ fn main() {
         ("silver_userspace", "silver_userspace.elf"),
         ("silverd", "silverd.elf"),
         ("scout", "scout.elf"),
+        ("android_init", "android_init.elf"),
+        ("android_echo", "android_echo.elf"),
+        ("android_probe", "android_probe.elf"),
         ("silvershell", "silvershell.elf"),
         ("ls", "ls.elf"),
         ("cat", "cat.elf"),

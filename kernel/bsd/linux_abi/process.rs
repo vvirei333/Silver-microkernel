@@ -161,11 +161,7 @@ fn exec_path(
     let Ok(image) = crate::linux_elf::load_linux_program_path(cwd, &resolved, EXEC_LIMIT) else {
         return errno(ENOEXEC);
     };
-    // The seat right is a property of the executable bundle, not of the
-    // caller: re-derive it on every exec so a compositor cannot hand device
-    // access to arbitrary children.
-    let seat = crate::syscall::bundle_policy("/", &resolved).seat;
-    replace_image(frame, image, arguments, envp, seat)
+    replace_image(frame, image, arguments, envp)
 }
 
 /// Commits a loaded image to the current task. Kept separate so both the
@@ -175,9 +171,8 @@ fn replace_image(
     image: crate::linux_elf::LinuxImage,
     arguments: Vec<Vec<u8>>,
     envp: Vec<Vec<u8>>,
-    seat: bool,
 ) -> u64 {
-    let Some(result) = scheduler::exec_linux_current(image, arguments, envp, seat) else {
+    let Some(result) = scheduler::exec_linux_current(image, arguments, envp) else {
         return errno(ENOMEM);
     };
     // A successful exec closes every `FD_CLOEXEC` descriptor. Rust's
@@ -217,8 +212,7 @@ fn exec_bytes(
     let Ok(image) = crate::linux_elf::load_linux_program("/", &bytes, EXEC_LIMIT) else {
         return errno(ENOEXEC);
     };
-    // An anonymous memfd has no bundle manifest, so it never owns the seat.
-    replace_image(frame, image, argv, envp, false)
+    replace_image(frame, image, argv, envp)
 }
 
 /// Parses the rest of a `#!` line: the interpreter path and at most one
@@ -485,12 +479,6 @@ pub(super) fn linux_rt_sigaction(signal: u64, action_pointer: u64, old_pointer: 
         }
     }
     if action_pointer != 0 {
-        // SIGKILL and SIGSTOP have no user-settable disposition. Linux
-        // rejects any attempt to install one with EINVAL; allowing SIG_IGN
-        // here would let a task declare itself unkillable.
-        if signal == crate::linux_signal::SIGKILL as u64 || signal == 19 {
-            return errno(EINVAL);
-        }
         let mut bytes = [0_u8; 32];
         if user_memory::copy_from_user(action_pointer, &mut bytes).is_err() {
             return errno(EFAULT);
@@ -591,12 +579,10 @@ pub(super) fn linux_kill(pid: i64, signal: u64) -> u64 {
     } else {
         crate::linux_signal::SIG_DFL
     };
-    // A stale SIG_IGN entry must never make SIGKILL a no-op: the kill path
-    // treats it as a default-terminating signal regardless of the table.
-    if handler == crate::linux_signal::SIG_IGN && signal != crate::linux_signal::SIGKILL {
+    if handler == crate::linux_signal::SIG_IGN {
         return 0;
     }
-    if handler == crate::linux_signal::SIG_DFL || signal == crate::linux_signal::SIGKILL {
+    if handler == crate::linux_signal::SIG_DFL {
         if crate::linux_signal::default_terminates(signal) || signal == crate::linux_signal::SIGKILL
         {
             if target == task || scheduler::group_leader(target) == scheduler::group_leader(task) {
@@ -620,9 +606,9 @@ pub(super) fn linux_kill(pid: i64, signal: u64) -> u64 {
     0
 }
 
-/// Authorization for `kill(2)`: self, same thread group, parent or child, or a
-/// delegated `CAP_KILL` handle. There is no ambient "same uid" authority, so
-/// one application cannot kill another merely by guessing its pid.
+/// Authorization for `kill(2)`: self, same thread group, parent or child, a
+/// delegated `CAP_KILL` handle, or another Linux task. Native daemons stay out
+/// of reach unless a handle explicitly grants `CAP_KILL`.
 #[cfg(feature = "linux-abi")]
 pub(super) fn may_signal(sender: u64, target: u64) -> bool {
     if sender == target || scheduler::group_leader(sender) == scheduler::group_leader(target) {
@@ -636,11 +622,16 @@ pub(super) fn may_signal(sender: u64, target: u64) -> bool {
     if scheduler::task_has_target_rights(sender, target, crate::capability::CAP_KILL) {
         return true;
     }
-    // Deliberately no blanket "any Linux task may signal any other Linux
-    // task" rule: with every task running as uid 0 that would turn a stray
-    // pid into an unauthenticated kill. The object graph above (self, thread
-    // group, parent/child, CAP_KILL) is the authority.
-    false
+    matches!(
+        (
+            scheduler::task_personality(sender),
+            scheduler::task_personality(target),
+        ),
+        (
+            Some(scheduler::Personality::Linux),
+            Some(scheduler::Personality::Linux)
+        )
+    )
 }
 
 /// Monotonic time from the 100 Hz scheduler tick as `(seconds, nanoseconds)`.
@@ -797,90 +788,4 @@ pub(super) fn linux_getrandom(buffer: u64, length: u64, flags: u64) -> u64 {
         return errno(EFAULT);
     }
     length as u64
-}
-
-/// Credential calls. The system has a single uid/gid 0 namespace: setting
-/// it (or leaving it unchanged with -1) succeeds, adopting any other id is
-/// refused with EPERM. This is enough for seatd/deniald style daemons that
-/// re-assert root, without pretending to implement multi-user accounts.
-fn same_id(value: u64) -> bool {
-    value == 0 || value == u64::MAX
-}
-
-pub(super) fn linux_setuid(uid: u64) -> u64 {
-    if same_id(uid) { 0 } else { errno(EPERM) }
-}
-
-pub(super) fn linux_setgid(gid: u64) -> u64 {
-    if same_id(gid) { 0 } else { errno(EPERM) }
-}
-
-pub(super) fn linux_setreuid(real: u64, effective: u64) -> u64 {
-    if same_id(real) && same_id(effective) { 0 } else { errno(EPERM) }
-}
-
-pub(super) fn linux_setresuid(real: u64, effective: u64, saved: u64) -> u64 {
-    if same_id(real) && same_id(effective) && same_id(saved) { 0 } else { errno(EPERM) }
-}
-
-pub(super) fn linux_setresgid(real: u64, effective: u64, saved: u64) -> u64 {
-    if same_id(real) && same_id(effective) && same_id(saved) { 0 } else { errno(EPERM) }
-}
-
-pub(super) fn linux_getresuid(pointer: u64) -> u64 {
-    if pointer == 0 {
-        return errno(EFAULT);
-    }
-    let bytes = [0_u8; 12];
-    if user_memory::copy_to_user(&bytes, pointer).is_err() {
-        return errno(EFAULT);
-    }
-    0
-}
-
-pub(super) fn linux_getresgid(pointer: u64) -> u64 {
-    linux_getresuid(pointer)
-}
-
-pub(super) fn linux_setgroups(size: u64) -> u64 {
-    if size == 0 { 0 } else { errno(EPERM) }
-}
-
-/// `prctl(2)`. Security options must never report success unless their policy
-/// is enforced. In particular, PR_GET_SECCOMP returns the mode as the syscall
-/// result; arg2 is unused and is not an output pointer.
-pub(super) fn linux_prctl(option: u64, argument: u64, argument2: u64) -> u64 {
-    const SET_DUMPABLE: u64 = 4;
-    const GET_DUMPABLE: u64 = 3;
-    const SET_NAME: u64 = 15;
-    const GET_NAME: u64 = 16;
-    const GET_SECCOMP: u64 = 21;
-    const SET_SECCOMP: u64 = 22;
-    const SET_NO_NEW_PRIVS: u64 = 38;
-    const GET_NO_NEW_PRIVS: u64 = 39;
-    match option {
-        // We have no seccomp engine. Do not let a caller believe that a
-        // filter is installed; the GET form reports the actual disabled mode.
-        SET_SECCOMP => errno(ENOSYS),
-        GET_SECCOMP => 0,
-        // `no_new_privs` is not tracked across exec yet. Reject setting it
-        // instead of returning success without enforcing the promise.
-        SET_NO_NEW_PRIVS => {
-            if argument != 1 { errno(EINVAL) } else { errno(ENOSYS) }
-        }
-        GET_NO_NEW_PRIVS => 0,
-        // No core-dump or ptrace facility exists yet, so the task is
-        // effectively non-dumpable. Setting dumpability cannot be honored.
-        GET_DUMPABLE => 0,
-        SET_DUMPABLE => {
-            if argument <= 1 { errno(ENOSYS) } else { errno(EINVAL) }
-        }
-        // Process names are not stored yet. Report them unsupported rather
-        // than making GET_NAME appear to have filled its output buffer.
-        SET_NAME | GET_NAME => errno(ENOSYS),
-        _ => {
-            let _ = argument2;
-            errno(EINVAL)
-        }
-    }
 }

@@ -102,8 +102,6 @@ pub enum UartKind {
     Geni,
     /// ARM PL011 (QEMU `virt`).
     Pl011,
-    /// NS16550A and compatibles (crosvm `hardware=serial`).
-    Ns16550,
 }
 
 /// The information the kernel needs from one UART node.
@@ -1593,13 +1591,10 @@ impl<'a> Visitor<'a> for UartFinder {
                         state.is_uart = true;
                         state.kind = Some(UartKind::Geni);
                     } else if text == "arm,pl011" || text == "arm,sbsa-uart" {
-                        // crosvm's virtio/Gunyah FDT advertises the SBSA UART,
-                        // which is a PL011 subset on the same MMIO layout.
+                        // SBSA is a PL011 subset; crosvm Gunyah exposes it with
+                        // its own compatible string.
                         state.is_uart = true;
                         state.kind = Some(UartKind::Pl011);
-                    } else if text == "ns16550a" || text == "ns16550" || text == "ns8250" {
-                        state.is_uart = true;
-                        state.kind = Some(UartKind::Ns16550);
                     }
                 }
             }
@@ -1880,10 +1875,10 @@ impl<'a, 'o> Visitor<'a> for DriverFinder<'o> {
                 while let Some(text) = next_string(&mut rest) {
                     if text == "arm,pl011" || text == "arm,sbsa-uart" {
                         state.kind = Some(DriverKind::Pl011);
-                    } else if text == "ns16550a" || text == "ns16550" || text == "ns8250" {
-                        state.kind = Some(DriverKind::Ns16550);
                     } else if text == "qcom,geni-uart" || text == "qcom,geni-debug-uart" {
                         state.kind = Some(DriverKind::GeniUart);
+                    } else if text == "ns16550a" || text == "ns16550" {
+                        state.kind = Some(DriverKind::Ns16550);
                     }
                 }
             }
@@ -2230,7 +2225,10 @@ fn plausible_reg(address: u64, size: u64) -> bool {
     address != 0
         && size != 0
         && size <= 0x1000_0000
-        && address % 0x1000 == 0
+        // Legacy ISA-style devices (a 16550 at 0x3f8, for example) are not
+        // page aligned. Require alignment only for regions that span a page;
+        // a small region's base may sit at any offset.
+        && (address % 0x1000 == 0 || size < 0x1000)
         && address.checked_add(size).is_some()
 }
 
@@ -3073,7 +3071,7 @@ mod tests {
     #[test]
     fn uart_reference_clock_is_read_from_the_node() {
         // A UART's baud divisor depends on its reference clock: QEMU's PL011
-        // runs at 24 MHz, a BCM2712 debug UART at 48 MHz. Reading it from the tree
+        // runs at 24 MHz, a 48 MHz debug UART at 48 MHz. Reading it from the tree
         // is what removes the last hardcoded number from the console path.
         let mut dtb = Dtb::new();
         dtb.begin("");

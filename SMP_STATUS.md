@@ -9,8 +9,8 @@
 > per-CPU ticks and the BKL stall probe.
 >
 > **Active vector (2026-11-25):** console OS on QEMU/desktop, then the Linux
-> ABI + Denial desktop. The native graphics stack was removed; the kernel's
-> DRM/KMS UAPI remains for Denial. The tablet is forgotten and the Redmi port
+> ABI + Android personality desktop. The native graphics stack was removed; the kernel's
+> DRM/KMS UAPI remains for Android personality. The tablet is forgotten and the Redmi port
 > is parked. See [`docs/VECTOR.md`](docs/VECTOR.md).
 >
 > **Phases 1–2 are implemented as the opt-in `smp` feature (QEMU only).**

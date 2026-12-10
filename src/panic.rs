@@ -51,17 +51,6 @@ pub fn code_for_kind(kind: u64) -> (u64, &'static str) {
 pub fn banner(code: u64, name: &str) {
     // History first: the last few hundred bytes explain how the machine
     // reached this point, and the banner below is not repeated in it.
-    // A hardware UART runs at a few dozen bytes per second, so replaying the
-    // full 1.5 KiB tail delays the one line we need by minutes; the fog image
-    // keeps only the last few log lines.
-    #[cfg(feature = "fog-quiet")]
-    {
-        /* The direct EXC line already carries the first-fault registers; on a
-         * few-bytes-per-second UART the history tail is not worth the wait. */
-    }
-    #[cfg(all(feature = "fog", not(feature = "fog-quiet")))]
-    crate::log::dump_tail(384);
-    #[cfg(not(feature = "fog"))]
     crate::log::dump_tail(1536);
     crate::console::write_str("KERNEL PANIC code=");
     write_code(code);

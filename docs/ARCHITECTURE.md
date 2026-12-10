@@ -18,7 +18,7 @@ Configurations are assembled at the image level from shared system components:
 | Configuration | Userspace | Linux ABI | Status |
 |---|---|---|---|
 | Console / IoT | Silver native userspace (Howl, services, toolbox) | Optional | IMPLEMENTED (primary) |
-| Mobile | Debian arm64 glibc stack + OpenRC + Denial WM (Wayland) | Required | PARTIALLY IMPLEMENTED (active development) |
+| Android | AOSP 16 personality in EL0; Debian/glibc stacks via Linux ABI | Optional | IN PROGRESS |
 
 Gaming profiles, RISC-V ports and other future directions are not covered
 here; they are not being worked on and are not claimed anywhere.
@@ -29,7 +29,7 @@ here; they are not being worked on and are not claimed anywhere.
 graph TB
     subgraph L4["Applications"]
         N1["Native: Howl shell, tools, bundles"]
-        L1["Linux: deniald, GTK/GLib apps, Debian tools"]
+        L1["EL0: Android services and apps, GTK/GLib tools"]
     end
     subgraph L3["System services"]
         S1["silverd (init)"]
@@ -64,9 +64,9 @@ cargo feature disabled, none of it is linked and the image is purely native.
 
 ## 3. Core design rules
 
-1. **The kernel depends on no distribution.** Alpine, OpenRC, Debian and
-   Denial WM are image-level components of the Mobile configuration. The
-   kernel's boot chain (silverd init, SFS) is native and self-contained.
+1. **The kernel depends on no distribution.** Alpine, OpenRC, Debian and the
+   Android personality are image-level components. The kernel's boot chain
+   (silverd init, SFS) is native and self-contained.
 2. **Drivers are isolated tasks, not kernel code.** MMIO/IRQ/PCI access is
    granted through capabilities; a crashed driver does not crash the system.
    (Kernel-side plumbing IMPLEMENTED; full driver-process split for every

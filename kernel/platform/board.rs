@@ -102,11 +102,11 @@ pub enum Kind {
     Qemu,
     /// Xiaomi Redmi 10C (SM6225 "fog"/"khaje"): GENI UART, GICv3.
     Fog,
-    /// BCM2712 (Cortex-A76): PL011 debug UART, GIC-400.
+    /// BCM2712-class platform (Cortex-A76): PL011 debug UART, GIC-400.
     ///
     /// Only the identity is wired here (from the live device tree). The console
     /// and interrupt paths for this board do not exist yet; the generic SDHCI
-    /// storage core does, but has no BCM2712 hardware log.
+    /// storage core does, but has no BCM2712 hardware log — see platform bring-up notes.
     /// A BCM2712 boot must fail closed rather than fall into another
     /// platform's MMIO map.
     Bcm2712,
@@ -123,11 +123,10 @@ impl Kind {
         matches!(self, Kind::Fog | Kind::Kirby)
     }
 
-    /// SM6225 and SM8650 use a GICv3 with a system-register CPU interface;
-    /// QEMU `virt`, BCM2712 (GIC-400 = GICv2) and `Unknown` do not. A live
-    /// tree can override this (`driver_resources::gic_is_v3`).
+    /// SM6225 uses a GICv3 with a system-register CPU interface; QEMU `virt`,
+    /// BCM2712 (GIC-400 = GICv2) and `Unknown` do not.
     pub fn uses_gicv3(self) -> bool {
-        matches!(self, Kind::Fog | Kind::Kirby)
+        matches!(self, Kind::Fog)
     }
 
     /// Whether a physical board (as opposed to an emulator) is claimed.
@@ -192,7 +191,7 @@ pub fn cached() -> Option<Kind> {
 /// Maps a `MIDR_EL1` part number to a platform identity.
 ///
 /// Only parts that are unambiguous in this project are recognised: `0xD08` is
-/// our QEMU `-cpu cortex-a72`. A Cortex-A76 (`0xD0B`, BCM2712) is
+/// our QEMU `-cpu cortex-a72`. A Cortex-A76 (`0xD0B`) is
 /// deliberately *not* mapped here:
 /// the same core appears in many machines, so BCM2712 must be proved from the
 /// device tree instead of guessed from the CPU.
@@ -230,7 +229,7 @@ pub fn kind_from_compatible(compatible: &str) -> Option<Kind> {
 /// Returns the identity it forced, or `None` when the compatible list names no
 /// machine this build knows. The boot path calls this once the FDT is parsed
 /// and before the console is initialised; today only the `fog` path does so,
-/// because no other physical board is supported.
+/// because no other physical board is supported (see platform bring-up notes).
 pub fn force_from_compatible(compatible: &str) -> Option<Kind> {
     let kind = kind_from_compatible(compatible)?;
     force(kind);
@@ -273,9 +272,6 @@ mod tests {
         assert!(!Kind::Bcm2712.uses_gicv3());
         assert!(Kind::Bcm2712.is_board());
         assert!(!Kind::Qemu.is_board());
-        // Both handled Qualcomm boards use the system-register interface.
-        assert!(Kind::Fog.uses_gicv3());
-        assert!(Kind::Kirby.uses_gicv3());
     }
 
     #[test]

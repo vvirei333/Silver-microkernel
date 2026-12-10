@@ -11,7 +11,7 @@
 //! fixed PL011 address. A missing or disabled node leaves the driver
 //! unbound (dead hardware, not a crash).
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use crate::fdt::{DriverKind, DriverNode, MAX_DRIVER_NODES};
 use crate::mutex::Mutex;
@@ -64,9 +64,9 @@ static TIMER_INTID: AtomicU32 = AtomicU32::new(0);
 /// distributor on real controllers, so it is bound separately.
 static GIC_CPU_BASE: AtomicU64 = AtomicU64::new(0);
 static GIC_CPU_SIZE: AtomicU64 = AtomicU64::new(0);
-/// The live tree described a GICv3. `gic::init` must take the system-register
-/// path even on a board whose `Kind` is not hardcoded as GICv3.
-static GIC_V3: AtomicBool = AtomicBool::new(false);
+/// 0 = none, 1 = GICv2, 2 = GICv3, bound from the live tree.
+static GIC_KIND: AtomicU8 = AtomicU8::new(0);
+static GIC_STRIDE: AtomicU64 = AtomicU64::new(0);
 
 const MAX_MMIO_CLAIMS: usize = 16;
 
@@ -133,48 +133,19 @@ pub fn init(dtb: Option<&[u8]>) {
 
     // The interrupt controller is a device like any other: if the tree
     // describes one, that is the range drivers may be granted.
-    if let Some(mut gic) = tree.gic() {
-        #[cfg(feature = "crosvm")]
-        {
-            // The Gunyah shim's payload tree advertises 0x08000000/0x08010000,
-            // but crosvm's vGIC MMIO is at 0x3FFF0000/0x3FFD0000. This runs
-            // after fog::probe, so the override must live here too.
-            if gic.distributor == 0x0800_0000 {
-                gic.distributor = 0x3FFF_0000;
-                gic.second = 0x3FFD_0000;
-                gic.stride = 0x2_0000;
-                gic.second_size = 0x2_0000;
-            }
-        }
+    if let Some(gic) = tree.gic() {
         GIC_BASE.store(gic.distributor, Ordering::Release);
-        let size = match gic.kind {
-            crate::fdt::GicKind::V2 => 0x1000,
-            crate::fdt::GicKind::V3 => 0x1_0000,
+        GIC_CPU_BASE.store(gic.second, Ordering::Release);
+        GIC_CPU_SIZE.store(gic.second_size, Ordering::Release);
+        GIC_STRIDE.store(gic.stride, Ordering::Release);
+        let (kind, size) = match gic.kind {
+            crate::fdt::GicKind::V2 => (1u8, 0x1000u64),
+            crate::fdt::GicKind::V3 => (2u8, 0x1_0000u64),
         };
+        GIC_KIND.store(kind, Ordering::Release);
         GIC_SIZE.store(size, Ordering::Release);
-        if gic.kind == crate::fdt::GicKind::V2 {
-            GIC_CPU_BASE.store(gic.second, Ordering::Release);
-            GIC_CPU_SIZE.store(gic.second_size, Ordering::Release);
-        } else {
-            // A tree-described GICv3 (SM8650/Y700 and any future board) keeps
-            // its distributor, redistributor window and INTIDs. The built-in
-            // defaults are another machine's addresses and must never be used
-            // once the tree has spoken.
-            GIC_V3.store(true, Ordering::Release);
-            crate::gicv3::require_tree_configuration();
-            let timer = TIMER_INTID.load(Ordering::Acquire);
-            if timer != 0 && gic.distributor != 0 && gic.second != 0 {
-                crate::gicv3::configure(
-                    gic.distributor as usize,
-                    gic.second as usize,
-                    gic.stride as usize,
-                    gic.second_size as usize,
-                    timer,
-                    UART_IRQ.load(Ordering::Acquire),
-                );
-            }
-        }
     }
+
 }
 
 /// The console UART the live tree binds, if any: driver kind, MMIO range and
@@ -253,12 +224,6 @@ pub fn timer_intid() -> Option<u32> {
     (intid != 0).then_some(intid)
 }
 
-/// Whether the live tree described a GICv3, so `gic::init` must use the
-/// system-register path regardless of the board's built-in identity.
-pub fn gic_is_v3() -> bool {
-    GIC_V3.load(Ordering::Acquire)
-}
-
 /// Whether the interrupt controller came from the live device tree (as
 /// opposed to the built-in map). Diagnostics use this to show the port that
 /// the tree was actually the source.
@@ -271,15 +236,35 @@ pub fn gic_bound_from_tree() -> bool {
 /// `None` means "let `gic::init` decide": either the machine uses a GICv3
 /// (system-register interface, handled by `gicv3`) or nothing has been bound.
 pub fn gic_bases() -> Option<(u64, u64)> {
+    // GICv2 exposes a distributor + CPU interface; GICv3 uses the
+    // system-register path and is dispatched by `gic::init` from `gic_is_v3`.
+    if GIC_KIND.load(Ordering::Acquire) != 1 {
+        return None;
+    }
     let dist = GIC_BASE.load(Ordering::Acquire);
     let cpu = GIC_CPU_BASE.load(Ordering::Acquire);
-    if dist != 0 && cpu != 0 {
-        return Some((dist, cpu));
-    }
-    match platform::detect() {
-        Kind::Qemu => Some((QEMU_GIC.base, QEMU_GIC.base + 0x1_0000)),
-        _ => None,
-    }
+    (dist != 0 && cpu != 0).then_some((dist, cpu))
+}
+
+/// True when the live tree describes a GICv3 (system-register interface).
+pub fn gic_is_v3() -> bool {
+    GIC_KIND.load(Ordering::Acquire) == 2
+}
+
+/// The GIC node the live tree described, when any.
+pub fn gic() -> Option<crate::fdt::GicInfo> {
+    let kind = match GIC_KIND.load(Ordering::Acquire) {
+        1 => crate::fdt::GicKind::V2,
+        2 => crate::fdt::GicKind::V3,
+        _ => return None,
+    };
+    Some(crate::fdt::GicInfo {
+        kind,
+        distributor: GIC_BASE.load(Ordering::Acquire),
+        second: GIC_CPU_BASE.load(Ordering::Acquire),
+        second_size: GIC_CPU_SIZE.load(Ordering::Acquire),
+        stride: GIC_STRIDE.load(Ordering::Acquire),
+    })
 }
 
 /// Built-in UART map for machines this kernel can boot without a device tree.

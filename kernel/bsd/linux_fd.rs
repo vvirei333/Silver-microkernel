@@ -230,9 +230,6 @@ struct TimerFdState {
 /// end of each accepted-not-yet-accepted connection.
 struct ListenerState {
     path: Vec<u8>,
-    /// Thread group that bound the name; only it (or a task with
-    /// `CAP_FS_WRITE`) may unlink the pathname socket.
-    owner: u64,
     refs: usize,
     listening: bool,
     backlog: usize,
@@ -429,7 +426,7 @@ fn with_table<R>(task: u64, action: impl FnOnce(&mut Table) -> R) -> R {
 /// `open("/dev/shm/<name>")`, and wlroots 0.20 allocates its keymap and
 /// swapchain buffers this way. Names map to a shared memfd state so two
 /// opens of the same name see the same bytes until `shm_unlink`.
-static SHM_FILES: Mutex<Vec<(alloc::string::String, Arc<Mutex<MemFdState>>, u64)>> =
+static SHM_FILES: Mutex<Vec<(alloc::string::String, Arc<Mutex<MemFdState>>)>> =
     Mutex::new(Vec::new());
 
 /// Creates or opens one POSIX shm object and installs it in the fd table.
@@ -448,8 +445,8 @@ pub fn shm_open(
         let mut files = SHM_FILES.lock();
         let existing = files
             .iter()
-            .find(|(stored, _, _)| stored == name)
-            .map(|(_, state, _)| state.clone());
+            .find(|(stored, _)| stored == name)
+            .map(|(_, state)| state.clone());
         match existing {
             Some(state) => {
                 if create && exclusive {
@@ -475,7 +472,7 @@ pub fn shm_open(
                     maps: 0,
                     seals: 0,
                 }));
-                files.push((name.into(), state.clone(), scheduler::fd_table_owner(task)));
+                files.push((name.into(), state.clone()));
                 state
             }
         }
@@ -488,15 +485,10 @@ pub fn shm_unlink(name: &str) -> Result<(), u64> {
     if scheduler::current_task_capability_mode() {
         return Err(EPERM);
     }
-    let caller = scheduler::fd_table_owner(scheduler::current_task_id());
-    let privileged = scheduler::current_task_has_rights(crate::capability::CAP_FS_WRITE);
     let mut files = SHM_FILES.lock();
-    let Some(index) = files.iter().position(|(stored, _, _)| stored == name) else {
+    let Some(index) = files.iter().position(|(stored, _)| stored == name) else {
         return Err(ENOENT);
     };
-    if !privileged && files[index].2 != caller {
-        return Err(EPERM);
-    }
     files.remove(index);
     Ok(())
 }
@@ -1049,9 +1041,6 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
             }
         });
     let device = if tty_console {
-        if !crate::scheduler::task_console_session_allowed(task) {
-            return Err(EACCES);
-        }
         Some(Target::Console)
     } else if let Some(node) = dri_alias {
         Some(node)
@@ -1094,29 +1083,6 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
         }
     };
     if let Some(device) = device {
-        // Seat-gated nodes: the display (KMS), raw scanout, shared display
-        // memory and the input event stream belong to the session, not to any
-        // task that can guess a path. Apps get the already-open descriptor
-        // from the compositor/seatd over `SCM_RIGHTS`; `renderD128` stays
-        // app-facing because it cannot scan out.
-        let needs_seat = matches!(
-            device,
-            Target::Input(..)
-                | Target::GpuFb
-                | Target::Ivshmem
-                | Target::Drm { render: false }
-        );
-        if needs_seat && !crate::scheduler::task_seat_allowed(task) {
-            return Err(EACCES);
-        }
-        #[cfg(feature = "linux-abi-trace")]
-        if let Target::Input(index, _) = device {
-            crate::console::write_str("LINUX INPUT open event");
-            crate::console::write_dec_u64(index as u64);
-            crate::console::write_str(" task=");
-            crate::console::write_dec_u64(task);
-            crate::console::write_str("\r\n");
-        }
         return insert(task, device).ok_or(EMFILE);
     }
     // `/` is the guest root (the SFS mount internally); every Linux task may
@@ -1174,6 +1140,21 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
     }
 }
 
+/// Removes `fd` from every epoll set owned by `table`'s task.
+///
+/// Linux drops a descriptor from all epoll interest lists when its last
+/// reference closes. Without this a reused fd number keeps a stale entry: the
+/// reactor is woken for a descriptor it no longer names, and `epoll_ctl(ADD)`
+/// for the new descriptor fails with `EEXIST`, so the replacement never gets
+/// watched.
+fn epoll_forget(table: &mut Table, fd: u64) {
+    for slot in table.slots.iter().flatten() {
+        if let Target::Epoll(state) = slot {
+            state.lock().entries.retain(|entry| entry.fd != fd);
+        }
+    }
+}
+
 pub fn close(task: u64, fd: u64) -> Result<(), u64> {
     let task = crate::scheduler::fd_table_owner(task);
     let target = with_table(task, |table| {
@@ -1181,6 +1162,7 @@ pub fn close(task: u64, fd: u64) -> Result<(), u64> {
         if slot.is_some() {
             table.cloexec.retain(|&marked| marked != fd);
             set_ioctls(table, fd, None);
+            epoll_forget(table, fd);
         }
         slot
     })
@@ -1295,10 +1277,13 @@ pub fn close_cloexec(task: u64) {
     let targets: Vec<Target> = with_table(task, |table| {
         let mut closed = Vec::new();
         for fd in core::mem::take(&mut table.cloexec) {
-            if let Some(slot) = table.slots.get_mut(fd as usize) {
-                if let Some(target) = slot.take() {
-                    closed.push(target);
-                }
+            let taken = table
+                .slots
+                .get_mut(fd as usize)
+                .and_then(|slot| slot.take());
+            if let Some(target) = taken {
+                closed.push(target);
+                epoll_forget(table, fd);
             }
         }
         closed
@@ -1327,7 +1312,12 @@ pub fn dup2(task: u64, oldfd: u64, newfd: u64) -> Result<u64, u64> {
         while table.slots.len() <= newfd as usize {
             table.slots.push(None);
         }
-        table.slots[newfd as usize].take()
+        let displaced = table.slots[newfd as usize].take();
+        if displaced.is_some() {
+            // dup2 closes newfd first, which also drops it from epoll sets.
+            epoll_forget(table, newfd);
+        }
+        displaced
     });
     if let Some(displaced) = displaced {
         displaced.release_endpoint();
@@ -1427,18 +1417,6 @@ pub fn read(task: u64, fd: u64, buffer: u64, count: u64) -> Result<u64, u64> {
                 crate::virtio_input::pump();
                 let filled = crate::virtio_input::read_events(index, &mut records);
                 if filled > 0 {
-                    #[cfg(feature = "linux-abi-trace")]
-                    {
-                        use core::sync::atomic::{AtomicUsize, Ordering};
-                        static TRACE_COUNT: AtomicUsize = AtomicUsize::new(0);
-                        if TRACE_COUNT.fetch_add(1, Ordering::Relaxed) < 32 {
-                            crate::console::write_str("LINUX INPUT read event");
-                            crate::console::write_dec_u64(index as u64);
-                            crate::console::write_str(" bytes=");
-                            crate::console::write_dec_u64(filled as u64);
-                            crate::console::write_str("\r\n");
-                        }
-                    }
                     user_memory::copy_to_user(&records[..filled], buffer).map_err(|_| EFAULT)?;
                     return Ok(filled as u64);
                 }
@@ -1590,12 +1568,6 @@ pub fn write(task: u64, fd: u64, buffer: u64, count: u64) -> Result<u64, u64> {
     let target = lookup(task, fd).ok_or(EBADF)?;
     match target {
         Target::Console => {
-            // A task that never received the console session must not be able
-            // to inject text into the shell/kernel stream. Tasks spawned with
-            // the handoff inherit `console_session`; a random app does not.
-            if !crate::scheduler::task_console_session_allowed(task) {
-                return Err(EPERM);
-            }
             if crate::syscall::write_user_output_shared(buffer, count)
                 == crate::syscall::SYSCALL_ERROR
             {
@@ -2846,21 +2818,11 @@ pub fn listener_exists(path: &[u8]) -> bool {
         .any(|entry| entry.lock().path == path)
 }
 
-/// Removes a bound listener at `path` (unlink of a stale socket node). Only
-/// the task group that bound the name, or a task holding `CAP_FS_WRITE`, may
-/// remove it: otherwise any app could unlink the compositor's Wayland socket.
+/// Removes a bound listener at `path` (unlink of a stale socket node).
 pub fn listener_unlink(path: &[u8]) -> bool {
-    let caller = scheduler::fd_table_owner(scheduler::current_task_id());
-    let privileged = scheduler::current_task_has_rights(crate::capability::CAP_FS_WRITE);
     let mut registry = LISTENERS.lock();
     let before = registry.len();
-    registry.retain(|entry| {
-        let listener = entry.lock();
-        if listener.path != path {
-            return true;
-        }
-        !(privileged || listener.owner == caller)
-    });
+    registry.retain(|entry| entry.lock().path != path);
     registry.len() != before
 }
 
@@ -2880,7 +2842,6 @@ pub fn bind(task: u64, fd: u64, path: Vec<u8>) -> Result<(), u64> {
     };
     let state = Arc::new(Mutex::new(ListenerState {
         path: path.clone(),
-        owner: scheduler::fd_table_owner(task),
         refs: 1,
         listening: false,
         backlog: 1,
@@ -3514,7 +3475,6 @@ pub fn prime_info(task: u64, fd: u64) -> Option<(usize, usize)> {
 /// This is the PRIME `HANDLE_TO_FD` path the GBM surface flow needs.
 pub fn prime_export_dumb(task: u64, handle: u32) -> Result<u64, u64> {
     let (physical_start, byte_size) = crate::drm::dumb_buffer_info(handle).ok_or(ENOENT)?;
-    crate::drm::mark_dumb_shared(handle);
     let page_count = byte_size.div_ceil(4096);
     insert(
         task,

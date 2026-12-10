@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Build an Alpine edge SFS image with the Denial desktop environment.
+"""Build an Alpine edge SFS image with the Android personality desktop environment.
 
-Denial (denialwm) ships signed Alpine APKs on GitHub releases: deniald is a
+Android personality (denialwm) ships signed Alpine APKs on GitHub releases: deniald is a
 static musl binary with DT_NEEDED on libgcompat (glibc shim), mesa's libgbm,
 libseat, libudev, libinput, libxkbcommon, libpulse, linux-pam and ddcutil.
 This builder installs those dependency packages from the Alpine edge
@@ -13,7 +13,7 @@ boot-session runs seatd, then deniald with the log on the console so the
 first failure is visible on the serial line.
 
 Usage:
-    tools/build_alpine_denial.py
+    tools/build_alpine_legacy.py
 """
 import io
 import subprocess
@@ -69,7 +69,7 @@ sleep 1
 
 echo "DENIAL: starting deniald"
 # Compose every frame: Silver exposes one primary plane, not the overlay set
-# Denial probes for direct scanout (on by default since 0.6.13).
+# Android personality probes for direct scanout (on by default since 0.6.13).
 export DENIAL_PLANES=off
 /usr/bin/deniald
 echo "DENIAL: deniald exited ($?)"

@@ -220,65 +220,6 @@ fn trace_switch(from: u64, to: u64, sp: u64, elr: u64) {
             .write((from, to, sp, elr));
         core::ptr::addr_of_mut!(TRACE_POS).write((pos + 1) % TRACE_LEN);
     }
-    #[cfg(feature = "crosvm-trace")]
-    {
-        static SWITCHES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-        let n = SWITCHES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        if n < 10 {
-            fn dec(value: u64) {
-                const HEX: &[u8; 16] = b"0123456789abcdef";
-                let mut text = [0u8; 16];
-                for (index, slot) in text.iter_mut().enumerate() {
-                    *slot = HEX[((value >> (60 - index * 4)) & 0xf) as usize];
-                }
-                crate::ns16550::write_bytes(&text);
-            }
-            crate::ns16550::write_str("[sw] ");
-            dec(from);
-            crate::ns16550::write_str("->");
-            dec(to);
-            crate::ns16550::write_str(" sp=");
-            dec(sp);
-            crate::ns16550::write_str(" elr=");
-            dec(elr);
-            crate::ns16550::write_str("\r\n");
-        }
-    }
-}
-
-#[no_mangle]
-pub extern "C" fn silver_mark_user_entry(entry: u64, sp: u64) {
-    #[cfg(feature = "crosvm-trace")]
-    {
-        static N: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-        let n = N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        if n < 6 {
-            let ttbr0: u64;
-            let user_sp: u64;
-            unsafe {
-                core::arch::asm!("mrs {}, ttbr0_el1", out(reg) ttbr0, options(nomem, nostack));
-                core::arch::asm!("mrs {}, sp_el0", out(reg) user_sp, options(nomem, nostack));
-            }
-            fn hex(value: u64) {
-                const HEX: &[u8; 16] = b"0123456789abcdef";
-                let mut text = [0u8; 16];
-                for (index, slot) in text.iter_mut().enumerate() {
-                    *slot = HEX[((value >> (60 - index * 4)) & 0xf) as usize];
-                }
-                crate::ns16550::write_bytes(&text);
-            }
-            crate::ns16550::write_str("[uent] e=");
-            hex(entry);
-            crate::ns16550::write_str(" usp=");
-            hex(user_sp);
-            crate::ns16550::write_str(" arg=");
-            hex(sp);
-            crate::ns16550::write_str(" ttbr0=");
-            hex(ttbr0);
-            crate::ns16550::write_str("\r\n");
-        }
-    }
-    let _ = (entry, sp);
 }
 
 pub fn dump_switch_trace() {
@@ -561,9 +502,6 @@ silver_user_bootstrap:
     add x9, x9, {fp_offset}
     mov x0, x9
     bl silver_fp_restore
-    mov x0, x19
-    mov x1, x20
-    bl silver_mark_user_entry
     mov x0, x20
     msr elr_el1, x19
     mov x9, xzr
@@ -782,15 +720,19 @@ fn finish_init(first_id: u64) {
     if !run_task_ledger_selftest() {
         panic!("task ledger selftest failed");
     }
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::disk_mark(0x3b);
-    if !run_mmap_split_selftest() {
-        panic!("mmap split selftest failed");
-    }
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::disk_mark(0x3c);
-    if !run_cached_ledger_selftest() {
-        panic!("cached ledger selftest failed");
+    // These proofs exercise the high-half address-space model: they place
+    // anonymous mappings relative to the kernel's DRAM layout. Under the
+    // identity VM profile the user window sits beside the kernel's own
+    // mapping, so the split invariant is not the same one; skip them there.
+    if crate::memory::KERNEL_VIRT_BASE != 0 {
+        if !run_mmap_split_selftest() {
+            panic!("mmap split selftest failed");
+        }
+        if !run_cached_ledger_selftest() {
+            panic!("cached ledger selftest failed");
+        }
+    } else {
+        crate::console::write_str("MMAP SPLIT/CACHED LEDGER: skipped (identity profile)\r\n");
     }
     #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
     crate::disk_mark(0x3d);
@@ -1114,7 +1056,7 @@ const ZOMBIE_LIMIT: usize = 64;
 /// counts. Counting zombies here used to starve spawning permanently: with
 /// `ZOMBIE_LIMIT == MAX_TASKS`, a parent that never waits could fill every
 /// slot with metadata-only zombies and no new task could start.
-/// Denial's Flutter engine plus Mesa need well over 64 threads; the old
+/// Android personality's Flutter engine plus Mesa need well over 64 threads; the old
 /// bound made `pthread_create` fail with EAGAIN halfway through the shell's
 /// startup. Task records are heap-allocated and stacks are per-task, so the
 /// bound is metadata, not a fixed static array.
@@ -2153,20 +2095,6 @@ pub fn mprotect(address: usize, length: usize, prot: u64) -> bool {
     with_group_owner(|task| task.mprotect_range(address, length, prot)).unwrap_or(false)
 }
 
-/// Describes the mapping starting at `address` for `mremap(2)`:
-/// `(page_count, prot, movable_by_copy)`.
-#[cfg(feature = "linux-abi")]
-pub fn mmap_region_info(address: usize) -> Option<(usize, u64, bool)> {
-    with_group_owner(|task| task.mmap_region_info(address))?
-}
-
-/// Extends a lazily-backed region in place when the following address space
-/// is free. `mremap(2)` without `MREMAP_MAYMOVE` uses this.
-#[cfg(feature = "linux-abi")]
-pub fn mmap_extend_region(address: usize, extra_pages: usize) -> bool {
-    with_group_owner(|task| task.mmap_extend_region(address, extra_pages)).unwrap_or(false)
-}
-
 /// Returns the current task's kernel-provided signal restorer page, creating
 /// it on first use.
 #[cfg(feature = "linux-abi")]
@@ -2528,7 +2456,6 @@ pub fn exec_linux_current(
     image: LinuxImage,
     argv: Vec<Vec<u8>>,
     envp: Vec<Vec<u8>>,
-    seat: bool,
 ) -> Option<ExecResult> {
     let auxv = linux_auxv(AuxvImage::linux(&image));
     let mut layout = match silver_microkernel::build_linux_stack(
@@ -2627,9 +2554,6 @@ pub fn exec_linux_current(
         task.user_stack_cow.clear();
         task.linux_image = Some(image);
         task.user_image = None;
-        // The new image's bundle manifest decides the seat right: a compositor
-        // cannot pass it to an app by exec'ing it.
-        task.seat = seat;
         task.mmap_bytes = 0;
         task.signal_trampoline = None;
         task.program_break = mmu::USER_HEAP_VA;
@@ -2800,8 +2724,6 @@ pub fn fork_current_with_sp(
         parent_quota,
         parent_priority,
         parent_cap_mode,
-        parent_seat,
-        parent_console_session,
         parent_fp,
     ) = {
         let parent = manager.tasks.get(parent_index)?;
@@ -2835,8 +2757,6 @@ pub fn fork_current_with_sp(
             parent.fs_quota,
             parent.priority,
             parent.cap_mode,
-            parent.seat,
-            parent.console_session,
             // The caller is inside its own syscall, so the live file is the
             // parent's state at the `clone` call, not the older copy parked
             // in the task record.
@@ -3354,8 +3274,6 @@ pub fn fork_current_with_sp(
         personality: Personality::Linux,
         cap_mode: parent_cap_mode,
         cap_table: capability::CapTable::new(),
-        seat: parent_seat,
-        console_session: parent_console_session,
         bound_irq: None,
         irq_pending: false,
         arguments: parent_arguments,
@@ -3701,50 +3619,6 @@ pub fn enter_current_task_capability_mode() -> bool {
         .is_some()
 }
 
-/// True when the running task belongs to a process that owns the active seat.
-/// Threads and forks copy the flag; `exec` re-derives it from the manifest.
-pub fn current_task_seat() -> bool {
-    current_task_mut().map_or(false, |task| task.seat)
-}
-
-/// Group-aware seat check for a specific task id. A worker thread may run the
-/// open even if its own flag was copied before the leader claimed the seat.
-pub fn task_seat_allowed(task_id: u64) -> bool {
-    scheduler_manager().map_or(false, |manager| {
-        let Some(task) = manager.tasks.iter().find(|task| task.id == task_id) else {
-            return false;
-        };
-        task.seat || manager.tasks.iter().any(|leader| leader.id == task.tgid && leader.seat)
-    })
-}
-
-/// True when a task may write the shared console: it owns it now or holds
-/// the session granted at the original foreground handoff.
-pub fn task_console_session_allowed(task_id: u64) -> bool {
-    scheduler_manager().map_or(false, |manager| {
-        let Some(task) = manager.tasks.iter().find(|task| task.id == task_id) else {
-            return false;
-        };
-        if task.owns_console || task.console_session {
-            return true;
-        }
-        manager
-            .tasks
-            .iter()
-            .any(|leader| leader.id == task.tgid && (leader.owns_console || leader.console_session))
-    })
-}
-
-/// Grants or revokes the seat right on a task. Only called from the spawn and
-/// exec paths, which derive it from the bundle manifest.
-pub fn set_task_seat(task_id: u64, seat: bool) {
-    if let Some(task) = scheduler_manager()
-        .and_then(|manager| manager.tasks.iter_mut().find(|task| task.id == task_id))
-    {
-        task.seat = seat;
-    }
-}
-
 pub fn current_task_has_rights(rights: u32) -> bool {
     current_task_mut()
         .map(|task| {
@@ -3924,9 +3798,15 @@ fn map_phys_to_current_mode(phys_addr: usize, size: usize, non_cacheable: bool) 
             }
             None => false,
         };
-        if !task
-            .cap_table
-            .has_self_rights(task_id, capability::CAP_MMIO)
+        // A foreign DMA lease is already a target-scoped, range-limited
+        // authority; requiring CAP_MMIO on top would force every client of a
+        // shared buffer to keep device-allocation rights. Own DMA and plain
+        // MMIO still need CAP_MMIO.
+        let foreign_dma = matches!(region_owner, Some(owner) if owner != task_id);
+        if !foreign_dma
+            && !task
+                .cap_table
+                .has_self_rights(task_id, capability::CAP_MMIO)
         {
             return None;
         }

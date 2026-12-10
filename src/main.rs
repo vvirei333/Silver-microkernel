@@ -233,31 +233,12 @@ compile_error!("Features 'std' and 'no_std' are mutually exclusive");
 #[cfg(all(not(feature = "std"), not(target_arch = "aarch64")))]
 compile_error!("The bare-metal kernel currently supports only AArch64");
 
-#[cfg(all(not(feature = "std"), feature = "crosvm"))]
-fn crosvm_hex(mut value: u64) {
-    crate::ns16550::write_str("0x");
-    let mut digits = [b'0'; 16];
-    for index in (0..16).rev() {
-        let nibble = (value & 0xF) as u8;
-        digits[index] = if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 };
-        value >>= 4;
-    }
-    for digit in digits {
-        crate::ns16550::write_byte(digit);
-    }
-}
-
 #[cfg(not(feature = "std"))]
 #[no_mangle]
-pub extern "C" fn kernel_main() -> ! {
-    // Host-emulated guest: bind the NS16550A before anything can fail, so a
-    // boot problem is visible on the serial line instead of silence.
-    #[cfg(feature = "crosvm")]
-    {
-        crate::ns16550::init_at(0x3f8);
-        crate::ns16550::write_str("E\r\n");
-    }
 
+
+#[no_mangle]
+pub extern "C" fn kernel_main() -> ! {
     // Uptime starts at kernel entry, not at the late timer init. The system
     // counter is already running from firmware, so capture it before any
     // storage/seed work that can take tens of seconds.
@@ -275,11 +256,6 @@ pub extern "C" fn kernel_main() -> ! {
     let boot_params = boot::get().unwrap_or(boot::BootParams::zero());
     #[cfg(feature = "fog")]
     let fog_info = fog::probe(&boot_params);
-    #[cfg(feature = "crosvm")]
-    {
-        // Identity dump disabled: the host UART drops bytes past ~1 KiB, and
-        // the bring-up markers after the SFS mount need the budget.
-    }
     #[cfg(feature = "fog")]
     if fog_info.valid {
         memory::set_fog_available(fog_info.memory.start as usize, fog_info.memory.end as usize);
@@ -297,6 +273,9 @@ pub extern "C" fn kernel_main() -> ! {
     ram_log::init();
     ram_log::log("KERNEL ENTRY");
 
+    // The gunyah-vm profile runs identity-mapped from the boot stub, so the
+    // high-half rebuild is deliberately skipped for this diagnostic build.
+    #[cfg(not(feature = "gunyah-vm"))]
     mmu::init();
 
     // Devices before the console: on a new machine the tree is what names the
@@ -305,16 +284,6 @@ pub extern "C" fn kernel_main() -> ! {
     // QEMU without a DTB keeps the fixed PL011/PCI table; fog gets the UART
     // base/size/INTID from its node. A missing/disabled node binds nothing.
     boot::console::init();
-
-    // PCIe is described by the tree, never guessed from the board. This runs
-    // before storage so the first hardware log names the host bridge and any
-    // endpoint (notably RP1) that the kernel can see.
-    #[cfg(not(feature = "fog"))]
-    {
-        let params = boot::get();
-        let dtb = params.as_ref().and_then(fog::dtb_slice);
-        pci_boot::init(dtb);
-    }
 
     #[cfg(feature = "fog")]
     {
@@ -331,24 +300,10 @@ pub extern "C" fn kernel_main() -> ! {
         let panel = fog::dtb_slice(&boot_params)
             .and_then(silver_microkernel::simplefb::from_fdt)
             .or_else(|| {
-                // The built-in panel is an SM6225 fact. On any other board a
-                // missing framebuffer node means "no display yet", not
-                // "paint at the Redmi's address".
-                if crate::platform::detect() == crate::platform::Kind::Kirby {
-                    console::write_str(
-                        "PANEL: tree has no framebuffer; display left off on Kirby\r\n",
-                    );
-                    return None;
-                }
-                if cfg!(feature = "crosvm") {
-                    console::write_str("PANEL: no framebuffer node, display left off\r\n");
-                    None
-                } else {
-                    console::write_str(
-                        "PANEL: tree has no framebuffer, using built-in SM6225 panel\r\n",
-                    );
-                    Some(silver_microkernel::simplefb::FOG_PANEL)
-                }
+                console::write_str(
+                    "PANEL: tree has no framebuffer, using built-in SM6225 panel\r\n",
+                );
+                Some(silver_microkernel::simplefb::FOG_PANEL)
             });
         if let Some(panel) = panel {
             crate::display::set_panel(panel);
@@ -410,14 +365,6 @@ pub extern "C" fn kernel_main() -> ! {
     }
 
     boot::interrupts::init();
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::ns16550::write_str("[irq ok]\r\n");
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::ns16550::write_str(if crate::timer::available() {
-        "[timer ok]\r\n"
-    } else {
-        "[timer off]\r\n"
-    });
 
     // Touch and the on-screen keyboard are brought up lazily from the
     // scheduler idle loop (`osk::poll`), not here: that path runs with
@@ -426,8 +373,6 @@ pub extern "C" fn kernel_main() -> ! {
 
     vfs::init();
     seed::seed();
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::ns16550::write_str("[fs ok]\r\n");
     // The kernel streams SFS reads from the selected block device. Mutations
     // are disabled in this slice; /tmp is the writable filesystem.
     if sfs::loaded() {
@@ -497,11 +442,6 @@ pub extern "C" fn kernel_main() -> ! {
         console::write_str("BUNDLE SIGNATURES: none (integrity only)\r\n");
     }
 
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    {
-        crate::trace_mark(0x39);
-        crate::ns16550::write_str("[boot ok]\r\n");
-    }
     boot::start::run()
 }
 
@@ -547,27 +487,6 @@ pub(crate) fn disk_mark(code: u8) {
 #[cfg(not(feature = "std"))]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    {
-        crate::ns16550::write_str("[PANIC] ");
-        if let Some(location) = info.location() {
-            crate::ns16550::write_str(location.file());
-            crate::ns16550::write_str(":");
-            let mut line = location.line() as u64;
-            let mut digits = [0u8; 20];
-            let mut start = digits.len();
-            loop {
-                start -= 1;
-                digits[start] = b'0' + (line % 10) as u8;
-                line /= 10;
-                if line == 0 {
-                    break;
-                }
-            }
-            crate::ns16550::write_bytes(&digits[start..]);
-            crate::ns16550::write_str("\r\n");
-        }
-    }
     {
         crate::panic::banner(crate::panic::RUST_PANIC, "rust panic");
         if let Some(location) = info.location() {

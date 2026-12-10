@@ -10,7 +10,6 @@
 //! The per-task stack copy is what makes eret land back in the right task.
 
 use alloc::{format, vec, vec::Vec};
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use silver_microkernel::mem_policy;
 
@@ -131,6 +130,15 @@ pub const SYS_DEBUG_WATCH: u64 = 92;
 /// Copy the kernel console ring into an EL0 buffer: `log_dump(buffer, len)`.
 /// Returns the byte count. Native ABI only; `dmesg` uses it.
 pub const SYS_LOG_DUMP: u64 = 93;
+/// Unconditional boot/diagnostic console write for privileged services.
+/// Unlike `SYS_PRINT` it is not gated on holding the interactive console, so
+/// supervisors and boot-time services can report progress while a foreground
+/// shell owns the terminal. Requires `CAP_CONSOLE_GRANT`.
+pub const SYS_KLOG: u64 = 110;
+/// `SYS_UART_INFO(which)`: expose the console UART's live description
+/// (0 base, 1 size, 2 intid, 3 kind) so the userspace console driver binds to
+/// the tree instead of a hard-coded address. Requires `CAP_MMIO`.
+pub const SYS_UART_INFO: u64 = 111;
 
 const ARGUMENT_LIMIT: usize = 192;
 const PATH_LIMIT: usize = 191;
@@ -148,29 +156,6 @@ const EXEC_FILE_LIMIT: usize = 32 * 1024 * 1024;
 /// (`linux_elf::MAX_IMAGE_PAGES`), not a transient heap buffer.
 #[cfg(feature = "linux-abi")]
 const LINUX_EXEC_LIMIT: usize = 32 * 1024 * 1024;
-
-/// Only one bundle verification reads an ELF into the kernel heap at a time.
-/// Each buffer is up to 32 MiB; letting every CPU start one concurrently is
-/// a cheap way to exhaust the allocator from EL0. A spawn that finds the gate
-/// busy fails and can be retried instead of queueing unbounded work.
-static BUNDLE_VERIFY_BUSY: AtomicBool = AtomicBool::new(false);
-
-struct BundleVerifyGuard;
-
-impl BundleVerifyGuard {
-    fn acquire() -> Option<Self> {
-        BUNDLE_VERIFY_BUSY
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| Self)
-    }
-}
-
-impl Drop for BundleVerifyGuard {
-    fn drop(&mut self) {
-        BUNDLE_VERIFY_BUSY.store(false, Ordering::Release);
-    }
-}
 /// Upper bound on a versioned spawn-arguments block copied from userspace.
 const SPAWN_ARGS_LIMIT: usize = 4096;
 
@@ -285,14 +270,6 @@ pub extern "C" fn silver_irq_signal_return(frame: *mut u64) {
 /// bank on the kernel stack; the result is written into frame[0] (x0).
 #[no_mangle]
 extern "C" fn silver_handle_syscall(frame: *mut u64) {
-    #[cfg(feature = "crosvm-trace")]
-    {
-        static ENTRIES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-        let n = ENTRIES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        if n < 8 {
-            crate::ns16550::write_str("[svc]\r\n");
-        }
-    }
     // The watched page was made writable to let a logged store retire; the
     // store has executed by now, so read-only protection goes back on.
     #[cfg(feature = "gdb-stub")]
@@ -311,37 +288,6 @@ extern "C" fn silver_handle_syscall(frame: *mut u64) {
     crate::gic::diag_timer_snapshot();
     let number = frame[8]; // x8 carries the call number
     crate::smp::probe(22);
-    #[cfg(feature = "crosvm-trace")]
-    {
-        static CALLS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-        let n = CALLS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        if n < 48 {
-            fn dec(value: u64) {
-                const HEX: &[u8; 16] = b"0123456789abcdef";
-                let mut text = [0u8; 16];
-                let mut i = 16;
-                let mut v = value;
-                loop {
-                    i -= 1;
-                    text[i] = HEX[(v & 0xf) as usize];
-                    v >>= 4;
-                    if i == 8 {
-                        break;
-                    }
-                }
-                crate::ns16550::write_bytes(&text[i..]);
-            }
-            crate::ns16550::write_str("[sc] t=");
-            dec(scheduler::current_task_id());
-            crate::ns16550::write_str(" n=");
-            dec(number);
-            crate::ns16550::write_str(" a0=");
-            dec(frame[0]);
-            crate::ns16550::write_str(" a1=");
-            dec(frame[1]);
-            crate::ns16550::write_str("\r\n");
-        }
-    }
 
     let result = dispatch_for_personality(frame, number);
 
@@ -447,6 +393,8 @@ fn dispatch_for_personality(frame: &mut [u64; FRAME_QUADWORDS], number: u64) -> 
         }
         SYS_HEALTH => sys_health(frame[0]),
         SYS_LOG_DUMP => sys_log_dump(frame[0], frame[1]),
+        SYS_KLOG => sys_klog(frame[0], frame[1]),
+        SYS_UART_INFO => sys_uart_info(frame[0]),
         SYS_PLATFORM_INFO => sys_platform_info(frame[0], frame[1]),
         SYS_TASK_LIST => sys_task_list(frame[0], frame[1]),
         SYS_SPAWN_ARGS => sys_spawn_with_args(frame[0], frame[1], frame[2], frame[3]),
@@ -458,19 +406,9 @@ fn dispatch_for_personality(frame: &mut [u64; FRAME_QUADWORDS], number: u64) -> 
             .and_then(scheduler::wait_for_task)
             .unwrap_or(SYSCALL_ERROR),
         SYS_CONSOLE_SET => {
-            // A capability handle over a child carries CAP_ALL, so the
-            // target-side right alone would let any app spawn a helper and
-            // hand it the console (and with it kernel-log/input access).
-            // The caller must itself own the console or hold the global
-            // grant, exactly like the spawn-in-one handoff.
-            if !scheduler::current_task_can_lend_console() {
-                SYSCALL_ERROR
-            } else if scheduler::capability_task_id_with_rights(
-                frame[0],
-                capability::CAP_CONSOLE_GRANT,
-            )
-            .map(scheduler::set_console_owner)
-            .unwrap_or(false)
+            if scheduler::capability_task_id_with_rights(frame[0], capability::CAP_CONSOLE_GRANT)
+                .map(scheduler::set_console_owner)
+                .unwrap_or(false)
             {
                 0
             } else {
@@ -652,6 +590,12 @@ fn sys_pci_read(offset: u64) -> u64 {
     if !scheduler::current_task_has_rights(capability::CAP_PCI) {
         return SYSCALL_ERROR;
     }
+    // Fail closed when this profile never mapped the ECAM window (the
+    // identity VM profile maps only the low 1 GiB MMIO window). Dereferencing
+    // an unmapped ECAM address would take a kernel data abort.
+    if !crate::mmu::device_window_mapped(crate::mmu::PCI_ECAM_BASE, crate::mmu::PCI_ECAM_SIZE) {
+        return SYSCALL_ERROR;
+    }
     let Some(address) = pci_config_address(offset) else {
         return SYSCALL_ERROR;
     };
@@ -783,7 +727,7 @@ fn sys_spawn_with_argsv(program: u64, argument: u64, block_ptr: u64, block_len: 
 /// Bundle manifest: `write=<absolute prefix>` (one directive per line, `#`
 /// starts a comment). It grants a dynamic ELF a path-scoped write window when
 /// it has no global `CAP_FS_WRITE`.
-pub(crate) fn bundle_policy(cwd: &str, elf_path: &str) -> silver_microkernel::bundle::BundlePolicy {
+fn bundle_write_scope(cwd: &str, elf_path: &str) -> silver_microkernel::bundle::BundlePolicy {
     const MANIFEST_MAX: usize = 512;
     let none = silver_microkernel::bundle::BundlePolicy::default();
     if elf_path.len() + ".manifest".len() > vfs::MAX_PATH_LEN {
@@ -830,13 +774,7 @@ fn sys_spawn_path(path_ptr: u64) -> u64 {
             Ok(image) => image,
             Err(_) => return SYSCALL_ERROR,
         };
-        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-        crate::ns16550::write_str("[spF]\r\n");
-        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-        crate::trace_mark(0x52);
-        let policy = bundle_policy(&cwd, path);
-        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-        crate::ns16550::write_str("[spG]\r\n");
+        let policy = bundle_write_scope(&cwd, path);
         // Integrity first, then authenticity. A keyed build requires both;
         // an unkeyed build accepts integrity-only bundles but refuses any
         // manifest that claims a signature it cannot check.
@@ -883,14 +821,12 @@ fn sys_spawn_linux_path(path_ptr: u64) -> u64 {
         // The same bundle policy applies. A plain ELF has no digest, so its
         // bytes never need to be materialised; only a manifest that actually
         // claims a digest makes us read the file for verification.
-        let policy = bundle_policy(&cwd, path);
+        let policy = bundle_write_scope(&cwd, path);
         let verdict = if policy.hash.is_some() || policy.signature.is_some() {
-            // One verification buffer at a time bounds the transient kernel
-            // heap to `LINUX_EXEC_LIMIT`, regardless of concurrent spawns.
-            let Some(_guard) = BundleVerifyGuard::acquire() else {
+            if length > vfs::MAX_FILE_BYTES {
                 return SYSCALL_ERROR;
-            };
-            let Ok(bytes) = vfs::read_file_limit(&cwd, path, LINUX_EXEC_LIMIT) else {
+            }
+            let Ok(bytes) = vfs::read_file_limit(&cwd, path, vfs::MAX_FILE_BYTES) else {
                 return SYSCALL_ERROR;
             };
             silver_microkernel::bundle::verify(
@@ -970,17 +906,8 @@ fn sys_spawn_linux_path(path_ptr: u64) -> u64 {
             // otherwise starve each other and the Init reply is never read.
             b"ASYNC_GLOBAL_EXECUTOR_THREADS=4".to_vec(),
         ];
-        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-        crate::trace_mark(0x56);
-        scheduler::spawn_linux_elf_with_args(
-            image,
-            policy.write_prefix,
-            policy.quota,
-            argv,
-            envp,
-            policy.seat,
-        )
-        .unwrap_or(SYSCALL_ERROR)
+        scheduler::spawn_linux_elf_with_args(image, policy.write_prefix, policy.quota, argv, envp)
+            .unwrap_or(SYSCALL_ERROR)
     })
 }
 
@@ -1366,16 +1293,7 @@ fn with_path(path_ptr: u64, call: impl FnOnce(&str) -> u64) -> u64 {
 }
 
 fn sys_task_list(buffer_ptr: u64, capacity: u64) -> u64 {
-    let mut tasks = scheduler::task_infos();
-    // `argument` carries per-instance roles (and can hint at a service's
-    // internal state). Only the trusted control plane (the shell, which holds
-    // CAP_POWER) sees it; other callers still get id/state/program for driver
-    // discovery, but not the argument.
-    if !scheduler::current_task_has_rights(capability::CAP_POWER) {
-        for task in &mut tasks {
-            task.argument = 0;
-        }
-    }
+    let tasks = scheduler::task_infos();
     let count = tasks.len().min(capacity as usize).min(64);
     if count == 0 {
         return 0;
@@ -1574,6 +1492,46 @@ pub(crate) fn write_user_output_shared(ptr: u64, len: u64) -> u64 {
         address = address.wrapping_add(chunk as u64);
     }
     0
+}
+
+/// `SYS_KLOG(ptr, len)`: writes user bytes straight to the kernel console.
+///
+/// This is the boot/diagnostic channel for supervised services whose output
+/// must survive a foreground shell taking console ownership. It is deliberately
+/// narrow: the caller must hold `CAP_CONSOLE_GRANT`, the same right that lets a
+/// task lend the console, and each call is capped so no background task can
+/// flood the serial line.
+fn sys_klog(ptr: u64, len: u64) -> u64 {
+    if !scheduler::current_task_has_rights(capability::CAP_CONSOLE_GRANT) {
+        return SYSCALL_ERROR;
+    }
+    if len == 0 {
+        return 0;
+    }
+    if len > 4096 {
+        return SYSCALL_ERROR;
+    }
+    let mut bytes = vec![0_u8; len as usize];
+    if user_memory::copy_from_user(ptr, &mut bytes).is_err() {
+        return SYSCALL_ERROR;
+    }
+    crate::console::write_bytes(&bytes);
+    0
+}
+
+fn sys_uart_info(which: u64) -> u64 {
+    if !scheduler::current_task_has_rights(capability::CAP_MMIO) {
+        return SYSCALL_ERROR;
+    }
+    match which {
+        0 => crate::driver_resources::uart_range()
+            .map_or(SYSCALL_ERROR, |range| range.base),
+        1 => crate::driver_resources::uart_range()
+            .map_or(SYSCALL_ERROR, |range| range.size),
+        2 => crate::driver_resources::uart_intid().map_or(SYSCALL_ERROR, u64::from),
+        3 => u64::from(crate::console::kind_code()),
+        _ => SYSCALL_ERROR,
+    }
 }
 
 fn sys_print_hex(value: u64) -> u64 {

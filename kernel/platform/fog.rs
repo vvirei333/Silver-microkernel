@@ -71,9 +71,6 @@ pub fn auto_reset_remaining() -> Option<u64> {
 }
 
 pub const FOG_COMPATIBLE: [&str; 2] = ["qcom,khaje", "qcom,sm6225"];
-/// SM8650 "pineapple"/"kirby" (Legion Y700). Same generic path, different
-/// UART/GIC/memory facts, all taken from the live tree.
-pub const KIRBY_COMPATIBLE: &str = "qcom,kirby";
 
 /// Everything the kernel learned from the live tree. Zeroed fields mean "not
 /// provided", never "known to be zero".
@@ -204,12 +201,6 @@ fn set_info(value: FogInfo) {
 /// stub enabled the high-half mapping but before the console exists, so it
 /// must not print. Returns the info it recorded; `valid == false` means the
 /// caller must stop instead of guessing a memory map.
-
-#[cfg(feature = "crosvm")]
-fn mark(byte: u8) {
-    crate::ns16550::write_byte(byte);
-}
-
 pub fn probe(params: &BootParams) -> FogInfo {
     let mut result = FogInfo::default();
 
@@ -222,42 +213,11 @@ pub fn probe(params: &BootParams) -> FogInfo {
         set_info(result);
         return result;
     };
-    #[cfg(feature = "crosvm")]
-    mark(b'a');
-    #[cfg(feature = "crosvm")]
-    {
-        // Snapshot the live tree unconditionally, before any validation: the
-        // shim can still be writing (or may later unmap) its 6 MiB window at
-        // 0x80200000, and this parse runs uncached before `mmu::init`. Gating
-        // the copy on `Fdt::new(live)` used to skip it whenever the header was
-        // mid-write, leaving every later read pointed at the volatile window.
-        let size = (params.dtb_size as usize).min(DTB_COPY_CAPACITY);
-        if size != 0 {
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    data.as_ptr(),
-                    core::ptr::addr_of_mut!(DTB_COPY) as *mut u8,
-                    size,
-                );
-            }
-            DTB_COPY_LEN.store(size, core::sync::atomic::Ordering::Release);
-        }
-        // The tree is now in .bss; turn on the caches before parsing. The
-        // copy above deliberately ran uncached (coherent with the shim's
-        // window), but the walk over thousands of bytes without an I/D cache
-        // is both slow and a fault-magnet. `mmu::init` re-runs this later;
-        // the second pass is idempotent.
-        let _ = crate::cache::init_boot();
-    }
-    #[cfg(feature = "crosvm")]
-    let data = dtb_slice(params).unwrap_or(data);
-
-    #[cfg(feature = "crosvm")]
-    mark(b'b');
     let Some(tree) = Fdt::new(data) else {
         set_info(result);
         return result;
     };
+
     result.have_fdt = true;
     result.fdt_size = tree.total_size();
     result.boot_cpuid = tree.boot_cpuid();
@@ -265,37 +225,18 @@ pub fn probe(params: &BootParams) -> FogInfo {
 
     let compatible = tree.root_compatible().unwrap_or("");
     let all_compatible = tree.root_compatible_all().unwrap_or(compatible);
-    // The profile is chosen by the live tree, not by a compiled-in board:
-    // khaje/SM6225 (Redmi 10C) and kirby/SM8650 (Legion Y700) share the
-    // generic Qualcomm path (GENI UART, GICv3, reserved-memory ramoops).
-    let is_kirby = compatible_has(all_compatible, KIRBY_COMPATIBLE);
-    let is_fog = !is_kirby
-        && FOG_COMPATIBLE
-            .iter()
-            .any(|needle| compatible_has(all_compatible, needle));
-    #[cfg(feature = "crosvm")]
-    mark(b'c');
-    if !is_fog && !is_kirby {
-        if cfg!(feature = "crosvm") {
-            // Host-emulated guest: the tree is the authority. Everything the
-            // kernel needs (memory, UART, GICv3, timer) is read from it below,
-            // so an unknown root compatible is not a reason to stop.
-            crate::platform::force(crate::platform::Kind::Qemu);
-        } else {
-            // A live tree that names another machine must not fall back to the
-            // MIDR guess: Kryo parts can share Cortex part numbers, and
-            // treating one as QEMU would route MMIO to the wrong UART/GIC.
-            crate::platform::force(crate::platform::Kind::Unknown);
-            set_info(result);
-            return result;
-        }
-    } else {
-        crate::platform::force(if is_kirby {
-            crate::platform::Kind::Kirby
-        } else {
-            crate::platform::Kind::Fog
-        });
+    let is_fog = FOG_COMPATIBLE
+        .iter()
+        .any(|needle| compatible_has(all_compatible, needle));
+    if !is_fog {
+        // A live tree that names another machine must not fall back to the
+        // MIDR guess: Kryo parts can share Cortex part numbers, and treating
+        // one as QEMU would route MMIO to the wrong UART/GIC.
+        crate::platform::force(crate::platform::Kind::Unknown);
+        set_info(result);
+        return result;
     }
+    crate::platform::force(crate::platform::Kind::Fog);
 
     if let Some(model) = tree.root_model() {
         copy_str(&mut result.model, &mut result.model_len, model);
@@ -314,48 +255,28 @@ pub fn probe(params: &BootParams) -> FogInfo {
     // model. `stdout-path` is logged by platform tooling but is not trusted
     // over a real UART node: an alias or a stale path must not select an
     // address that no driver can program.
-    let default_uart_irq = if is_kirby {
-        494
-    } else if cfg!(feature = "fog") {
-        363
-    } else {
-        33
-    };
+    let default_uart_irq = if cfg!(feature = "fog") { 363 } else { 33 };
     if let Some(uart) = tree.find_uart() {
         result.uart_pa = uart.base;
         result.uart_debug = uart.debug;
         result.uart_kind = uart.kind;
         result.uart_irq = uart.irq.unwrap_or(default_uart_irq);
     }
-    #[cfg(feature = "crosvm")]
-    mark(b'1');
 
     // The interrupt controller is the other half of "the kernel keeps
     // running": without a working timer there is no preemption and no sleep.
     // The live tree names the GIC generation and its bases; only a V3 tree is
     // accepted here (khaje is V3). A V2 tree is left to the compile-time
     // defaults rather than being silently treated as V3.
-    let default_timer = if is_kirby {
-        30
-    } else if cfg!(feature = "fog") {
-        18
-    } else {
-        30
-    };
+    let default_timer = if cfg!(feature = "fog") { 18 } else { 30 };
     let timer_node_irq = tree.timer_irq();
-    #[cfg(feature = "crosvm")]
-    mark(b'2');
     let timer_raw = tree.timer_raw();
-    #[cfg(feature = "crosvm")]
-    mark(b'3');
     result.timer_node = timer_raw.found;
     result.timer_cells_len = timer_raw.len;
     result.timer_cells = timer_raw.cells;
     result.timer_from_fdt = timer_node_irq.is_some();
     let timer = timer_node_irq.unwrap_or(default_timer);
     result.timer_irq = timer;
-    #[cfg(feature = "crosvm")]
-    mark(b'd');
     let gic = tree.gic();
     let gic_raw = tree.gic_raw();
     result.gic_node = gic_raw.found;
@@ -365,21 +286,7 @@ pub fn probe(params: &BootParams) -> FogInfo {
     result.gic_v3 = gic
         .map(|info| info.kind == crate::fdt::GicKind::V3)
         .unwrap_or(false);
-    if let Some(mut gic) = gic {
-        #[cfg(feature = "crosvm")]
-        {
-            // The Gunyah shim's payload tree advertises the shim's own GIC
-            // alias at 0x08000000/0x08010000, but crosvm's vGIC MMIO lives at
-            // 0x3FFF0000/0x3FFD0000 (the same addresses the XNU loader
-            // publishes). Accessing the shim alias logs MMIO-UNMAPPED and the
-            // redistributor walk never terminates.
-            if gic.distributor == 0x0800_0000 {
-                gic.distributor = 0x3FFF_0000;
-                gic.second = 0x3FFD_0000;
-                gic.stride = 0x2_0000;
-                gic.second_size = 0x2_0000;
-            }
-        }
+    if let Some(gic) = gic {
         result.gic_dist_base = gic.distributor;
         result.gic_redist_base = gic.second;
         result.gic_stride = gic.stride;
@@ -399,12 +306,8 @@ pub fn probe(params: &BootParams) -> FogInfo {
     // Collect the live memory and reservation facts. The fixed array bounds
     // are deliberately generous for one SoC and the parser fails closed when a
     // tree has more entries than we can reason about.
-    #[cfg(feature = "crosvm")]
-    mark(b'e');
     let mut memory = [Region::default(); 16];
     let memory_count = tree.memory_regions(&mut memory);
-    #[cfg(feature = "crosvm")]
-    mark(b'f');
     let mut reserved = [Region::default(); 64];
     // `/reserved-memory` carve-outs fail closed too: an overflowing or
     // malformed `reg` must not be silently dropped from the exclusion list.
@@ -482,8 +385,6 @@ pub fn probe(params: &BootParams) -> FogInfo {
     // A V2 interrupt controller would need the GICv2 runtime path, which the
     // khaje port does not implement. Fail closed instead of programming a V3
     // frame at a V2 address.
-    #[cfg(feature = "crosvm")]
-    mark(b'g');
     result.valid = !truncated && !result.memory.is_empty() && result.gic_v3;
     set_info(result);
     result
@@ -657,7 +558,6 @@ pub fn log_banner(params: &BootParams, info: &FogInfo) {
         console(match info.uart_kind {
             crate::fdt::UartKind::Geni => " kind=geni",
             crate::fdt::UartKind::Pl011 => " kind=pl011",
-            crate::fdt::UartKind::Ns16550 => " kind=ns16550",
         });
         console("\r\n");
     } else {
@@ -672,60 +572,48 @@ fn copy_str(destination: &mut [u8], length: &mut usize, source: &str) {
     *length = count;
 }
 
-/// RAM copy of the live tree. crosvm places the FDT in the shim's 6 MiB
-/// window (`0x80200000`), outside the shared RAM window; later reads from
-/// that address can fault. Copy it once into .bss and serve every consumer
-/// from there.
-#[cfg(feature = "crosvm")]
-const DTB_COPY_CAPACITY: usize = 64 * 1024;
-#[cfg(feature = "crosvm")]
-static mut DTB_COPY: [u8; DTB_COPY_CAPACITY] = [0; DTB_COPY_CAPACITY];
-#[cfg(feature = "crosvm")]
-static DTB_COPY_LEN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-
-#[cfg(feature = "crosvm")]
-fn cache_dtb(data: &[u8]) {
-    if data.is_empty() || data.len() > DTB_COPY_CAPACITY {
-        return;
-    }
-    if DTB_COPY_LEN.load(core::sync::atomic::Ordering::Acquire) != 0 {
-        return;
-    }
-    unsafe {
-        let destination = core::ptr::addr_of_mut!(DTB_COPY) as *mut u8;
-        core::ptr::copy_nonoverlapping(data.as_ptr(), destination, data.len());
-    }
-    DTB_COPY_LEN.store(data.len(), core::sync::atomic::Ordering::Release);
-}
-
-#[cfg(feature = "crosvm")]
-fn cached_dtb() -> Option<&'static [u8]> {
-    let length = DTB_COPY_LEN.load(core::sync::atomic::Ordering::Acquire);
-    if length == 0 {
-        return None;
-    }
-    Some(unsafe {
-        core::slice::from_raw_parts(core::ptr::addr_of!(DTB_COPY) as *const u8, length)
-    })
-}
-
 pub(crate) fn dtb_slice<'a>(params: &BootParams) -> Option<&'a [u8]> {
-    #[cfg(feature = "crosvm")]
-    if let Some(copy) = cached_dtb() {
-        return Some(copy);
+    // The loader's x0 is only a hint. Firmware and hypervisor shims variously
+    // pass an FDT address, zero, or an unrelated small tag, so the value is
+    // validated against the standard flattened-device-tree magic. If it is not
+    // an FDT, the tree is located by that same magic within DRAM. This keeps
+    // the boot path independent of any one platform's fixed DTB placement.
+    let dram_start = crate::memory::DRAM_BASE as u64;
+    let dram_end = crate::memory::DRAM_END as u64;
+
+    if params.dtb_pa >= dram_start && params.dtb_pa < dram_end {
+        if let Some(table) = fdt_at(params.dtb_pa, dram_end) {
+            return Some(table);
+        }
     }
-    let start = params.dtb_pa;
-    let size = params.dtb_size;
-    if start == 0 || size == 0 {
+
+    let mut candidate = dram_start;
+    while candidate + 0x28 <= dram_end {
+        if let Some(table) = fdt_at(candidate, dram_end) {
+            return Some(table);
+        }
+        candidate += 0x1000;
+    }
+    None
+}
+
+/// The standard FDT magic (`0xd00dfeed`, stored big-endian).
+const FDT_MAGIC: u32 = 0xd00d_feed;
+
+/// Returns the FDT slice at `pa` when its header is a plausible device tree,
+/// or `None`. `limit` bounds the declared `totalsize` to mapped DRAM.
+fn fdt_at<'a>(pa: u64, limit: u64) -> Option<&'a [u8]> {
+    let pointer = crate::memory::phys_to_virt(pa as usize) as *const u8;
+    let header = unsafe { core::slice::from_raw_parts(pointer, 8) };
+    if u32::from_be_bytes([header[0], header[1], header[2], header[3]]) != FDT_MAGIC {
         return None;
     }
-    // The boot tables map the first DRAM gigabyte; a DTB outside it cannot be
-    // read without inventing a mapping, so fail closed instead.
-    let end = start.checked_add(size)?;
-    if start < crate::memory::DRAM_BASE as u64 || end > crate::memory::DRAM_END as u64 {
+    let size = u32::from_be_bytes([header[4], header[5], header[6], header[7]]) as u64;
+    // A header plus at least one structure block; never trust a size that
+    // would run past the mapped window.
+    if size < 0x28 || size > limit.saturating_sub(pa) {
         return None;
     }
-    let pointer = crate::memory::phys_to_virt(start as usize) as *const u8;
     Some(unsafe { core::slice::from_raw_parts(pointer, size as usize) })
 }
 

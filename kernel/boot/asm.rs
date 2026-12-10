@@ -15,22 +15,18 @@
 const FOG_BUILD_FLAG: u32 = if cfg!(feature = "fog") { 1 } else { 0 };
 #[cfg(all(not(feature = "std"), target_arch = "aarch64"))]
 const FOG_RELOC_FLAG: u32 = if cfg!(feature = "fog-reloc") { 1 } else { 0 };
-#[cfg(all(not(feature = "std"), target_arch = "aarch64"))]
-const CROSVM_FLAG: u32 = if cfg!(feature = "crosvm") { 1 } else { 0 };
 
 #[cfg(all(not(feature = "std"), target_arch = "aarch64"))]
 core::arch::global_asm!(
     r#"
     .set FOG_BUILD, {fog_build}
     .set FOG_RELOC, {fog_reloc}
-    .set CROSVM, {crosvm}
     // The boot-stub paint ladder is gone with the graphics subsystem; the
     // flag stays so the historical `.if FOG_PAINT` blocks assemble away.
     .set FOG_PAINT, 0
 "#,
     fog_build = const FOG_BUILD_FLAG,
     fog_reloc = const FOG_RELOC_FLAG,
-    crosvm = const CROSVM_FLAG,
 );
 
 #[cfg(all(not(feature = "std"), target_arch = "aarch64"))]
@@ -83,6 +79,9 @@ _start:
     // stub starts using x0: the bootloader's DTB pointer and the address the
     // image was actually loaded at (PC-relative, so it works at any LMA).
     mov x22, x0
+    // crosvm's Gunyah shim starts the payload with x0 = 0 on this build. The
+    // device tree still sits in the lent boot region at the documented
+    // pseudo-unprotected offset, immediately above the shim image.
     adr x23, _head
 
     // Claim the boot path. The bootloader normally starts a single CPU, but
@@ -151,15 +150,6 @@ _start:
     ic iallu
     dsb sy
     isb
-
-    // Diagnostics for the host-emulated guest: one byte to the NS16550A at
-    // 0x3f8 proves the payload was entered and the MMU-off path completed.
-    // Never assembled into a real-device image.
-.if CROSVM
-    ldr x20, =0x3f8
-    mov w21, #0x41                  // 'A' entry reached
-    strb w21, [x20]
-.endif
 
     // --- FOG: check the placement, relocate only when explicitly enabled --
     // ABL chooses the placement; the linker chooses the address all absolute
@@ -235,18 +225,11 @@ _start:
 41:
     // DTB size: bounded check first; a wild x0 must not fault.
     cbz x22, 42f
-    // Validate the FDT pointer against the one gigabyte the boot stub maps
-    // at __dram_base, not a QEMU/fog constant: a real board may place the
-    // tree anywhere in its first mapped bank.
-    ldr x26, =__dram_base
+    ldr x26, =0x40000000
     cmp x22, x26
     b.lo 42f
-    mov x27, #0x4000
-    movk x27, #0x0000, lsl #16
-    lsl x27, x27, #16               // x27 = 1 GiB
-    add x27, x26, x27
-    sub x27, x27, #40               // DRAM_END - 40-byte FDT header
-    cmp x22, x27
+    ldr x26, =0x7FFFFFD8            // DRAM_END - 40-byte FDT header
+    cmp x22, x26
     b.hi 42f
     ldr w26, [x22, #4]
     rev w26, w26
@@ -294,27 +277,23 @@ _start:
 
     // Check BOTH ends of the destination: a valid start whose end leaves the
     // mapped gigabyte is refused.
-    ldr x17, =__dram_base
+    ldr x17, =0x40000000
     cmp x13, x17
     b.lo .Lfog_park
-    mov x18, #0x4000
-    lsl x18, x18, #16               // 1 GiB mapped window
-    add x18, x17, x18
-    cmp x13, x18
+    ldr x17, =0x80000000
+    cmp x13, x17
     b.hs .Lfog_park
-    cmp x16, x18
+    cmp x16, x17
     b.hi .Lfog_park
 
     // The source must fit the same mapped window.
-    ldr x17, =__dram_base
+    ldr x17, =0x40000000
     cmp x23, x17
     b.lo .Lfog_park
-    mov x18, #0x4000
-    lsl x18, x18, #16
-    add x18, x17, x18
-    cmp x23, x18
+    ldr x17, =0x80000000
+    cmp x23, x17
     b.hs .Lfog_park
-    cmp x15, x18
+    cmp x15, x17
     b.hi .Lfog_park
     orr w24, w24, #(1 << 3)         // RELOC_CHECK_BOUNDS
 
@@ -479,11 +458,6 @@ _start:
     mov x24, #1                     // diagnosed and parked after the record
 .endif
 .Lfog_at_link:
-.if CROSVM
-    ldr x20, =0x3f8
-    mov w21, #0x42                  // 'B' placement policy passed
-    strb w21, [x20]
-.endif
 .if FOG_PAINT
     // Blue: the placement policy passed (at-link or the checked copy ran).
     FOG_FILL 0x5C000000, 0x5C800000, 0x00FF, 0xFF00
@@ -502,16 +476,15 @@ _start:
     str x11, [x3, #0x18]            // SCTLR_EL1 at entry
     mrs x4, mpidr_el1
     str x4, [x3, #0x20]
-    str x22, [x3, #0x28]            // dtb_pa from x0
+    str x22, [x3, #0x28]            // dtb_pa hint from x0 (may be a tag)
     ldr x4, =__kernel_link_pa
     str x4, [x3, #0x30]             // image_base
-    cbz x22, 47f
-    ldr w5, [x22, #4]               // DTB totalsize (big-endian)
-    rev w5, w5
-    str x5, [x3, #0x38]
-    b 48f
-47: str xzr, [x3, #0x38]
-48:
+    // The loader's x0 is only a hint: some hypervisor shims pass a small tag
+    // instead of an FDT address. Never dereference it here; the FDT is
+    // validated (and, if needed, discovered by its standard magic) in Rust
+    // once the MMU is up. Store zero rather than trusting x0.
+    str xzr, [x3, #0x38]            // dtb_size: discovered later
+
     adr x5, _head
     ldr x5, [x5, #0x10]             // image_size (relocated header)
     str x5, [x3, #0x40]
@@ -530,11 +503,6 @@ _start:
     b .Lfog_diag_park
 .Lfog_diag_done:
 .endif
-.endif
-.if CROSVM
-    ldr x20, =0x3f8
-    mov w21, #0x43                  // 'C' stack/cache/mmu path begins
-    strb w21, [x20]
 .endif
 
     // --- Kimi steps 2-4: stack, image_size, full-image cache flush ---------
@@ -561,11 +529,6 @@ _start:
     ic iallu
     dsb sy
     isb
-.if CROSVM
-    ldr x20, =0x3f8
-    mov w21, #0x44                  // 'D' image clean + icache done
-    strb w21, [x20]
-.endif
 
     mrs x2, CurrentEL
     lsr x2, x2, #2
@@ -595,6 +558,7 @@ _start:
     // operations to EL2 and hang the kernel; a safe "preserve unrelated
     // bits" merge needs an explicit architecture-level allow-list first.
     mov x2, #(1 << 31)      // HCR_EL2.RW: EL1 is AArch64
+    orr x2, x2, #1          // HCR_EL2.VM: enable stage-1 translation at EL1
     msr hcr_el2, x2
     // CNTHCTL_EL2: allow EL1 access to the physical timer and counter, but
     // keep event-stream and other unrelated bits the firmware programmed.
@@ -632,11 +596,6 @@ _start:
     mov x2, #0x300000
     msr cpacr_el1, x2
     isb
-.if CROSVM
-    ldr x20, =0x3f8
-    mov w21, #0x46                  // 'F' EL normalized, before BSS
-    strb w21, [x20]
-.endif
 
     // Zero .bss through the low physical alias. The boot/final page tables
     // live there too; no Rust code may run before the high map is active.
@@ -652,11 +611,18 @@ _start:
     cmp x3, x4
     b.lo 2b
 3:
-.if CROSVM
-    ldr x20, =0x3f8
-    mov w21, #0x47                  // 'G' BSS zeroed
-    strb w21, [x20]
-.endif
+    // Drop stale cache lines covering the boot tables before the Device
+    // stores below. The host mapped this window cacheably when it loaded the
+    // image; a cacheable table walk could otherwise read those old lines.
+    ldr x3, =TABLES
+    ldr x4, =__kernel_virt_base
+    sub x3, x3, x4
+    add x4, x3, #(7 * 4096)
+91: dc civac, x3
+    add x3, x3, #4
+    cmp x3, x4
+    b.lo 91b
+    dsb sy
     // TABLES layout (see mmu.rs):
     //   +0     low TTBR0 L0 (identity map during this boot stub only)
     //   +4096  high TTBR1 L0
@@ -665,8 +631,8 @@ _start:
     //   +16384 DRAM L2
     // Both L0[0] entries share the same L1, producing low and high aliases.
     ldr x5, =TABLES
-    ldr x6, =__kernel_virt_base
-    sub x5, x5, x6
+    ldr x0, =__kernel_virt_base
+    sub x5, x5, x0
     add x6, x5, #4096
     add x7, x5, #8192
     add x8, x5, #12288
@@ -677,6 +643,9 @@ _start:
     orr x10, x7, #3
     str x10, [x5]
     str x10, [x6]
+    // Diagnostic: also alias the same L1 at L0_high[0x100], the canonical
+    // 48-bit upper-half index (VA 0xFFFF_8000_...).
+    str x10, [x6, #(0x100 * 8)]
     orr x10, x8, #3
     str x10, [x7]
     // DRAM L1 slot = __dram_base >> 30 (identity alias at the right index).
@@ -707,6 +676,7 @@ _start:
     // 48-bit VAs on both halves, 4 KB granules, 40-bit PAs.
     mov x0, #0xff
     msr mair_el1, x0
+    // TTBR1 walks non-cacheable (bypass the D-cache entirely).
     ldr x0, =0x0000000200103510
     msr tcr_el1, x0
     msr ttbr0_el1, x5
@@ -714,6 +684,8 @@ _start:
     isb
     mrs x0, sctlr_el1
     orr x0, x0, #1
+    orr x0, x0, #(1 << 2)   // C: data cacheable (Linux enables this)
+    orr x0, x0, #(1 << 12)  // I: instruction cacheable
     orr x0, x0, #(1 << 22)  // PAN on: user access requires LDTR/STTR
     // EL0 access to CTR_EL0 (UCT) and to DC ZVA (DZE). glibc's memset reads
     // CTR_EL0 to decide whether it may zero a block with DC ZVA; without UCT
@@ -724,40 +696,34 @@ _start:
     orr x0, x0, #(1 << 26)
     msr sctlr_el1, x0
     isb
-.if CROSVM
-    ldr x20, =0x3f8
-    mov w21, #0x4A                  // 'J' MMU enabled (low alias live)
-    strb w21, [x20]
-.endif
+    ldr x1, =TABLES
+    ldr x0, =__kernel_virt_base
+    sub x1, x1, x0
+    mov x3, x1
+    add x4, x1, #(7 * 4096)
+93: dc civac, x3
+    add x3, x3, #64
+    cmp x3, x4
+    b.lo 93b
+    dsb sy
     tlbi vmalle1
     dsb ish
     isb
-.if CROSVM
-    ldr x20, =0x3f8
-    mov w21, #0x4B                  // 'K' TLB flushed
-    strb w21, [x20]
-.endif
 
-    // The identity alias is still live here, so the next fetch is safe.
-    // Jump to the linked high PC and never execute kernel code low again.
+
+    // The identity alias is still live here, so the next fetch is safe:
+    // jump to the linked entry PC.
     ldr x0, =8f
     br x0
 8:
-.if CROSVM
-    ldr x20, =0x3f8
-    mov w21, #0x48                  // 'H' high alias reached
-    strb w21, [x20]
-.endif
     ldr x0, =__stack_top
     mov sp, x0
     ldr x1, =exception_vectors
     msr vbar_el1, x1
     isb
-.if CROSVM
-    ldr x20, =0x3f8
-    mov w21, #0x49                  // 'I' vectors installed, entering Rust
-    strb w21, [x20]
-.endif
+    // Hand the device tree to the kernel in x0. The Gunyah shim leaves x0=0
+    // (the DT was recovered into x22 above).
+    mov x0, x22
     bl kernel_main
 1:
     wfe
@@ -781,8 +747,9 @@ mini_vectors:
     .endr
 
 mini_handler:
-    // An early abort must park without touching memory: no ramoops address is
-    // proven to be RAM at this point on any target.
+    // An early abort must park without touching memory: no console MMIO
+    // address is proven here and any ramoops address is unverified, so the
+    // only safe action is to stop.
 9:
     wfe
     b 9b

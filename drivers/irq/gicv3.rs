@@ -133,30 +133,10 @@ pub fn configure(
     UART_IRQ_RT.store(uart, Ordering::Relaxed);
 }
 
-/// Set when a live tree named a GICv3: the built-in defaults belong to a
-/// different machine and must not be used as a fallback.
-static TREE_REQUIRED: core::sync::atomic::AtomicBool =
-    core::sync::atomic::AtomicBool::new(false);
-
-pub fn require_tree_configuration() {
-    TREE_REQUIRED.store(true, core::sync::atomic::Ordering::Release);
-}
-
 fn ensure_configured() {
-    use core::sync::atomic::Ordering;
-    if GICD_BASE_PA.load(Ordering::Relaxed) != 0 {
-        return;
-    }
-    if TREE_REQUIRED.load(Ordering::Acquire) {
-        // The tree promised a GICv3 but did not supply a usable distributor
-        // and timer INTID. Keep the addresses at zero so `init` fails closed
-        // instead of writing to another SoC's distributor.
-        return;
-    }
-    #[cfg(feature = "fog")]
-    configure(0x0F20_0000, 0x0F30_0000, 0x2_0000, 0, 18, 363);
-    #[cfg(not(feature = "fog"))]
-    configure(0x1710_0000, 0x1718_0000, 0x4_0000, 0, 30, 494);
+    // Addresses and INTIDs must be supplied from the live device tree through
+    // `configure`. There is no per-platform built-in default: a controller the
+    // tree does not describe stays unconfigured and the driver fails closed.
 }
 
 pub fn timer_irq() -> u32 {
@@ -205,28 +185,10 @@ const GICD_CTLR_RWP: u32 = 1 << 31;
 /// Shared distributor setup: runs once on the boot CPU.
 pub fn init() {
     ensure_configured();
-    #[cfg(feature = "crosvm")]
-    {
-        fn hx(value: usize) {
-            const HEX: &[u8; 16] = b"0123456789abcdef";
-            let mut text = [0u8; 16];
-            for (index, slot) in text.iter_mut().enumerate() {
-                *slot = HEX[((value >> (60 - index * 4)) & 0xf) as usize];
-            }
-            crate::ns16550::write_bytes(&text);
-        }
-        crate::ns16550::write_str("[gic] d=");
-        hx(GICD_BASE_PA.load(Ordering::Relaxed));
-        crate::ns16550::write_str(" r=");
-        hx(GICR_BASE_PA.load(Ordering::Relaxed));
-        crate::ns16550::write_str(" s=");
-        hx(GICR_STRIDE_RT.load(Ordering::Relaxed));
-        crate::ns16550::write_str("\r\n");
-    }
     TIMER_READY.store(false, Ordering::Relaxed);
     if GICD_BASE_PA.load(Ordering::Relaxed) == 0 {
         crate::console::write_str(
-            "GICV3: no distributor bound from the live tree; timer left disabled\r\n",
+            "GICV3: no controller described by the device tree; interrupts stay off\r\n",
         );
         return;
     }
@@ -753,26 +715,6 @@ pub fn handle_irq() {
     }
     let acknowledge_register = acknowledge();
     let irq = acknowledge_register & 0x3FF;
-    #[cfg(feature = "crosvm-trace")]
-    {
-        static IRQS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-        let n = IRQS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        if n < 24 {
-            fn hex16(value: u64) {
-                const HEX: &[u8; 16] = b"0123456789abcdef";
-                let mut text = [0u8; 16];
-                for (index, slot) in text.iter_mut().enumerate() {
-                    *slot = HEX[((value >> (60 - index * 4)) & 0xf) as usize];
-                }
-                crate::ns16550::write_bytes(&text);
-            }
-            crate::ns16550::write_str("[irqn] ");
-            hex16(u64::from(irq));
-            crate::ns16550::write_str(" t=");
-            hex16(scheduler::current_task_id());
-            crate::ns16550::write_str("\r\n");
-        }
-    }
 
     match irq {
         RESCHEDULE_IRQ => {
@@ -789,35 +731,6 @@ pub fn handle_irq() {
         _ if irq == timer_irq() => {
             timer::handle_irq();
             end_interrupt(acknowledge_register);
-            #[cfg(feature = "crosvm-trace")]
-            {
-                static TICKS_SEEN: core::sync::atomic::AtomicU32 =
-                    core::sync::atomic::AtomicU32::new(0);
-                let n = TICKS_SEEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                if n >= 2 && n < 14 {
-                    let elr: u64;
-                    let spsr: u64;
-                    unsafe {
-                        core::arch::asm!("mrs {}, elr_el1", out(reg) elr, options(nomem, nostack));
-                        core::arch::asm!("mrs {}, spsr_el1", out(reg) spsr, options(nomem, nostack));
-                    }
-                    fn hex(value: u64) {
-                        const HEX: &[u8; 16] = b"0123456789abcdef";
-                        let mut text = [0u8; 16];
-                        for (index, slot) in text.iter_mut().enumerate() {
-                            *slot = HEX[((value >> (60 - index * 4)) & 0xf) as usize];
-                        }
-                        crate::ns16550::write_bytes(&text);
-                    }
-                    crate::ns16550::write_str("[tick] t=");
-                    hex(scheduler::current_task_id());
-                    crate::ns16550::write_str(" elr=");
-                    hex(elr);
-                    crate::ns16550::write_str(" spsr=");
-                    hex(spsr);
-                    crate::ns16550::write_str("\r\n");
-                }
-            }
             // Diagnostic builds arm a one-shot PSCI reset; checking it on the
             // tick keeps the deadline independent of scheduler load.
             #[cfg(feature = "fog-auto-reset")]

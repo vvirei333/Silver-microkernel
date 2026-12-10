@@ -511,13 +511,6 @@ pub(super) struct MmapRegion {
     pub(super) file_may_write: bool,
 }
 
-/// End of the device/DMA window reserved above `USER_MMAP_VA`. Generic
-/// mappings must never be placed inside it; the device mapper owns those PTEs
-/// and does not record them in `mmap_regions`.
-fn mmio_window_end() -> usize {
-    mmu::USER_MMIO_VA.saturating_add(mmu::USER_DMA_MAX_SIZE)
-}
-
 impl MmapRegion {
     fn base_key_range(&self, start: u32, count: u32) -> (u32, u32) {
         let first = self.base_bias.saturating_add(start);
@@ -874,7 +867,7 @@ pub enum Personality {
 
 /// Upper bound on a task's anonymous mappings. The virtual window allows far
 /// more entries than the 128 MiB DRAM can back; this cap bounds the metadata
-/// Vec itself, not just the frames. Denial's Flutter/Mesa process fragments
+/// Vec itself, not just the frames. Android personality's Flutter/Mesa process fragments
 /// its window past 4096 entries during startup (fontconfig + GL caches), so
 /// leave headroom while keeping the metadata bounded to a few MiB.
 pub(super) const MAX_MMAP_REGIONS: usize = 16384;
@@ -920,15 +913,6 @@ pub struct Task {
     /// refused; only already-open descriptors and their rights remain.
     pub(super) cap_mode: bool,
     pub cap_table: capability::CapTable,
-    /// Owns the active seat: may open `/dev/dri/card0`, `/dev/input/event*`,
-    /// `/dev/gpufb` and `/dev/ivshmem`. Inherited by threads and forks of the
-    /// same process, re-evaluated from the bundle manifest on every exec.
-    pub(super) seat: bool,
-    /// Holds the current console session: may write to the shared console
-    /// (fd 0/1/2 and `/dev/tty`). Set when the task is spawned with the
-    /// console handoff and inherited by its forked children, so a task that
-    /// never received the session cannot spoof shell output.
-    pub(super) console_session: bool,
     /// Path prefix this task may write under, taken from the bundle manifest.
     /// Only meaningful when the task has no global `CAP_FS_WRITE`.
     pub(super) fs_write_prefix: Option<String>,
@@ -1346,8 +1330,6 @@ impl Task {
             personality,
             cap_mode: false,
             cap_table,
-            seat: false,
-            console_session: false,
             bound_irq: None,
             irq_pending: false,
             arguments,
@@ -1473,14 +1455,6 @@ impl Task {
         let Some(end) = address.checked_add(length) else {
             return false;
         };
-        // The MMIO/DMA window is owned by the device-mapping allocator and is
-        // not part of `mmap_regions`. A generic mapping here would alias a
-        // shared scanout/DMA frame: the PTE already exists, so the first read
-        // would see device pixels instead of file data (and a write would
-        // corrupt the device buffer).
-        if address < mmio_window_end() && end > mmu::USER_MMIO_VA {
-            return false;
-        }
         self.mmap_regions.iter().all(|region| {
             let region_end = region
                 .virtual_address
@@ -1521,11 +1495,6 @@ impl Task {
                 if end > mmu::USER_MMAP_MAX_VA {
                     return None;
                 }
-                if address < mmio_window_end() && end > mmu::USER_MMIO_VA {
-                    // Never replace a device/DMA mapping; `munmap_range`
-                    // tracks only generic regions and would leave the PTE.
-                    return None;
-                }
                 // Linux `MAP_FIXED` replaces whatever was mapped in the range.
                 // The dynamic loader relies on this after reserving a whole
                 // library span with `PROT_NONE` and mapping each segment over
@@ -1535,31 +1504,15 @@ impl Task {
                 }
                 (address, page_count)
             }
-            None => {
-                // Skip the MMIO/DMA window: first-fit below it, then above.
-                // A single call over the whole range could place a mapping on
-                // top of a scanout buffer that `mmap_regions` does not track.
-                let mut regions = || {
-                    self.mmap_regions
-                        .iter()
-                        .map(|region| (region.virtual_address, region.page_count))
-                };
-                let below = silver_microkernel::mmap_place(
-                    length,
-                    mmu::USER_MMAP_VA,
-                    mmu::USER_MMIO_VA,
-                    PAGE_SIZE,
-                    regions(),
-                );
-                let above = silver_microkernel::mmap_place(
-                    length,
-                    mmio_window_end(),
-                    mmu::USER_MMAP_MAX_VA,
-                    PAGE_SIZE,
-                    regions(),
-                );
-                below.or(above)?
-            }
+            None => silver_microkernel::mmap_place(
+                length,
+                mmu::USER_MMAP_VA,
+                mmu::USER_MMAP_MAX_VA,
+                PAGE_SIZE,
+                self.mmap_regions
+                    .iter()
+                    .map(|region| (region.virtual_address, region.page_count)),
+            )?,
         };
 
         if self.mmap_regions.len() >= MAX_MMAP_REGIONS {
@@ -2296,18 +2249,7 @@ impl Task {
         } else {
             prot
         };
-        // The slot may already hold a read-only descriptor: a COW-shared
-        // anonymous page (fork) or a cached file object page mapped before the
-        // store. `map_user_page_at` refuses an occupied slot, so a write fault
-        // on such a page would be reported as the task's death. Repoint the
-        // existing descriptor instead; `remap` keeps the permission bits.
-        let was_mapped = mmu::user_page_is_mapped(self.ttbr0, page);
-        let mapped = if was_mapped {
-            mmu::remap_user_pages_at(self.ttbr0, page, physical, 1, map_prot)
-        } else {
-            mmu::map_user_page_at(self.ttbr0, page, physical, map_prot)
-        };
-        if !mapped {
+        if !mmu::map_user_page_at(self.ttbr0, page, physical, map_prot) {
             frame_allocator::free_page_tagged(physical, generation);
             self.release_frames(1);
             lazy_fail!(b"map");
@@ -2874,69 +2816,6 @@ impl Task {
 
     pub(super) fn munmap(&mut self, address: usize, length: usize) -> bool {
         self.munmap_range(address, length)
-    }
-
-    /// Describes the mapping that starts at `address`: `(page_count, prot,
-    /// movable_by_copy)`. `mremap` only needs a region whose start matches the
-    /// requested old address; a copy is safe for private anonymous and private
-    /// file mappings, but never for a shared window (the frames belong to an
-    /// object another process may also map).
-    #[cfg(feature = "linux-abi")]
-    pub(super) fn mmap_region_info(&self, address: usize) -> Option<(usize, u64, bool)> {
-        let region = self
-            .mmap_regions
-            .iter()
-            .find(|region| region.virtual_address == address)?;
-        let copyable = !region.shared.is_some() && !region.file_shared;
-        Some((region.page_count, region.prot, copyable))
-    }
-
-    /// Grows a lazily-backed region in place when the address space right
-    /// after it is free. Used by `mremap` without `MREMAP_MAYMOVE`.
-    #[cfg(feature = "linux-abi")]
-    pub(super) fn mmap_extend_region(&mut self, address: usize, extra_pages: usize) -> bool {
-        let Some(index) = self
-            .mmap_regions
-            .iter()
-            .position(|region| region.virtual_address == address)
-        else {
-            return false;
-        };
-        if !self.mmap_regions[index].lazy || extra_pages == 0 {
-            return false;
-        }
-        let page_count = self.mmap_regions[index].page_count;
-        let Some(new_count) = page_count.checked_add(extra_pages) else {
-            return false;
-        };
-        if new_count > mmu::USER_MMAP_MAX_PAGES {
-            return false;
-        }
-        let Some(span) = page_count.checked_mul(PAGE_SIZE) else {
-            return false;
-        };
-        let Some(end) = address.checked_add(span) else {
-            return false;
-        };
-        let Some(extra_span) = extra_pages.checked_mul(PAGE_SIZE) else {
-            return false;
-        };
-        let Some(new_end) = end.checked_add(extra_span) else {
-            return false;
-        };
-        if new_end > mmu::USER_MMAP_MAX_VA || !self.range_is_free(end, extra_span) {
-            return false;
-        }
-        if !silver_microkernel::mmap_quota_ok(
-            self.mmap_bytes,
-            extra_span,
-            MAX_MMAP_BYTES_PER_TASK,
-        ) {
-            return false;
-        }
-        self.mmap_regions[index].page_count = new_count;
-        self.mmap_bytes += extra_span;
-        true
     }
 
     /// Flushes dirty pages of every writable shared file mapping that

@@ -1,0 +1,36 @@
+#!/system/bin/sh
+# Interactive Silver VM launcher (8260 serial, stdin from a FIFO).
+#
+# crosvm's `type=stdout,stdin` routes guest UART output to stdout and guest
+# keyboard input from stdin. A FIFO keeps stdin open across launches: the
+# launcher holds it O_RDWR (`exec 3<>`) so crosvm never observes EOF, and a
+# caller sends keys with `printf ... > $DIR/cin`.
+#
+#   sh run-interactive.sh            # start (detached by the caller)
+#   printf 'help\r' > $DIR/cin       # send a line
+#   tail -f $DIR/serial.log          # watch output
+set -eu
+
+D=${SILVER_DIR:-/data/local/tmp/silver}
+KERNEL=${KERNEL:-$D/silver.img}
+MEM_MB=${MEM_MB:-512}
+CROSVM=${CROSVM:-$D/usr/bin/crosvm}
+CROSVM_LIBS=${CROSVM_LIBS:-$D/usr/lib}
+
+pkill -f crosvm 2>/dev/null || true
+sleep 1
+rm -f "$D/cin" "$D/vm.log" "$D/serial.log"
+mkfifo "$D/cin"
+
+# Gunyah counts lent memory against RLIMIT_MEMLOCK.
+ulimit -l unlimited 2>/dev/null || ulimit -l 8388608 2>/dev/null || true
+export LD_LIBRARY_PATH="$CROSVM_LIBS"
+
+# Hold the FIFO read-write for the lifetime of the VM so stdin never hits EOF.
+exec 3<>"$D/cin"
+exec "$CROSVM" run --disable-sandbox --mem "$MEM_MB" --cpus 1 \
+    --hypervisor gunyah \
+    --protected-vm-pseudo-unprotected \
+    --hugepages --prepare-lend-mthp-mode single \
+    --serial "type=stdout,stdin,hardware=serial,num=1,console" \
+    "$KERNEL" <&3 >"$D/serial.log" 2>"$D/vm.log"

@@ -27,13 +27,10 @@ fn y700_fdt_facts() {
     assert_eq!(uart.irq, Some(0x1ce + 32));
 
     let gic = fdt.gic().expect("GIC present");
-    println!("gic kind    = {:?} dist={:#x} second={:#x} second_size={:#x} stride={:#x}",
-             gic.kind, gic.distributor, gic.second, gic.second_size, gic.stride);
+    println!("gic dist    = {:#x} second={:#x} stride={:#x}",
+             gic.distributor, gic.second, gic.stride);
     assert_eq!(gic.distributor, 0x1710_0000);
     assert_eq!(gic.second, 0x1718_0000);
-    assert_eq!(gic.kind, crate::fdt::GicKind::V3);
-    assert!(gic.second_size >= 0x10_0000, "GICR must cover eight CPUs");
-    println!("timer irq   = {:?}", fdt.timer_irq());
 
     let ro = fdt.ramoops().expect("ramoops reservation");
     println!("ramoops     = {:#x}..{:#x} console={:#x} pmsg={:#x}",

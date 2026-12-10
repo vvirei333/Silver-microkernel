@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build an Alpine edge SFS image staged with a Debian arm64 glibc runtime
-and the Denial desktop environment.
+and the Android personality desktop environment.
 
-Denial's aarch64 release packages (Arch pkg.tar.zst from GitHub) are glibc
+Android personality's aarch64 release packages (Arch pkg.tar.zst from GitHub) are glibc
 binaries: PT_INTERP /lib/ld-linux-aarch64.so.1, DT_NEEDED on libc.so.6,
 libgbm.so.1, libseat.so.1, libudev.so.1, libinput.so.10, libxkbcommon.so.0.
 Alpine has no glibc, so the runtime is pulled from Debian trixie
@@ -16,7 +16,7 @@ boot-session runs seatd, then deniald with the log on the console so the
 first failure is visible on the serial line.
 
 Usage:
-    tools/build_glibc_denial.py
+    tools/build_glibc_legacy.py
 """
 import subprocess
 import sys
@@ -42,8 +42,8 @@ SIZE_MIB = 2048
 INODES = 49152
 
 DENIAL_PKGS = [
-    ROOT / "build/denial/denial-0.6.14-1-aarch64.pkg.tar.zst",
-    ROOT / "build/denial/denial-flutter-engine-1.0.6.14-1-aarch64.pkg.tar.zst",
+    ROOT / "build/denial/denial-0.6.7-1-aarch64.pkg.tar.zst",
+    ROOT / "build/denial/denial-flutter-engine-1.0.6.7-1-aarch64.pkg.tar.zst",
 ]
 
 # Alpine edge: boot chain only (musl land).
@@ -134,7 +134,7 @@ export LIBGL_DEBUG=verbose
 # (~193 MiB per thread); with 8 CPUs that exhausts the guest mmap window and
 # the transfer worker dies on a NULL deref. Two threads fit comfortably.
 export LP_NUM_THREADS=1
-# Direct scanout is on by default since Denial 0.6.13. Silver's KMS path has a
+# Direct scanout is on by default since Android personality 0.6.13. Silver's KMS path has a
 # single primary plane and no overlay/IN_FORMATS contract yet, so compose every
 # frame until the plane probe is implemented. Observe mode is the next step.
 export DENIAL_PLANES=off
@@ -301,12 +301,6 @@ def main() -> int:
         image.mkdir(directory)
     image.write_file_at("/etc/inittab", INITTAB.encode())
     image.write_file_at("/sbin/boot-session", BOOT_SESSION.encode())
-    # The seat bundles are the only ones allowed to open card0/input/gpufb/
-    # ivshmem. seatd opens the device for libseat; deniald opens the evdev
-    # nodes libinput reads directly. Every other client gets fds over
-    # SCM_RIGHTS, and exec re-derives the right, so this cannot leak to apps.
-    image.write_file_at("/usr/bin/deniald.manifest", b"seat=1\n")
-    image.write_file_at("/usr/sbin/seatd.manifest", b"seat=1\n")
     image.write_file_at(
         "/etc/apk/repositories",
         ("\n".join(alpine_repo.REPOSITORIES) + "\n").encode())
@@ -346,8 +340,6 @@ def main() -> int:
     drm_open = ROOT / "build/drmopen"
     if drm_open.exists():
         image.write_file_at("/drmopen", drm_open.read_bytes())
-        # Diagnostic probe: it exists to prove the seat open path.
-        image.write_file_at("/drmopen.manifest", b"seat=1\n")
         print("  drmopen staged at /sfs/drmopen")
     image.write_file_at("/var/lib/dbus/machine-id", (MACHINE_ID + "\n").encode())
     # busybox applet links: unpack() captured the applet list when it wrote

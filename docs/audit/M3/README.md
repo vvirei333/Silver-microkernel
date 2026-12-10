@@ -5,7 +5,7 @@ not installed on the audit host. This is a **static** pass only; M2's dynamic
 gates (security 6/6, 200k fuzz cases, 26/26 matrix, `cargo test --lib` 223)
 are referenced from [`../M2.4/README.md`](../M2.4/README.md), not rerun here.
 
-Not covered: `src/fts_touch.rs` (uncommitted, parked Redmi 10C work), Denial
+Not covered: `src/fts_touch.rs` (uncommitted, parked Redmi 10C work), desktop stack
 userspace, hardware-only paths.
 
 ## Snapshot

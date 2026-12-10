@@ -25,7 +25,7 @@ static mut ACTIVE: Option<Device> = None;
 /// Tries SDHCI first, then virtio-blk, and installs the survivor.
 ///
 /// virtio-blk is only tried when the tree has an ECAM host, or when there is
-/// no tree at all (the QEMU `-kernel`/ELF path). On a BCM2712 tree there is no
+/// no tree at all (the QEMU `-kernel`/ELF path). On a BCM2712 device tree there is no
 /// ECAM, so the kernel never touches QEMU's fixed ECAM address there.
 pub fn init(dtb: Option<&[u8]>) -> bool {
     if crate::sdhci::init(dtb) {
@@ -34,9 +34,6 @@ pub fn init(dtb: Option<&[u8]>) -> bool {
     }
     // A PCI SD host controller is a generic fallback: firmware-assigned BAR
     // on real ECAM boards, a fixed test window on QEMU's direct-kernel boot.
-    // The crosvm guest FDT names QEMU's ECAM address, but Gunyah does not map
-    // that physical window, so probing it is a synchronous external abort.
-    #[cfg(not(feature = "crosvm"))]
     if let Some(base) = crate::pci_boot::sdhci_base() {
         if crate::sdhci::init_at(base, 0x100, crate::sdhci::Variant::Generic) {
             install_sdhci();

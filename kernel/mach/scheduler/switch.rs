@@ -8,44 +8,21 @@
 
 use super::*;
 pub fn start() -> ! {
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::disk_mark(0x40);
-    #[cfg(feature = "crosvm-trace")]
-    crate::ns16550::write_str("[st0]\r\n");
     let saved_daif = interrupts::save_and_disable_irq();
     #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
     crate::disk_mark(0x41);
     let manager = scheduler_manager().unwrap();
     let current_index = smp::current_index();
-    #[cfg(feature = "crosvm-trace")]
-    {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        let mut text = [0u8; 16];
-        for (index, slot) in text.iter_mut().enumerate() {
-            *slot = HEX[((current_index as u64 >> (60 - index * 4)) & 0xf) as usize];
-        }
-        crate::ns16550::write_str("[st1 ci=");
-        crate::ns16550::write_bytes(&text);
-        crate::ns16550::write_str("]\r\n");
-    }
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::disk_mark(0x42);
     let Some(first_task) = manager.tasks.get_mut(current_index) else {
-        #[cfg(feature = "crosvm-trace")]
-        crate::ns16550::write_str("[st2 nofirst]\r\n");
         loop {
             interrupts::wait_for_irq();
         }
     };
-    #[cfg(feature = "crosvm-trace")]
-    crate::ns16550::write_str("[st3 got]\r\n");
 
     // The boot switch runs under the kernel lock; `silver_user_bootstrap`
     // drops it again right before `eret`-ing into the first user task, so
     // the acquire/release pair stays balanced.
     smp::bkl_acquire();
-    #[cfg(feature = "crosvm-trace")]
-    crate::ns16550::write_str("[st4 lock]\r\n");
     first_task.state = TaskState::Running;
     first_task.running_on = Some(0);
     #[cfg(all(feature = "smp", feature = "smp-selftest"))]

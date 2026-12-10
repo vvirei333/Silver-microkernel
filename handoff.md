@@ -7660,7 +7660,7 @@ Facts established:
   shim), libgbm, libseat, libudev, libinput, libxkbcommon, libpulse,
   linux-pam, ddcutil and its own libdenial-pthread-stack/resolver-bridge
   shims; the Flutter engine is dlopened (libflutter_engine.so + libapp.so).
-- tools/build_alpine_denial.py builds a v3.24 image with the dependency
+- tools/build_alpine_legacy.py builds a v3.24 image with the dependency
   closure (gcompat seatd eudev mesa-egl mesa-gbm mesa libinput libxkbcommon
   pulseaudio linux-pam ddcutil dbus) and unpacks the denial APKs; the x86_64
   binaries obviously cannot run on aarch64, so the next build needs the
@@ -7696,7 +7696,7 @@ The Alpine APK is x86_64-only and useless for us.
 
 ### What works (all verified in QEMU boots)
 
-- **Stage 1 complete.** `tools/build_glibc_denial.py` builds
+- **Stage 1 complete.** `tools/build_glibc_legacy.py` builds
   `build/werewolf-alpine-glibc-denial.img`: Alpine edge boot chain (busybox/openrc/bash)
   + Debian trixie arm64 glibc stack (`tools/debian_repo.py`, Packages index resolver:
   libc6, mesa/llvm for llvmpipe, seatd, libinput, libudev, glib, polkit, fontconfig) +
@@ -8522,7 +8522,7 @@ Night session results, in order:
   all 50 into the scratch image, which first needed nested destinations:
   `scripts/sfs_inject.py` now routes a slash-separated name through
   `Image.write_file_at()`, creating real SFS parent directories.
-- `tools/build_glibc_denial.py` adds `libinput-bin` to `DEBIAN_ROOTS`; the
+- `tools/build_glibc_legacy.py` adds `libinput-bin` to `DEBIAN_ROOTS`; the
   closure unpack already copies `/usr/share/libinput`, so the Denial image
   gets the same data on its next build.
 - Evidence (QEMU virt, `build/sysfs-test.img`): with the quirks staged,

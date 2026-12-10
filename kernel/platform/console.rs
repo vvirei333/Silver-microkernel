@@ -98,29 +98,20 @@ enum Active {
     Ns16550,
 }
 
+/// The console transport as a small stable code for userspace: `1` PL011,
+/// `2` GENI, `3` NS16550, `0` none. Userspace UART drivers use this instead of
+/// hard-coding a board's register layout.
+pub fn kind_code() -> u8 {
+    match active() {
+        Active::None => 0,
+        Active::Pl011 => 1,
+        Active::Geni => 2,
+        Active::Ns16550 => 3,
+    }
+}
+
 fn active() -> Active {
     use crate::devices::{choose_console, ConsoleTransport};
-
-    // Host-emulated guest: the probe already selected the UART node from the
-    // live tree and recorded its programming model. Use that exact node; the
-    // generic driver-node scan can prefer an unrelated PL011 stub.
-    #[cfg(feature = "crosvm")]
-    {
-        let info = crate::fog::info();
-        if info.uart_pa != 0 {
-            match info.uart_kind {
-                UartKind::Pl011 => {
-                    PL011_BASE.store(info.uart_pa, core::sync::atomic::Ordering::Release);
-                    return Active::Pl011;
-                }
-                UartKind::Ns16550 => {
-                    NS16550_BASE.store(info.uart_pa, core::sync::atomic::Ordering::Release);
-                    return Active::Ns16550;
-                }
-                UartKind::Geni => return Active::Geni,
-            }
-        }
-    }
 
     // A UART the live device tree describes wins over any per-machine default:
     // a new board becomes console-capable by being described, not by adding a
@@ -139,7 +130,14 @@ fn active() -> Active {
             Active::Pl011
         }
         ConsoleTransport::Geni => Active::Geni,
-        ConsoleTransport::Ns16550 => Active::Ns16550,
+        ConsoleTransport::Ns16550 => {
+            let base = match described {
+                Some((_, range, _)) => range.base,
+                None => crate::driver_resources::uart_range().map_or(0, |range| range.base),
+            };
+            NS16550_BASE.store(base, core::sync::atomic::Ordering::Release);
+            Active::Ns16550
+        }
         ConsoleTransport::None => Active::None,
     }
 }
@@ -152,19 +150,10 @@ fn builtin_uart_kind() -> Option<crate::devices::DriverKind> {
         Kind::Fog => match crate::fog::info().uart_kind {
             UartKind::Pl011 => Some(DriverKind::Pl011),
             UartKind::Geni => Some(DriverKind::GeniUart),
-            UartKind::Ns16550 => Some(DriverKind::Ns16550),
         },
         // Fails closed: no tree and no built-in UART means silence, never an
         // address copied from another machine.
-        Kind::Kirby => {
-            if cfg!(feature = "crosvm") {
-                // The host-emulated guest has no Qualcomm GENI block; crosvm's
-                // default serial is an NS16550A at 0x3f8.
-                Some(DriverKind::Ns16550)
-            } else {
-                Some(DriverKind::GeniUart)
-            }
-        }
+        Kind::Kirby => Some(DriverKind::GeniUart),
         Kind::Bcm2712 | Kind::Unknown => None,
     }
 }
@@ -182,6 +171,8 @@ fn builtin_pl011_base() -> u64 {
 /// Physical base of the PL011 the console drives. Set by `active()` from the
 /// live tree (or the platform default) before `pl011::init_at` runs.
 static PL011_BASE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Physical base of the ns16550 console, set by `active()` from the tree.
 static NS16550_BASE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 pub fn init() {
@@ -202,22 +193,19 @@ pub fn init() {
                 }
             }
         }
+        Active::Ns16550 => {
+            let mut base = NS16550_BASE.load(core::sync::atomic::Ordering::Acquire);
+            if base == 0 {
+                base = crate::driver_resources::uart_range().map_or(0, |range| range.base);
+            }
+            crate::ns16550::init_at(base as usize);
+        }
         Active::Geni => {
             let base = match platform::detect() {
                 Kind::Fog => crate::fog::info().uart_pa as usize,
                 _ => 0x0089_C000,
             };
             crate::geni_uart::init_at(base);
-        }
-        Active::Ns16550 => {
-            let mut base = NS16550_BASE.load(core::sync::atomic::Ordering::Acquire);
-            if base == 0 {
-                base = crate::driver_resources::uart_range().map_or(0, |range| range.base);
-            }
-            if base == 0 && cfg!(feature = "crosvm") {
-                base = 0x3f8;
-            }
-            crate::ns16550::init_at(base);
         }
         Active::None => {}
     }
@@ -319,38 +307,25 @@ impl Line {
 }
 
 pub fn write_byte(byte: u8) {
-    #[cfg(feature = "fog-quiet")]
-    {
-        let _ = byte;
-        return;
-    }
     crate::fb_log::write_byte(byte);
     crate::log::capture(&[byte]);
     let _writer = WriterGuard::acquire();
     match active() {
         Active::Geni => crate::geni_uart::write_byte(byte),
-        Active::Pl011 => crate::pl011::write_byte(byte),
         Active::Ns16550 => crate::ns16550::write_byte(byte),
+        Active::Pl011 => crate::pl011::write_byte(byte),
         Active::None => {}
     }
 }
 
 pub fn write_str(message: &str) {
-    #[cfg(feature = "fog-quiet")]
-    {
-        /* A hardware UART at a few bytes/s turns a full boot log into a
-         * multi-minute stall. The quiet image keeps only the direct NS16550
-         * markers and the explicit fault lines. */
-        let _ = message;
-        return;
-    }
     crate::fb_log::write_bytes(message.as_bytes());
     crate::log::capture(message.as_bytes());
     let _writer = WriterGuard::acquire();
     match active() {
         Active::Geni => crate::geni_uart::write_str(message),
-        Active::Pl011 => crate::pl011::write_str(message),
         Active::Ns16550 => crate::ns16550::write_str(message),
+        Active::Pl011 => crate::pl011::write_str(message),
         Active::None => {}
     }
 }
@@ -367,15 +342,6 @@ pub fn write_bytes_unlogged(bytes: &[u8]) {
 }
 
 fn write_bytes_inner(bytes: &[u8], log: bool) {
-    #[cfg(feature = "fog-quiet")]
-    {
-        // Suppress kernel log traffic only; userspace `write` goes through
-        // `write_bytes_unlogged` (log == false) and must stay visible.
-        if log {
-            let _ = bytes;
-            return;
-        }
-    }
     crate::fb_log::write_bytes(bytes);
     if log {
         crate::log::capture(bytes);
@@ -383,8 +349,8 @@ fn write_bytes_inner(bytes: &[u8], log: bool) {
     let _writer = WriterGuard::acquire();
     match active() {
         Active::Geni => crate::geni_uart::write_bytes(bytes),
-        Active::Pl011 => crate::pl011::write_bytes(bytes),
         Active::Ns16550 => crate::ns16550::write_bytes(bytes),
+        Active::Pl011 => crate::pl011::write_bytes(bytes),
         Active::None => {}
     }
 }
@@ -423,8 +389,8 @@ pub fn read_byte() -> Option<u8> {
     }
     match active() {
         Active::Geni => crate::geni_uart::read_byte(),
+        Active::Ns16550 => crate::ns16550::read_byte(),
         Active::Pl011 => crate::pl011::read_byte(),
-        Active::Ns16550 => None,
         Active::None => None,
     }
 }
@@ -432,8 +398,8 @@ pub fn read_byte() -> Option<u8> {
 pub fn handle_irq() {
     match active() {
         Active::Geni => crate::geni_uart::handle_irq(),
+        Active::Ns16550 => crate::ns16550::handle_irq(),
         Active::Pl011 => crate::pl011::handle_irq(),
-        Active::Ns16550 => {}
         Active::None => {}
     }
 }

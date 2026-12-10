@@ -29,20 +29,19 @@ Artifacts (`dist/`, never committed):
   HTTP and TLS, with `ping`, `ip`, `dns` and `wget`.
 - Optional Linux ABI: static and dynamic glibc, threads, futex, signals,
   epoll/timerfd/eventfd, memfd, AF_UNIX with `SCM_RIGHTS`, DRM/KMS and
-  udmabuf UAPI. The Mobile image runs Denial on this path.
+  udmabuf UAPI. The Mobile image runs Android personality on this path.
 - Release gate: `scripts/release_smoke.py` boots the packaged artifacts and
   checks the banner/version, SFS reads, a native utility, a Linux ELF,
   `bench` and `health` (8 checks).
 
 ### What does not work yet
 
-- **No physical board is supported yet.** The active hardware path is the
-  Legion Y700 (SM8650) guest under crosvm + Gunyah; BCM2712 software paths
-  have no board log. The Redmi 10C port is parked.
-- **No first Denial frame.** deniald starts its Flutter engine session and an
+- **No physical board is supported or selected.** QEMU `virt` is the verified
+  development target. The Redmi 10C port is parked.
+- **No first Android personality frame.** deniald starts its Flutter engine session and an
   external Wayland client completes the registry handshake, but deniald then
   stops dispatching the client; no post-engine atomic commit is issued.
-- **No hardware GPU path.** Denial uses Mesa llvmpipe over the kernel DRM/KMS
+- **No hardware GPU path.** Android personality uses Mesa llvmpipe over the kernel DRM/KMS
   UAPI; there is no GPU acceleration.
 - evdev input is not wired (`/dev/input` is empty), SFS has no journal, and
   ordinary-file `ftruncate` supports only length 0.
@@ -60,12 +59,12 @@ for the QEMU command and the board checklist.
 
 Verification at this revision: 272 host tests, eight feature builds, release
 smoke 8/8, SMP self-test 16 PASS / 0 FAIL on `-smp 4`, QEMU SDHCI with both
-card geometries, and no BCM2712 hardware log.
+card geometries, and.
 
 ## 0.1.2 — “First Howl” (historical)
 
 The notes below are the original 0.1.2 milestone, kept for provenance. The
-Phosh/phoc desktop described there is parked; Denial is the active desktop.
+Phosh/phoc desktop described there is parked; Android personality is the active desktop.
 
 Release date: 2026-11-15
 Tag: `werewolfos-0.1.2`
@@ -236,5 +235,5 @@ The full audit trail (snapshots, leads, verdicts, manifests) is in
 
 MIT — see `LICENSE`. The project vector (console OS first, Linux applications
 through the compatibility layer) is in `docs/VECTOR.md`; the historical
-roadmap and milestones are in `docs/archive/MASTER_PLAN.md`. Denial replaced
+roadmap and milestones are in `docs/archive/MASTER_PLAN.md`. Android personality replaced
 Phosh as the active desktop after this milestone.

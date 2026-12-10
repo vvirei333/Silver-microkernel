@@ -266,10 +266,6 @@ impl FsUsage {
 
 struct Node {
     name: String,
-    /// Thread group that created this node (0 for boot/system entries).
-    /// Removal and rename require the owner or a `CAP_FS_WRITE` task, so an
-    /// app cannot delete another app's state under a shared writable tree.
-    owner: u64,
     kind: NodeKind,
 }
 
@@ -282,7 +278,6 @@ impl Node {
     fn file(name: &str) -> Self {
         Self {
             name: String::from(name),
-            owner: 0,
             kind: NodeKind::File(Vec::new()),
         }
     }
@@ -290,7 +285,6 @@ impl Node {
     fn directory(name: &str) -> Self {
         Self {
             name: String::from(name),
-            owner: 0,
             kind: NodeKind::Directory(Vec::new()),
         }
     }
@@ -337,15 +331,6 @@ impl Drop for RamFs {
     }
 }
 
-/// True when the caller may remove/rename `node`: boot-created nodes are
-/// unrestricted, otherwise the creator thread group or a task with
-/// `CAP_FS_WRITE` (the trusted shell) must match.
-fn node_owned_by_caller(node: &Node) -> bool {
-    node.owner == 0
-        || node.owner == crate::scheduler::current_tgid()
-        || crate::scheduler::current_task_has_rights(crate::capability::CAP_FS_WRITE)
-}
-
 impl FileSystem for RamFs {
     fn create_file(&mut self, path: &str) -> Result<(), ()> {
         let components = rel_components(path)?;
@@ -373,9 +358,7 @@ impl FileSystem for RamFs {
         if children.try_reserve(1).is_err() {
             return Err(());
         }
-        let mut node = Node::file(name);
-        node.owner = crate::scheduler::current_tgid();
-        children.push(node);
+        children.push(Node::file(name));
         self.nodes += 1;
         Ok(())
     }
@@ -393,9 +376,7 @@ impl FileSystem for RamFs {
         if children.try_reserve(1).is_err() {
             return Err(());
         }
-        let mut node = Node::directory(name);
-        node.owner = crate::scheduler::current_tgid();
-        children.push(node);
+        children.push(Node::directory(name));
         self.nodes += 1;
         Ok(())
     }
@@ -409,9 +390,6 @@ impl FileSystem for RamFs {
             .position(|node| node.name == name)
             .ok_or(())?;
         if !matches!(children[index].kind, NodeKind::File(_)) {
-            return Err(());
-        }
-        if !node_owned_by_caller(&children[index]) {
             return Err(());
         }
         let removed = children.remove(index);
@@ -436,9 +414,6 @@ impl FileSystem for RamFs {
             NodeKind::Directory(entries) if entries.is_empty() => {}
             _ => return Err(()),
         }
-        if !node_owned_by_caller(&children[index]) {
-            return Err(());
-        }
         children.remove(index);
         self.nodes = self.nodes.saturating_sub(1);
         Ok(())
@@ -451,11 +426,7 @@ impl FileSystem for RamFs {
         let (&destination_name, destination_parent) =
             destination_components.split_last().ok_or(())?;
 
-        let source_node = find_node(&self.root, &source_components).ok_or(())?;
-        if !node_owned_by_caller(source_node) {
-            return Err(());
-        }
-        let is_directory = match source_node.kind {
+        let is_directory = match find_node(&self.root, &source_components).ok_or(())?.kind {
             NodeKind::File(_) => false,
             NodeKind::Directory(_) => true,
         };

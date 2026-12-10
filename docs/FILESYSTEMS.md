@@ -47,7 +47,7 @@ These are kernel-served, not stored on disk:
 
 Linux tasks see the SFS root as `/` (the kernel maps user paths onto the
 mount). Alpine (boot chain) and Debian trixie (glibc runtime) trees are
-staged into one SFS image by `tools/build_glibc_denial.py`; the layout is a
+staged into one SFS image by `tools/build_glibc_legacy.py`; the layout is a
 normal Linux rootfs with `/lib/ld-linux-aarch64.so.1` wired to the Debian
 loader.
 
@@ -60,7 +60,7 @@ virtio-blk; adding `-device sdhci-pci` plus a card exercises the same SDHCI
 core as the board. In that QEMU setup a 64 MiB byte-addressed card (CSD v1)
 and a 4 GiB block-addressed card (CSD v2) both mount SFS, sector reads and
 writes use CMD17/CMD24, and a file created at the shell survives reboot.
-The SDHCI path has not run on BCM2712 hardware. No partitioning. Writes are
+The SDHCI path has not run on physical hardware. No partitioning. Writes are
 **write-through**: the block cache
 updates the image through the device on every create/write/remove, so a file
 written at the shell survives a reboot (verified: `echo … > /sfs/keep.txt`,

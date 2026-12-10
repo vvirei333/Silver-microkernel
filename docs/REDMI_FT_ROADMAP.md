@@ -37,32 +37,32 @@ retrievable through ADB.
 return to Android without manual recovery. USB capture records the build hash
 and whatever Android permits from logcat/pstore.
 
-## FT 1.0 — Denial lockscreen on Redmi 10C and QEMU — TARGET
+## FT 1.0 — Android personality lockscreen on Redmi 10C and QEMU — TARGET
 
-**Goal:** show the real Denial lockscreen on the Redmi 10C panel and in QEMU.
+**Goal:** show the real Android personality lockscreen on the Redmi 10C panel and in QEMU.
 This is the first visible OS milestone and takes priority over touch and
 storage work. QEMU and Redmi are separate acceptance targets; passing one does
 not imply the other passed.
 
-**QEMU status:** QEMU virt boots with 1024 MiB RAM, mounts the 2 GiB Denial
+**QEMU status:** QEMU virt boots with 1024 MiB RAM, mounts the 2 GiB Android personality
 SFS and reports about 978 MiB free. The DRM probe opens `card0`, and the VT
-ioctls succeed. With virgl, Silver reports `renderD128`; Denial creates an EGL
+ioctls succeed. With virgl, Silver reports `renderD128`; Android personality creates an EGL
 GLES context on `virgl (NVIDIA GeForce GTX 1650)`. The current transfer setup
 then stops safely with `destination cannot export EGL native fences`. No
 lockscreen frame is claimed yet. The builder now selects the render node when
-available and otherwise uses software rendering; it starts Denial locked.
+available and otherwise uses software rendering; it starts Android personality locked.
 Current QEMU image hash:
 `e4e253dbd731781a52a272b2664ce809e71a54ddb14560655012551bc31e612d`.
 
 The virgl path needs an explicit completion contract all the way into KMS.
-When a driver exports a native sync-file, Denial preserves that asynchronous
+When a driver exports a native sync-file, Android personality preserves that asynchronous
 path. When it cannot, the transfer worker can report completion only after a
 bounded EGL wait; the frame broker receives no fabricated fd and is notified
 after that wait. Silver exposes DRM `IN_FENCE_FD` where the plane supports it.
 The new path still needs an AArch64 QEMU runtime check before it is considered
 validated.
 
-**Current implementation experiment:** the local Denial clone now carries a
+**Current implementation experiment:** the local Android personality clone now carries a
 `GpuCompletion::{SyncFile, Complete}` result through the transfer worker and
 frame broker. `Complete` is emitted only after a bounded EGL wait (or the
 producer's existing `glFinish`) proves completion; KMS is notified only after
@@ -83,7 +83,7 @@ the worker callback. The cross aarch64 image was built with the patched
   PRIME fall-through from the card handler to `render_ioctl` was added, but
   ADDFB2 still needs a virtgpu-handle path. Serial log:
   `build/denial-ft10-syncfallback.log`.
-- software 2D (`-device virtio-gpu-pci`, no render node): Denial reaches
+- software 2D (`-device virtio-gpu-pci`, no render node): Android personality reaches
   `locked=true`, enables the native output pipelines and starts the shell
   animation, then `deniald` dies in a guest page fault / thread exhaustion.
   Raising `MAX_TASKS` from 64 to 256 removed the `DartWorker` EAGAIN; the
@@ -92,16 +92,13 @@ the worker callback. The cross aarch64 image was built with the patched
   frame: the 12 s / 28 s / 44 s captures are identical black frames. No
   lockscreen frame is claimed.
 
-**Redmi status (2026-12-07):** Silver's RAM boot reaches WerewolfOS/Howl
-(the 2026-11-03 `rain` evidence). The current `no_std,fog` image builds as
-`platforms/redmi10c-fog/out/boot-reloc-reset-log.img` (RAM-only, ramoops,
-auto-reset), but the host's `fastboot boot` now stalls during the bulk
-download for both the Redmi and the Y700, so this session has no new device
-evidence. The kernel does not include Linux ABI or Denial; a RAM-only rootfs
-and Linux ABI launch path are still needed before Denial on the phone. No
-partition was written.
+**Redmi status:** Silver's RAM boot reaches WerewolfOS/Howl and paints the
+bootloader's `cont_splash` framebuffer. The current kernel image is
+`no_std,fog`; it does not include Linux ABI or Android personality. A RAM-only rootfs and
+Linux ABI launch path must be assembled for the phone before a Android personality image
+can be attempted. Keep using `fastboot boot`; no partition write is needed.
 
-**Accept when:** the Denial lockscreen is visibly rendered on both the Redmi
+**Accept when:** the Android personality lockscreen is visibly rendered on both the Redmi
 panel and QEMU; save photos or framebuffer captures, complete logs, image
 hashes, exact build features and QEMU launch command for each. The QEMU result
 is useful for development but does not substitute for Redmi evidence.
@@ -145,7 +142,7 @@ corners. Keep the transport and Novatek protocol separate from OSK/evdev.
 
 **Goal:** develop real memory management and storage support so WerewolfOS
 boots its own userspace from RAM and can access device storage independently
-of Android. Treat this as a core OS milestone, alongside Denial's visible
+of Android. Treat this as a core OS milestone, alongside Android personality's visible
 lockscreen target.
 
 **Order:** prove physical memory discovery/reservation and allocator bounds;
@@ -168,28 +165,28 @@ the shell/OSK, health checks pass, and a packaged release reproduces the same
 result on three boots. Publish image manifest, hashes, known limits and
 recovery instructions.
 
-## FT 4 — Denial desktop and stable release
+## FT 4 — Android personality desktop and stable release
 
-**Goal:** start Denial on the phone's boot framebuffer with software rendering,
+**Goal:** start Android personality on the phone's boot framebuffer with software rendering,
 then connect touchscreen input through evdev/libinput.
 
-**Dependencies:** matching Denial 0.6.13 packages and Flutter ABI
+**Dependencies:** matching Android personality 0.6.13 packages and Flutter ABI
 `3.47.5.denial3`; rebuilt Flutter shell bundle; Linux ABI; SFS/rootfs boot;
 working KMS presentation and touch input. The existing builder still points
 at 0.6.7 packages, and no matching 0.6.13 arm64 package or Flutter engine
 artifact is currently staged.
 
-**Accept when:** a real Denial frame is visible on the Redmi panel, touch
+**Accept when:** a real Android personality frame is visible on the Redmi panel, touch
 operates the shell, reboot/reset still returns to Android, and logs show a
 clean compositor session.
 
-**Denial on foreign kernels:** the StarryOS DRM atomic probe is a useful
-reference for the KMS contract Denial needs: enumerate the primary plane,
+**Android personality on foreign kernels:** the StarryOS DRM atomic probe is a useful
+reference for the KMS contract Android personality needs: enumerate the primary plane,
 allocate a dumb framebuffer, verify `TEST_ONLY` leaves state untouched,
 commit and wait for page-flip completion, then query `GETPLANE`/`GETCRTC` and
 confirm they report the committed framebuffer and mode. Silver already has
 atomic commit and plane query paths; use this sequence as a focused
-acceptance check before diagnosing Denial's own first-frame path. See
+acceptance check before diagnosing Android personality's own first-frame path. See
 [`StarryOS DRM atomic probe`](https://github.com/rcore-os/tgoskits/tree/dev/test-suit/starryos/qemu/standard/system/devices/drm-test-drm-atomic/src/main.c)
 and the [StarryOS Weston/ffplay notes](https://github.com/rcore-os/tgoskits/tree/dev/apps/starry/ffplay).
 
@@ -205,14 +202,14 @@ supported hardware/ROM versions and known limitations.
 
 ## Current next actions
 
-1. Keep the Denial native-fence safety check. Implement or select a transfer
+1. Keep the Android personality native-fence safety check. Implement or select a transfer
    path that can prove producer and destination completion on virgl and the
    Redmi display backend; rerun the lockscreen and KMS atomic probes. Do not
    publish buffers whose GPU completion is unknown.
 2. Design a RAM boot contract for kernel + rootfs/SFS delivery; document
    physical memory map, image placement and reserved regions before extending
    the boot image format.
-3. Refresh Denial packages/Flutter bundle to 0.6.13 / ABI
+3. Refresh Android personality packages/Flutter bundle to 0.6.13 / ABI
    `3.47.5.denial3`; current builders still reference 0.6.7 artifacts.
 4. Build read-only UFS discovery/access after the RAM-root filesystem boots;
    keep all experiments bounded to known regions.

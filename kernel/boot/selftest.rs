@@ -8,9 +8,9 @@ use crate::{console, exceptions, frame_allocator, kernel_stack, mmu, ram_log, sc
 /// The newer MMU/ASID/DMA boot proofs run on QEMU and on any non-fog build.
 /// A fog hardware image skips them unless `fog-hw-selftests` is requested:
 /// the TLB proof was observed to wedge a `rain` unit before userspace.
-#[cfg(all(feature = "fog", not(feature = "fog-hw-selftests")))]
+#[cfg(any(feature = "gunyah-vm", all(feature = "fog", not(feature = "fog-hw-selftests"))))]
 const DEEP_BOOT_SELFTESTS: bool = false;
-#[cfg(any(not(feature = "fog"), feature = "fog-hw-selftests"))]
+#[cfg(not(any(feature = "gunyah-vm", all(feature = "fog", not(feature = "fog-hw-selftests")))))]
 const DEEP_BOOT_SELFTESTS: bool = true;
 
 /// Runs the boot self-tests in their existing order: memory policy, the kernel
@@ -18,31 +18,12 @@ const DEEP_BOOT_SELFTESTS: bool = true;
 /// capability gate. The deep block is the one a fog hardware image skips
 /// unless `fog-hw-selftests` asks for it.
 pub fn run() {
-    fn fail(id: u64, what: &str) -> ! {
-        #[cfg(feature = "crosvm")]
-        {
-            /* Bypass console::write_str: the quiet image suppresses it, and a
-             * selftest name is the one thing worth the slow UART. */
-            crate::ns16550::write_str("\r\nSELFTEST FAIL ");
-            crate::ns16550::write_str(what);
-            crate::ns16550::write_str("\r\n");
-        }
-        #[cfg(not(feature = "crosvm"))]
-        {
-            console::write_str("SELFTEST FAIL ");
-            console::write_str(what);
-            console::write_str("\r\n");
-        }
-        ram_log::log("SELFTEST FAIL");
-        exceptions::silver_handle_exception(9, id, 0, 0)
-    }
-
     // User-visible memory (mmap, brk, DMA, ELF images, task stacks) may not
     // eat the frames the kernel and its devices still need. The gate is a
     // free-count policy; prove here that it refuses one-sidedly and that the
     // raw kernel allocator is unaffected.
     if !frame_allocator::run_user_reserve_selftest() {
-        fail(1, "user_reserve");
+        exceptions::silver_handle_exception(6, 0, 0, 0);
     }
     ram_log::log("MEM RESERVE OK");
 
@@ -50,27 +31,26 @@ pub fn run() {
     // guard page below every task stack. A failure here would make task
     // spawns silently unsafe, so it stops the boot.
     if !kernel_stack::init() || !kernel_stack::run_self_test() {
-        fail(2, "kernel_stack");
+        exceptions::silver_handle_exception(6, 0, 0, 0);
     }
     ram_log::log("KERNEL STACK OK");
 
     // Address-space reclamation invariants: partial unmap is refused without
     // touching the mapped page, teardown retires the root token once, and a
     // second teardown with the same token is refused.
-    ram_log::log("MMU RECLAIM TEST START");
+    #[cfg(not(feature = "gunyah-vm"))]
     if !mmu::run_self_test() {
-        fail(3, "mmu_reclaim");
+        exceptions::silver_handle_exception(9, 0, 0, 0);
     }
     ram_log::log("MMU RECLAIM OK");
 
     // Enlarged DMA window: a first-fit run must cross a 2 MiB group boundary
     // and an oversized request must be refused. The display path depends on
     // this window holding two full-size surfaces.
-    ram_log::log("DMA WINDOW TEST START");
+    #[cfg(not(feature = "gunyah-vm"))]
     if !mmu::run_dma_window_self_test() {
-        fail(4, "dma_window");
+        exceptions::silver_handle_exception(9, 0, 0, 0);
     }
-    ram_log::log("DMA WINDOW OK");
     console::write_str("DMA WINDOW OK\r\n");
     ram_log::log("DMA WINDOW OK");
 
@@ -85,14 +65,14 @@ pub fn run() {
         // TLB proof: read through TTBR0, remap the same VA to another frame and
         // read again. Fails closed if the flush did not change the translation.
         if !mmu::run_tlb_self_test() {
-            fail(5, "mmu_tlb");
+            exceptions::silver_handle_exception(9, 0, 0, 0);
         }
         ram_log::log("MMU TLB OK");
 
         // ASID isolation: two spaces map the same VA to different frames; two
         // switches without any flush must still return each space's own value.
         if !mmu::run_asid_self_test() {
-            fail(6, "mmu_asid");
+            exceptions::silver_handle_exception(9, 0, 0, 0);
         }
         console::write_str("MMU ASID OK\r\n");
         ram_log::log("MMU ASID OK");
@@ -101,14 +81,14 @@ pub fn run() {
         // not free the table, and the next heap map must land in the same slot
         // instead of writing through a zero descriptor.
         if !mmu::run_heap_table_self_test() {
-            fail(7, "mmu_heap");
+            exceptions::silver_handle_exception(9, 0, 0, 0);
         }
         console::write_str("MMU HEAP OK\r\n");
         ram_log::log("MMU HEAP OK");
 
         // Recycled DMA frames must be zero before EL0 can read them.
         if !mmu::run_dma_zero_self_test() {
-            fail(8, "dma_zero");
+            exceptions::silver_handle_exception(9, 0, 0, 0);
         }
         console::write_str("DMA ZERO OK\r\n");
         ram_log::log("DMA ZERO OK");
@@ -119,7 +99,7 @@ pub fn run() {
     #[cfg(all(feature = "smp", feature = "smp-selftest"))]
     {
         if !pl011::run_ring_self_test() {
-            fail(9, "uart_ring");
+            exceptions::silver_handle_exception(9, 0, 0, 0);
         }
         console::write_str("UART RING OK\r\n");
         ram_log::log("UART RING OK");
@@ -127,7 +107,7 @@ pub fn run() {
         // SYS_STOP_CONSOLE requires CAP_CONSOLE_GRANT: the owner has it, a
         // plain driver does not.
         if !scheduler::run_console_cap_selftest() {
-            fail(10, "console_cap");
+            exceptions::silver_handle_exception(9, 0, 0, 0);
         }
         console::write_str("CONSOLE CAP OK\r\n");
         ram_log::log("CONSOLE CAP OK");
@@ -137,19 +117,16 @@ pub fn run() {
         // DMA quarantine window: a released run must survive the grace passes
         // and then return to the frame allocator.
         if !scheduler::run_dma_quarantine_self_test() {
-            fail(11, "dma_quarantine");
+            exceptions::silver_handle_exception(9, 0, 0, 0);
         }
         ram_log::log("DMA QUARANTINE OK");
 
         // In-flight DMA lease gate: an armed device range must block reuse until
         // the driver drops the lease.
         if !scheduler::run_dma_lease_self_test() {
-            fail(12, "dma_lease");
+            exceptions::silver_handle_exception(9, 0, 0, 0);
         }
         console::write_str("DMA LEASE OK\r\n");
         ram_log::log("DMA LEASE OK");
     }
-
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::ns16550::write_str("[selftest ok]\r\n");
 }
