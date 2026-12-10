@@ -277,23 +277,35 @@ pub(super) fn kill_task(cap_id: Option<&str>) {
 /// `svc restart <name>`: asks silverd to restart one supervised service.
 /// The supervisor owns the child capabilities, so the shell cannot kill and
 /// respawn a service without bypassing the restart policy.
+#[cfg(feature = "android-personality")]
+const SERVICE_NAMES: [&str; 9] = [
+    "scout",
+    "net_driver",
+    "net_server",
+    "howl",
+    "howler",
+    "android_init",
+    "android_echo",
+    "android_probe",
+    "binderd",
+];
+#[cfg(not(feature = "android-personality"))]
+const SERVICE_NAMES: [&str; 5] = ["scout", "net_driver", "net_server", "howl", "howler"];
+
 pub(super) fn svc_command(action: Option<&str>, name: Option<&str>) {
     if action.is_none() {
         svc_status();
         return;
     }
     if action != Some("restart") {
-        syscall::print("usage: svc restart <scout|net_driver|net_server|howl|howler>\r\n");
+        syscall::print("usage: svc restart <name>\r\n");
         return;
     }
     let Some(name) = name else {
-        syscall::print("usage: svc restart <scout|net_driver|net_server|howl|howler>\r\n");
+        syscall::print("usage: svc restart <name>\r\n");
         return;
     };
-    if !matches!(
-        name,
-        "scout" | "net_driver" | "net_server" | "howl" | "howler"
-    ) {
+    if !SERVICE_NAMES.iter().any(|service| *service == name) {
         syscall::print("svc: unknown service '");
         syscall::print(name);
         syscall::print("'\r\n");
@@ -354,8 +366,7 @@ fn svc_status() {
             _ => {}
         }
     };
-    const NAMES: [&str; 5] = ["scout", "net_driver", "net_server", "howl", "howler"];
-    for (index, name) in NAMES.iter().enumerate() {
+    for (index, name) in SERVICE_NAMES.iter().enumerate() {
         let running = payload[1 + index] != 0;
         let restarts = payload[1 + 5 + index];
         syscall::print(name);
