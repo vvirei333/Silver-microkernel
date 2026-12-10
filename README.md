@@ -1,4 +1,18 @@
-# WerewolfOS / Silver Kernel
+<p align="center">
+  <img src="assets/banner.svg" alt="Silver — WerewolfOS AArch64 microkernel" width="100%">
+</p>
+
+<p align="center">
+  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-334155?style=flat-square">
+  <img alt="Language: Rust no_std" src="https://img.shields.io/badge/Rust-no__std-b7410e?style=flat-square&logo=rust&logoColor=white">
+  <img alt="Architecture: AArch64" src="https://img.shields.io/badge/arch-AArch64-475569?style=flat-square">
+  <img alt="Target: Android 16" src="https://img.shields.io/badge/target-Android%2016-3ddc84?style=flat-square&logo=android&logoColor=white">
+  <img alt="Status: experimental" src="https://img.shields.io/badge/status-experimental-d97706?style=flat-square">
+</p>
+
+<h1 align="center">WerewolfOS · Silver Kernel</h1>
+
+<p align="center"><em>A capability-based AArch64 microkernel in Rust, with an optional Linux ABI and an Android 16 personality.</em></p>
 
 **Silver** is a bare-metal AArch64 microkernel written in Rust, with an
 optional Linux ABI layer.
