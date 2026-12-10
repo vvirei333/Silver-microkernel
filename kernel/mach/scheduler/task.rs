@@ -2860,6 +2860,7 @@ impl Task {
     /// several adjacent regions, so the range is split at its boundaries and
     /// every fully covered region records the new `prot` for `fork`.
     pub(super) fn mprotect_range(&mut self, address: usize, length: usize, prot: u64) -> bool {
+
         if prot & mmu::PROT_WRITE != 0 && prot & mmu::PROT_EXEC != 0 {
             return false;
         }
