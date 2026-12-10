@@ -57,6 +57,15 @@ scripts/vm.sh binder          # run the /dev/binder probe
 scripts/vm.sh down            # stop
 ```
 
+Inside `howl>`:
+
+```text
+binder                 # run the /dev/binder probe
+linuxrun-binder        # same probe, explicit Linux-ABI form
+linuxrun-drmkms        # short names resolve /sfs/linux-<name>
+run bin/hello          # native ELF
+```
+
 `build_and_qemu.sh` remains as the legacy all-in-one script; `dev.sh` is the
 short path for day-to-day work.
 
