@@ -846,23 +846,41 @@ pub(super) fn linux_setgroups(size: u64) -> u64 {
     if size == 0 { 0 } else { errno(EPERM) }
 }
 
-/// `prctl(2)`. Metadata options stay permissive no-ops, but seccomp must not
-/// claim success: a caller that installs a seccomp filter and then trusts it
-/// would run with no filter at all. Report ENOSYS and a disabled mode instead.
-pub(super) fn linux_prctl(option: u64, argument: u64) -> u64 {
+/// `prctl(2)`. Security options must never report success unless their policy
+/// is enforced. In particular, PR_GET_SECCOMP returns the mode as the syscall
+/// result; arg2 is unused and is not an output pointer.
+pub(super) fn linux_prctl(option: u64, argument: u64, argument2: u64) -> u64 {
+    const SET_DUMPABLE: u64 = 4;
+    const GET_DUMPABLE: u64 = 3;
+    const SET_NAME: u64 = 15;
+    const GET_NAME: u64 = 16;
     const GET_SECCOMP: u64 = 21;
     const SET_SECCOMP: u64 = 22;
+    const SET_NO_NEW_PRIVS: u64 = 38;
+    const GET_NO_NEW_PRIVS: u64 = 39;
     match option {
+        // We have no seccomp engine. Do not let a caller believe that a
+        // filter is installed; the GET form reports the actual disabled mode.
         SET_SECCOMP => errno(ENOSYS),
-        GET_SECCOMP => {
-            if argument == 0 {
-                return errno(EFAULT);
-            }
-            match user_memory::copy_to_user(&0_u32.to_le_bytes(), argument) {
-                Ok(()) => 0,
-                Err(_) => errno(EFAULT),
-            }
+        GET_SECCOMP => 0,
+        // `no_new_privs` is not tracked across exec yet. Reject setting it
+        // instead of returning success without enforcing the promise.
+        SET_NO_NEW_PRIVS => {
+            if argument != 1 { errno(EINVAL) } else { errno(ENOSYS) }
         }
-        _ => 0,
+        GET_NO_NEW_PRIVS => 0,
+        // No core-dump or ptrace facility exists yet, so the task is
+        // effectively non-dumpable. Setting dumpability cannot be honored.
+        GET_DUMPABLE => 0,
+        SET_DUMPABLE => {
+            if argument <= 1 { errno(ENOSYS) } else { errno(EINVAL) }
+        }
+        // Process names are not stored yet. Report them unsupported rather
+        // than making GET_NAME appear to have filled its output buffer.
+        SET_NAME | GET_NAME => errno(ENOSYS),
+        _ => {
+            let _ = argument2;
+            errno(EINVAL)
+        }
     }
 }

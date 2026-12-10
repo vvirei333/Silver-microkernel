@@ -743,9 +743,17 @@ pub fn end_interrupt(acknowledge_register: u32) {
 /// unknown INTID that cannot be masked reaches the exception handler, after a
 /// bounded number of attempts.
 pub fn handle_irq() {
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    {
+        static FIRST: core::sync::atomic::AtomicBool =
+            core::sync::atomic::AtomicBool::new(true);
+        if FIRST.swap(false, core::sync::atomic::Ordering::AcqRel) {
+            crate::disk_mark(0x48);
+        }
+    }
     let acknowledge_register = acknowledge();
     let irq = acknowledge_register & 0x3FF;
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    #[cfg(feature = "crosvm-trace")]
     {
         static IRQS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
         let n = IRQS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);

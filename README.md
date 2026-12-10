@@ -1569,3 +1569,17 @@ by name (compatibility, ports, reviews, benchmarks) is always fine.
 ## License
 
 This project is licensed under the [MIT License](LICENSE).
+
+
+---
+
+> **Status 2026-12-08 (crosvm/Gunyah, Lenovo Y700).**
+> virtio-blk is fixed for the `CNTFRQ_EL0 = 0` and `used.idx`-invisible cases
+> (status-byte completion, fail-stop recovery). `WerewolfOS.img` boots to
+> `WEREWOLF: starting Denial session...` and shows the kernel colour bars, but
+> the first Denial frame is not reached yet: the init image load stalls and
+> some boots take an EL1 abort at `exception_vectors+0x200`.
+> See `docs/STATUS.md`, `docs/DENIAL.md`,
+> `docs/denial-bringup-2026-12-08.md` and `docs/block-fix-2026-12-08.md`.
+> Do not read the crosvm guest memfd (it hard-resets the tablet); one VM start
+> per boot.

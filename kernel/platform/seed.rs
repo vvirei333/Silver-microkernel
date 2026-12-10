@@ -30,15 +30,27 @@ pub const DRMKMS_ELF: &[u8] = include_bytes!("../build/drmkms");
 /// Installs the built-in app bundles into the mounted SFS. Called after
 /// `/sfs` is mounted; a file whose size already matches is left untouched.
 pub fn seed_apps() {
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::trace_mark(0x40);
     // One directory per install root. `mkdir` fails when it already exists,
     // which is the normal case after the first boot; a genuinely broken path
     // shows up as a failed install below.
     let _ = crate::vfs::mkdir("/", "/sfs/apps");
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::trace_mark(0x41);
     for (path, image) in [("/sfs/apps/scopeprobe.elf", SCOPEPROBE_ELF)] {
+        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+        crate::trace_mark(0x42);
         match crate::vfs::file_len("/", path) {
-            Ok(length) if length == image.len() => continue,
+            Ok(length) if length == image.len() => {
+                #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+                crate::trace_mark(0x43);
+                continue
+            }
             _ => {}
         }
+        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+        crate::trace_mark(0x44);
         if crate::vfs::seed_file("/", path, image).is_err() {
             crate::console::write_str("SEED: failed to install app into /sfs\r\n");
         }
@@ -47,6 +59,8 @@ pub fn seed_apps() {
     // The manifest is regenerated so the digest always matches the embedded
     // probe. A stale manifest would make `run` fail closed, which is visible
     // immediately and safer than trusting an old hash.
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::trace_mark(0x45);
     use core::fmt::Write as _;
     let digest = silver_microkernel::sha256::digest(SCOPEPROBE_ELF);
     let mut manifest = alloc::string::String::from(
@@ -60,13 +74,19 @@ pub fn seed_apps() {
     // boot, so booting a tracked `disk.img` mutated it even when the embedded
     // ELF had not changed (the same-length digest line showed up as a binary
     // diff in git after every run). The ELF above already skips on a size match.
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::trace_mark(0x46);
     let current = crate::vfs::read_file("/", "/sfs/apps/scopeprobe.manifest");
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::trace_mark(0x47);
     if current.as_deref() != Ok(manifest.as_bytes()) {
         if crate::vfs::seed_file("/", "/sfs/apps/scopeprobe.manifest", manifest.as_bytes()).is_err()
         {
             crate::console::write_str("SEED: failed to install scopeprobe manifest\r\n");
         }
     }
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::trace_mark(0x48);
 }
 
 /// Seeds the bootstrap files into the already-initialized VFS.

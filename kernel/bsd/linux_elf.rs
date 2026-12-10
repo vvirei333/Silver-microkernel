@@ -335,12 +335,20 @@ fn attach_interpreter(
     if length > limit {
         return Err(LinuxElfError::ImageTooLarge);
     }
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::disk_mark(0xa9);
     let bytes = crate::vfs::read_file_limit(cwd, path, limit)
         .map_err(|_| LinuxElfError::InterpreterMissing)?;
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::disk_mark(0xaa);
     let interp = load_linux_elf_at(&bytes, INTERP_BIAS)?;
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::disk_mark(0xab);
     if !image.attach_interpreter(interp, INTERP_BIAS) {
         return Err(LinuxElfError::OverlappingSegments);
     }
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::disk_mark(0xac);
     Ok(())
 }
 
@@ -408,7 +416,13 @@ fn load_linux_elf_from_source(
     if !source.read(0, &mut header_bytes) {
         return Err(LinuxElfError::Truncated);
     }
+    #[cfg(feature = "crosvm-trace")]
+    crate::ns16550::write_str("[le]hdr\r\n");
     let header = Elf64Ehdr::parse(&header_bytes).map_err(map_error)?;
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::trace_mark(0x60);
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::disk_mark(0xa6);
     if &header.ident[..4] != b"\x7FELF" {
         return Err(LinuxElfError::BadMagic);
     }
@@ -438,6 +452,8 @@ fn load_linux_elf_from_source(
         return Err(LinuxElfError::ImageTooLarge);
     }
 
+    #[cfg(feature = "crosvm-trace")]
+    crate::ns16550::write_str("[le]ph\r\n");
     let mut segments = Vec::new();
     let mut total_pages = 0usize;
     let mut interp_path: Option<alloc::string::String> = None;
@@ -536,9 +552,13 @@ fn load_linux_elf_from_source(
         });
     }
 
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::trace_mark(0x61);
     if segments.is_empty() {
         return Err(LinuxElfError::NoLoadSegments);
     }
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::disk_mark(0xa7);
     if !segments.iter().any(|segment| {
         segment.kind == PageKind::Text
             && entry >= segment.virtual_address
@@ -546,7 +566,6 @@ fn load_linux_elf_from_source(
     }) {
         return Err(LinuxElfError::EntryOutsideText);
     }
-
     // Sort by address. Two segments may not share a page: their permission
     // classes would conflict and one copy would overwrite the other.
     segments.sort_by_key(|segment| segment.virtual_address);
@@ -582,12 +601,24 @@ fn load_linux_elf_from_source(
         }
     }
 
+    #[cfg(feature = "crosvm-trace")]
+    crate::ns16550::write_str("[le]segs\r\n");
     let mut runs: Vec<LinuxRun> = Vec::with_capacity(segments.len());
     let mut upper_bound = 0usize;
-    for segment in &segments {
+    for (segment_index, segment) in segments.iter().enumerate() {
         let page_start = segment.virtual_address & !(PAGE_SIZE - 1);
         let pages = (segment.virtual_address + segment.memory_size).div_ceil(PAGE_SIZE)
             - page_start / PAGE_SIZE;
+        #[cfg(feature = "crosvm-trace")]
+        {
+            crate::ns16550::write_str("[le]sa pages=");
+            crate::console::write_dec_u64(pages as u64);
+            crate::ns16550::write_str(" off=");
+            crate::console::write_dec_u64(segment.file_offset as u64);
+            crate::ns16550::write_str("\r\n");
+        }
+        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+        crate::trace_mark(0x62);
         let Some((physical_start, generation)) =
             frame_allocator::alloc_user_contiguous_pages_tagged(pages)
         else {
@@ -602,6 +633,8 @@ fn load_linux_elf_from_source(
             }
             return Err(LinuxElfError::OutOfMemory);
         };
+        #[cfg(feature = "crosvm-trace")]
+        crate::ns16550::write_str("[le]sb\r\n");
         let run = LinuxRun {
             virtual_address: page_start,
             physical_start,
@@ -628,11 +661,53 @@ fn load_linux_elf_from_source(
             let copy_len = (page_offset + segment.file_size)
                 .min(pages * PAGE_SIZE)
                 .min(source.len().saturating_sub(source_start));
+            #[cfg(feature = "crosvm-trace")]
+            {
+                crate::ns16550::write_str("[le]sc len=");
+                crate::console::write_dec_u64(copy_len as u64);
+                crate::ns16550::write_str("\r\n");
+            }
             let mut copied = 0usize;
-            let mut chunk = [0_u8; 512];
+            let mut first_chunk = true;
+            // Read in 64 KiB chunks: the VFS resolves the path on every
+            // read_at call, so tiny reads paid that cost thousands of times
+            // for a multi-megabyte executable.
+            const CHUNK: usize = 64 * 1024;
+            let chunk_capacity = core::cmp::min(CHUNK, copy_len);
+            let mut chunk = alloc::vec![0_u8; chunk_capacity.max(1)];
             while copied < copy_len {
-                let take = (copy_len - copied).min(chunk.len());
-                if !source.read(source_start + copied, &mut chunk[..take]) {
+                let take = (copy_len - copied).min(chunk_capacity);
+                #[cfg(feature = "crosvm-trace")]
+                let chunk_start = {
+                    let value: u64;
+                    unsafe { core::arch::asm!("mrs {}, cntpct_el0", out(reg) value) };
+                    value
+                };
+                #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+                crate::trace_mark(0x63);
+                let ok = source.read(source_start + copied, &mut chunk[..take]);
+                #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+                crate::trace_mark(0x64);
+                #[cfg(feature = "crosvm-trace")]
+                if first_chunk {
+                    first_chunk = false;
+                    let value: u64;
+                    unsafe { core::arch::asm!("mrs {}, cntpct_el0", out(reg) value) };
+                    let delta = value.wrapping_sub(chunk_start);
+                    crate::ns16550::write_str("[le]chunk cyc=");
+                    let mut digits = [0u8; 20];
+                    let mut start = digits.len();
+                    let mut v = delta;
+                    loop {
+                        start -= 1;
+                        digits[start] = b'0' + (v % 10) as u8;
+                        v /= 10;
+                        if v == 0 { break; }
+                    }
+                    crate::ns16550::write_bytes(&digits[start..]);
+                    crate::ns16550::write_str("\r\n");
+                }
+                if !ok {
                     for prior in &runs {
                         frame_allocator::free_contiguous_pages_tagged(
                             prior.physical_start,
@@ -653,12 +728,25 @@ fn load_linux_elf_from_source(
                     take,
                 );
                 copied += take;
+                #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+                crate::trace_mark(0x65);
+                #[cfg(feature = "crosvm-trace")]
+                if copied % (1024 * 1024) == 0 {
+                    crate::ns16550::write_str("[le]r");
+                    crate::console::write_dec_u64(copied as u64);
+                    crate::ns16550::write_str("\r\n");
+                }
             }
         }
+        #[cfg(feature = "crosvm-trace")]
+        crate::ns16550::write_str("[le]sd\r\n");
         upper_bound = upper_bound.max(segment.virtual_address + segment.memory_size);
         runs.push(run);
     }
-
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::disk_mark(0xa8);
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::trace_mark(0x66);
     Ok(LinuxImage {
         entry,
         program_entry: entry,

@@ -36,6 +36,14 @@ linux-abi = []
 # the shell is up, instead of waiting for the user to type `linuxrun`. The
 # guest root disk must be attached (virtio-blk) and contain /sfs/sbin/init.
 denial-autostart = ["linux-abi"]
+# Development images only: accept an unsigned recovery request. Production
+# builds must provision SILVER_BUNDLE_PUBKEY and sign requests; without that
+# key every recovery request is refused.
+recovery-dev = []
+# Diagnostics only: write boot progress marks into the last sectors of the
+# block device and log every 4096th sector. These are raw writes outside SFS
+# and must never be enabled in a product image.
+diag-marks = []
 # Opt-in diagnostic: print one console line per unsupported Linux ABI syscall
 # (capped), used while bringing up a libc.
 linux-abi-trace = ["linux-abi"]

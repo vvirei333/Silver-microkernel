@@ -120,12 +120,27 @@ static EMPTY_CAPS: CapsEntry = CapsEntry {
 };
 static mut CAPS: [CapsEntry; 4] = [EMPTY_CAPS; 4];
 
+static ECAM_PA: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+pub fn set_ecam_base(base: usize) {
+    ECAM_PA.store(base, core::sync::atomic::Ordering::Relaxed);
+}
+
+fn ecam_base() -> usize {
+    let value = ECAM_PA.load(core::sync::atomic::Ordering::Relaxed);
+    if value != 0 {
+        value
+    } else {
+        crate::mmu::PCI_ECAM_BASE
+    }
+}
+
 fn pci_address(bus: u8, device: u8, function: u8, offset: usize) -> Option<usize> {
     if offset % 4 != 0 || offset >= 0x1000 {
         return None;
     }
     Some(crate::memory::phys_to_virt(
-        crate::mmu::PCI_ECAM_BASE
+        ecam_base()
             + ((bus as usize) << 20)
             + ((device as usize) << 15)
             + ((function as usize) << 12)
@@ -143,7 +158,7 @@ fn pci_read8(bus: u8, device: u8, function: u8, offset: usize) -> Option<u8> {
         return None;
     }
     let address = crate::memory::phys_to_virt(
-        crate::mmu::PCI_ECAM_BASE
+        ecam_base()
             + ((bus as usize) << 20)
             + ((device as usize) << 15)
             + ((function as usize) << 12)
@@ -336,7 +351,19 @@ fn claim_device(bus: u8, device: u8, function: u8) -> bool {
     let mut next_base = GPU_BAR4_PA;
     for cap in [common, notify, device_cfg] {
         if bases[cap.bar] == 0 {
-            let Some(base) = assign_bar(bus, device, function, cap.bar, next_base) else {
+            #[cfg(feature = "crosvm")]
+            let assigned = {
+                let offset = 0x10 + cap.bar * 4;
+                let value = pci_read32(bus, device, function, offset).unwrap_or(0) & !0xF;
+                if value == 0 || value == 0xFFFF_FFF0 {
+                    None
+                } else {
+                    Some(value as usize)
+                }
+            };
+            #[cfg(not(feature = "crosvm"))]
+            let assigned = assign_bar(bus, device, function, cap.bar, next_base);
+            let Some(base) = assigned else {
                 console::write_str("VIRTIO-GPU: BAR relocation failed\r\n");
                 return false;
             };
@@ -455,6 +482,10 @@ unsafe fn init_device() -> Option<Queue> {
     let (ring_pa, _tag) = frame_allocator::alloc_contiguous_pages_tagged(total_span / page)?;
     let ring_va = phys_to_virt(ring_pa);
     core::ptr::write_bytes(ring_va as *mut u8, 0, total_span);
+    // Flush the zeroed rings before publishing them: with caches on, a dirty
+    // zero line evicted over the device's used-ring write loses completions.
+    clean(ring_va, total_span);
+    core::arch::asm!("dsb sy", options(nostack));
 
     let available_pa = ring_pa + descriptor_span;
     let used_pa = available_pa + available_span;
@@ -470,6 +501,43 @@ unsafe fn init_device() -> Option<Queue> {
     }
 
     let notify_off = read16(0x1E) as usize;
+
+    // crosvm's virtio-gpu exposes two virtqueues (0 control, 1 cursor) and
+    // refuses to activate the device unless both are enabled: it logs
+    // "activate failed: expected 2 queues, got 1" and never services the
+    // control queue. Bring up the cursor queue as well; it stays idle until
+    // the guest uses a hardware cursor, which this driver does not.
+    write16(0x16, 1); // queue 1: cursor
+    let cursor_max = read16(0x18) as usize;
+    let cursor_size = core::cmp::min(cursor_max, QUEUE_SIZE);
+    if cursor_size == 0 {
+        console::write_str("VIRTIO-GPU: no cursor queue\r\n");
+        return None;
+    }
+    write16(0x18, cursor_size as u16);
+    if read16(0x18) as usize != cursor_size {
+        console::write_str("VIRTIO-GPU: cursor queue size rejected\r\n");
+        return None;
+    }
+    let cursor_descriptors = (cursor_size * 16).div_ceil(page) * page;
+    let cursor_available = (cursor_size * 2 + 6).div_ceil(page) * page;
+    let cursor_used = (cursor_size * 8 + 6).div_ceil(page) * page;
+    let cursor_span = cursor_descriptors + cursor_available + cursor_used;
+    let (cursor_pa, _tag) = frame_allocator::alloc_contiguous_pages_tagged(cursor_span / page)?;
+    let cursor_va = phys_to_virt(cursor_pa);
+    core::ptr::write_bytes(cursor_va as *mut u8, 0, cursor_span);
+    clean(cursor_va, cursor_span);
+    core::arch::asm!("dsb sy", options(nostack));
+    write64(0x20, cursor_pa as u64);
+    write64(0x28, (cursor_pa + cursor_descriptors) as u64);
+    write64(0x30, (cursor_pa + cursor_descriptors + cursor_available) as u64);
+    core::arch::asm!("dsb sy", options(nostack));
+    write16(0x1C, 1);
+    if read16(0x1C) != 1 {
+        console::write_str("VIRTIO-GPU: cursor queue enable failed\r\n");
+        return None;
+    }
+
     write8(0x14, 3 | 8 | 4); // DRIVER_OK
 
     let (command_pa, _tag) = frame_allocator::alloc_contiguous_pages_tagged(2)?;
@@ -488,9 +556,67 @@ unsafe fn init_device() -> Option<Queue> {
     })
 }
 
+/// Submits one control command without waiting for its used entry. crosvm
+/// processes a RESOURCE_FLUSH (the pixels reach the host display) but, on the
+/// Gunyah/VNC path, never posts the matching used ring entry; waiting for it
+/// would stall the boot. Only use this for commands whose completion the boot
+/// does not depend on.
+unsafe fn send_only(queue: &mut Queue, command: &[u8]) {
+    let _guard = QUEUE_LOCK.lock();
+    let page = 4096usize;
+    let buffer_pa = queue.command_pa;
+    let buffer = queue.command;
+    core::ptr::write_bytes(buffer as *mut u8, 0, page * 2);
+    core::ptr::copy_nonoverlapping(command.as_ptr(), buffer as *mut u8, command.len());
+
+    let descriptor = queue.descriptors;
+    core::ptr::write_volatile(descriptor as *mut u64, buffer_pa as u64);
+    core::ptr::write_volatile((descriptor + 8) as *mut u32, command.len() as u32);
+    core::ptr::write_volatile((descriptor + 12) as *mut u16, VIRTQ_DESC_F_NEXT);
+    core::ptr::write_volatile((descriptor + 14) as *mut u16, 1);
+    core::ptr::write_volatile((descriptor + 16) as *mut u64, (buffer_pa + page) as u64);
+    core::ptr::write_volatile((descriptor + 24) as *mut u32, page as u32);
+    core::ptr::write_volatile((descriptor + 28) as *mut u16, VIRTQ_DESC_F_WRITE);
+    core::ptr::write_volatile((descriptor + 30) as *mut u16, 0);
+
+    let available_slot = core::ptr::read_volatile((queue.available + 2) as *const u16);
+    core::ptr::write_volatile(
+        (queue.available + 4 + (available_slot as usize % QUEUE_SIZE) * 2) as *mut u16,
+        0,
+    );
+    core::arch::asm!("dmb sy", options(nostack));
+    core::ptr::write_volatile(
+        (queue.available + 2) as *mut u16,
+        available_slot.wrapping_add(1),
+    );
+
+    clean(buffer, page * 2);
+    clean(queue.descriptors, 32);
+    clean(queue.available, 6 + QUEUE_SIZE * 2);
+    core::arch::asm!("dsb sy", options(nostack));
+    core::ptr::write_volatile(queue.notify as *mut u16, 0);
+    core::arch::asm!("dsb sy", options(nostack));
+}
+
 /// Submits one control command and waits for its response. Returns the
 /// response type, or `None` when the command timed out.
 unsafe fn control(queue: &mut Queue, command: &[u8]) -> Option<u32> {
+    #[cfg(feature = "crosvm")]
+    {
+        // Tag each control call by command so the last disk mark names the
+        // command that is in flight if the queue stops completing.
+        let kind = u32::from_le_bytes([command[0], command[1], command[2], command[3]]);
+        let tag = match kind {
+            VIRTIO_GPU_CMD_GET_DISPLAY_INFO => 0x90,
+            VIRTIO_GPU_CMD_RESOURCE_CREATE_2D => 0x91,
+            VIRTIO_GPU_CMD_ATTACH_BACKING => 0x92,
+            VIRTIO_GPU_CMD_SET_SCANOUT => 0x93,
+            VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D => 0x94,
+            VIRTIO_GPU_CMD_RESOURCE_FLUSH => 0x95,
+            _ => 0x9f,
+        };
+        crate::disk_mark(tag);
+    }
     let _guard = QUEUE_LOCK.lock();
     let page = 4096usize;
     let buffer_pa = queue.command_pa;
@@ -529,22 +655,36 @@ unsafe fn control(queue: &mut Queue, command: &[u8]) -> Option<u32> {
     core::arch::asm!("dsb sy", options(nostack));
     core::ptr::write_volatile(queue.notify as *mut u16, 0);
     core::arch::asm!("dsb sy", options(nostack));
-
+    // Completion is detected from the response page rather than the used
+    // ring: on crosvm/Gunyah the used-index update for this device is not
+    // reliably visible to the guest (GET_DISPLAY_INFO and transfers complete,
+    // yet used.idx can stay behind), while the response word is always DMA'd.
+    // Every virtio-gpu response starts with a u32 type in 0x1100..=0x11ff.
     let mut spins = 0u64;
     loop {
-        invalidate(queue.used, 8);
-        let used = core::ptr::read_volatile((queue.used + 2) as *const u16);
-        if used != queue.last_used {
-            break;
+        invalidate(response_va, 8);
+        let kind = u32::from_le_bytes([
+            core::ptr::read_volatile(response_va as *const u8),
+            core::ptr::read_volatile((response_va + 1) as *const u8),
+            core::ptr::read_volatile((response_va + 2) as *const u8),
+            core::ptr::read_volatile((response_va + 3) as *const u8),
+        ]);
+        if (kind >> 8) == 0x11 {
+            return Some(kind);
         }
         spins += 1;
-        if spins > 50_000_000 {
+        if spins % 65_536 == 0 {
+            core::ptr::write_volatile(queue.notify as *mut u16, 0);
+            core::arch::asm!("dsb sy", options(nostack));
+        }
+        if spins > 2_000_000 {
+            #[cfg(feature = "crosvm")]
+            crate::disk_mark(0x63);
             console::write_str("VIRTIO-GPU: control command timed out\r\n");
             return None;
         }
         core::hint::spin_loop();
     }
-    queue.last_used = queue.last_used.wrapping_add(1);
 
     // The whole response page: commands such as GET_DISPLAY_INFO and
     // GET_CAPSET return payloads past the header, and the device wrote them
@@ -714,10 +854,20 @@ unsafe fn upload_resource(
     put32(&mut command, CTRL_HDR_LEN + 8, width);
     put32(&mut command, CTRL_HDR_LEN + 12, height);
     put32(&mut command, CTRL_HDR_LEN + 16, resource_id);
-    match control(queue, &command) {
-        Some(VIRTIO_GPU_RESP_OK_NODATA) => {}
-        Some(kind) => return failed("flush", kind),
-        None => return false,
+    #[cfg(feature = "crosvm")]
+    {
+        // crosvm presents the flushed pixels but does not post the used-ring
+        // entry for RESOURCE_FLUSH on the Gunyah/VNC path, so post it without
+        // waiting.
+        send_only(queue, &command);
+    }
+    #[cfg(not(feature = "crosvm"))]
+    {
+        match control(queue, &command) {
+            Some(VIRTIO_GPU_RESP_OK_NODATA) => {}
+            Some(kind) => return failed("flush", kind),
+            None => return false,
+        }
     }
     true
 }
@@ -725,9 +875,14 @@ unsafe fn upload_resource(
 /// Finds the device, sets up the control queue and a 2D scanout, and draws a
 /// colour-bar test pattern so a host screendump can prove the whole path.
 pub fn init() -> bool {
+    if unsafe { (&*core::ptr::addr_of!(DISPLAY)).is_some() } {
+        return true;
+    }
     let Some((bus, device, function)) = find_device() else {
         return false;
     };
+    #[cfg(feature = "crosvm")]
+    crate::disk_mark(0x51);
     console::write_str("VIRTIO-GPU: device ");
     console::write_dec_u64(device as u64);
     console::write_str(".");
@@ -737,14 +892,20 @@ pub fn init() -> bool {
     if !claim_device(bus, device, function) {
         return false;
     }
+    #[cfg(feature = "crosvm")]
+    crate::disk_mark(0x52);
 
     unsafe {
         let Some(mut queue) = init_device() else {
             return false;
         };
+        #[cfg(feature = "crosvm")]
+        crate::disk_mark(0x53);
         let Some((width, height)) = display_size(&mut queue) else {
             return false;
         };
+        #[cfg(feature = "crosvm")]
+        crate::disk_mark(0x54);
 
         let length = (width as usize) * (height as usize) * 4;
         let pages = length.div_ceil(4096);
@@ -756,6 +917,8 @@ pub fn init() -> bool {
         };
         core::ptr::write_bytes(phys_to_virt(framebuffer_pa) as *mut u8, 0, pages * 4096);
 
+        #[cfg(feature = "crosvm")]
+        crate::disk_mark(0x81);
         let resource_id = 1;
         if !create_resource(
             &mut queue,
@@ -768,9 +931,13 @@ pub fn init() -> bool {
         ) {
             return false;
         }
+        #[cfg(feature = "crosvm")]
+        crate::disk_mark(0x82);
         if !set_scanout(&mut queue, resource_id, width, height) {
             return false;
         }
+        #[cfg(feature = "crosvm")]
+        crate::disk_mark(0x83);
 
         let mut display = Display {
             queue,
@@ -806,6 +973,8 @@ pub fn init() -> bool {
             }
         }
 
+        #[cfg(feature = "crosvm")]
+        crate::disk_mark(0x84);
         if !upload_resource(
             &mut display.queue,
             display.resource_id,
@@ -816,7 +985,11 @@ pub fn init() -> bool {
         ) {
             return false;
         }
+        #[cfg(feature = "crosvm")]
+        crate::disk_mark(0x85);
         DISPLAY = Some(display);
+        #[cfg(feature = "crosvm")]
+        crate::disk_mark(0x86);
 
         console::write_str("VIRTIO-GPU: scanout ");
         console::write_dec_u64(width as u64);
@@ -913,10 +1086,14 @@ pub fn present_resource(
         let Some(display) = (&mut *core::ptr::addr_of_mut!(DISPLAY)).as_mut() else {
             return false;
         };
-        if !upload_resource(&mut display.queue, resource_id, pa, length, width, height) {
+        // Point the scanout at the resource first, then transfer the new
+        // pixels and flush last: the crosvm flush is fire-and-forget, so no
+        // later command may reuse the descriptor while the host may still be
+        // reading the flush request.
+        if !set_scanout(&mut display.queue, resource_id, width, height) {
             return false;
         }
-        set_scanout(&mut display.queue, resource_id, width, height)
+        upload_resource(&mut display.queue, resource_id, pa, length, width, height)
     }
 }
 

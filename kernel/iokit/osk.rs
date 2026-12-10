@@ -353,6 +353,12 @@ pub fn init() {
 /// `boot::interrupts::init` can still fire if touch initialisation wedges.
 /// Drawing only happens on state changes, not on every poll.
 pub fn poll() {
+    // crosvm/Gunyah has no NVT touch controller; probing it from the idle
+    // loop wedges the first dispatch. The VM gets input through virtio, so
+    // the kernel overlay is not used there.
+    if cfg!(feature = "crosvm") {
+        return;
+    }
     if !INITIALIZED.load(Ordering::Acquire) {
         init();
         return;

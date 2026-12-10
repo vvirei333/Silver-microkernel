@@ -214,6 +214,15 @@ pub fn milliseconds_to_ticks(milliseconds: u64) -> u64 {
     milliseconds.div_ceil(TICK_INTERVAL_MS)
 }
 
+/// Counter frequency used for kernel deadlines.
+///
+/// `CNTFRQ_EL0` is zero under Gunyah, so anything that converts the physical
+/// counter to wall time must use the same 19.2 MHz fallback `init` uses.
+pub fn counter_hz() -> u64 {
+    let frequency = counter_frequency();
+    if frequency == 0 { 19_200_000 } else { frequency }
+}
+
 fn counter_frequency() -> u64 {
     let frequency: u64;
     unsafe {

@@ -1,6 +1,6 @@
 # WerewolfOS — Implementation Status
 
-_Last refreshed: 2026-12-07. Verification markers: **IMPLEMENTED** (proven
+_Last refreshed: 2026-12-09. Verification markers: **IMPLEMENTED** (proven
 by code + boot self-tests or reproducible QEMU runs), **PARTIALLY
 IMPLEMENTED**, **EXPERIMENTAL**, **PLANNED**. Detailed session notes live in
 `handoff.md` (working notes); this file is the public summary._
@@ -13,6 +13,9 @@ replacing the parked phosh/phoc stack. See [ARCHITECTURE.md](ARCHITECTURE.md),
 [KERNEL.md](KERNEL.md), [LINUX_ABI.md](LINUX_ABI.md), [ROADMAP.md](ROADMAP.md).
 
 ## Verification snapshot
+
+The table is a historical capability summary; dated evidence and newer gaps
+below supersede rows that disagree with a later run.
 
 | Area | Marker | Evidence |
 |---|---|---|
@@ -27,9 +30,9 @@ replacing the parked phosh/phoc stack. See [ARCHITECTURE.md](ARCHITECTURE.md),
 | Wall clock (PL031 RTC → `CLOCK_REALTIME`) | IMPLEMENTED (QEMU) | `RTC=PL031 epoch=...` at boot; `linux-clock` reports `rt=1795700784 mono=4` |
 | Mesa llvmpipe over DRM/KMS + udmabuf + syncobj fencing | IMPLEMENTED | deniald reaches GPU-transfer/TEST_ONLY stages |
 | Denial WM boot to engine session start | PARTIALLY IMPLEMENTED | deniald log stages verified |
-| First rendered desktop frame | IMPLEMENTED (QEMU) | stock Denial 0.6.14 engine reaches the Flutter embedder; screendumps are 1280x832, 2.32-2.36% non-black, ~928 colours. Injected digits + an upward swipe change a 24x28 region at the bottom centre (381 px) after the libinput backend is up. Remaining: frame pacing |
-| Block storage (SDHCI + virtio-blk) | IMPLEMENTED (QEMU) | SFS mounts over DTB/PCI SDHCI; CSD v1/v2, CMD17/24 and a write surviving reboot; no BCM2712 board log |
-| evdev input (`/dev/input/event0..1`) | IMPLEMENTED (keyboard + absolute pointer; Denial seat verified by a screendump diff) | two virtio-input devices, evdev ioctls (`EVIOCGVERSION/GID/GNAME/GBIT/GPROP/GKEY/GABS`) and `/dev/input` listing verified in QEMU; Denial opens `event0`/`event1` only because its bundle manifest carries `seat=1` (the kernel denies those opens to ordinary apps and waits for fd passing); the real systemd 257 `libudev` enumerates both devices from `/sys/class/input` + `uevent` with `ID_INPUT=1` / `ID_SEAT=seat0` (`linuxrun /sfs/udev-test`); real libinput 1.28 with its udev backend adds a keyboard and a pointer and delivers a `KEY_A` press as `LIBINPUT_EVENT_KEYBOARD_KEY` (`linuxrun /sfs/libinput-test`) |
+| First Denial frame | IMPLEMENTED (QEMU) | Fresh `-snapshot` capture shows the lock screen at 1280x832 after `shell animation start`; input is not confirmed by the latest probe. Unlock and home screen remain unverified; see [DENIAL.md](DENIAL.md). |
+| Block storage (SDHCI + virtio-blk) | IMPLEMENTED (QEMU) | SFS mounts over DTB/PCI SDHCI; CSD v1/v2, CMD17/24 and a write surviving reboot; no physical-board log |
+| evdev input (`/dev/input/event0..1`) | PARTIALLY IMPLEMENTED (kernel and libinput probes pass; latest Denial input inconclusive) | latest Denial lock-screen probe changed no pixels; earlier successful Denial input capture is separate. Two virtio-input devices, evdev ioctls (`EVIOCGVERSION/GID/GNAME/GBIT/GPROP/GKEY/GABS`) and `/dev/input` listing verified in QEMU; Denial opens `event0`/`event1` only because its bundle manifest carries `seat=1` (the kernel denies those opens to ordinary apps and waits for fd passing); the real systemd 257 `libudev` enumerates both devices from `/sys/class/input` + `uevent` with `ID_INPUT=1` / `ID_SEAT=seat0` (`linuxrun /sfs/udev-test`); real libinput 1.28 with its udev backend adds a keyboard and a pointer and delivers a `KEY_A` press as `LIBINPUT_EVENT_KEYBOARD_KEY` (`linuxrun /sfs/libinput-test`) |
 | Package manager (in-OS) | PLANNED | host-side builders only |
 | Persistent writable SFS | IMPLEMENTED | writes survive reboot; `sfs_fsck` clean |
 | SFS journaling / crash consistency | PLANNED | no journal; an interrupted write can leave stale metadata |
@@ -389,7 +392,7 @@ writes no UART output. A Rust panic adds `panic at file:line` and
   upstream bug on 2026-11-18) plus the heavy GTK stack led to the Denial
   pivot below; the images and tooling stay in the tree, nothing develops.
 
-### Denial DE campaign (2026-11-19/20, active)
+### Denial DE campaign (2026-11-19/20, active; status updated 2026-12-09)
 
 - **Denial (denialwm/denial)**: Smithay-based Wayland compositor with an
   embedded Flutter shell (`deniald`). Image
@@ -561,16 +564,62 @@ contains the current test image.
 
 ## Next
 
-0. **Denial dispatch / first frame**: explain why deniald stops reading a
-   client after the registry handshake (epoll/eventfd level semantics are the
-   current suspects), then get the Flutter engine's frame clock to issue the
-   first atomic commit.
-1. **Route libinput events**: the udev backend now sees both devices; feed
-   `libinput_dispatch()` events into the compositor's seat instead of reading
-   evdev directly, and stage the `/usr/share/libinput` quirks data.
+0. **Denial lock-screen input**: the latest QEMU key/swipe probe changed no
+   pixels. Determine whether events reach the seat, then route
+   `libinput_dispatch()` events into the compositor seat; the udev backend sees
+   both devices. Stage `/usr/share/libinput` quirks data and reproduce unlock.
 2. **Y700 VM evidence**: the guest reaches `kernel_main` and its early
    console under crosvm + Gunyah. Next: stable FDT access, virtio-pci/ITS and
    virtio-blk under SFS before any display claim.
 3. **Network base maintenance**: keep-alive, TLS roots/RNG, TLS 1.2.
 4. **SFS crash consistency**: journal or copy-on-write metadata; persistence
    across reboot already works.
+
+
+## 2026-12-08 — crosvm/Gunyah (Lenovo Y700) bring-up status
+
+Canonical detail: `silver-kernel-hist/docs/denial-bringup-2026-12-08.md` and
+`silver-kernel-hist/docs/block-fix-2026-12-08.md`. This is the cross-project
+summary.
+
+### virtio-blk
+- `CNTFRQ_EL0` is **0 under Gunyah**. All deadline math must use
+  `timer::counter_hz()` (19.2 MHz fallback); reading the register directly
+  made every request time out on its first poll.
+- The used-ring index is **not reliably visible** to the guest. Completion is
+  the DMA'd per-descriptor-triplet status byte, polled with a 200 ms counter
+  deadline.
+- Per-poll `dc ivac` was removed (the shared guest-RAM blob is assumed
+  coherent); one data invalidate remains on successful reads.
+- Request errors **fail-stop**: an in-place device reset can block on an MMIO
+  read with IRQs disabled. The `DEVICE_LOCK` spin is bounded.
+- `MAX_SECTORS = 128` (64 KiB batching).
+
+### Denial on the Y700
+- `WerewolfOS.img` boots to `WEREWOLF: starting Denial session...` in seconds;
+  the kernel colour-bar test pattern is visible over VNC.
+- The Linux init image load then stalls intermittently, and some boots take an
+  EL1 instruction abort at `exception_vectors+0x200`
+  (ESR `0x8600000x`; one captured frame: task 2, SPSR EL1h with DAIF masked,
+  empty argv). This is not yet a userspace-only failure.
+- **No first Denial frame in the Y700 crosvm/Gunyah path.** QEMU has a
+  separate lock-screen capture (2026-12-09); the device init-load stall and
+  instruction abort remain unresolved.
+
+### Host safety
+- Do **not** read the crosvm guest memfd (`/proc/<pid>/fd/6`): every session
+  that did ended with a tablet hard reset.
+- One VM start per boot. Reboot to clear Gunyah label leaks, then
+  `insmod gunyah-kvcalloc-gki-6.1.ko` and `gunyah-host-share-gki-6.1.ko`,
+  `ulimit -l unlimited`, `DROIDVM_SHIM_PARCEL_MB=512`.
+- Never combine `--pmem` with `--block` on the same image.
+
+
+## 2026-12-09 — Denial QEMU evidence
+
+A fresh QEMU `-snapshot` run reaches Denial's lock screen and captures a
+1280x832 frame after `shell animation start`. Keyboard and tablet enumerate,
+but injected input caused no visible pixel change in this run. The verified
+milestone is the lock-screen frame; unlock and home screen remain open. See
+[DENIAL.md](DENIAL.md) and `build/denial/audit-20261209/` for the capture and
+serial log. This does not resolve the distinct crosvm/Gunyah init-load stall.

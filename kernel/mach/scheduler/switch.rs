@@ -8,9 +8,13 @@
 
 use super::*;
 pub fn start() -> ! {
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::disk_mark(0x40);
     #[cfg(feature = "crosvm-trace")]
     crate::ns16550::write_str("[st0]\r\n");
     let saved_daif = interrupts::save_and_disable_irq();
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::disk_mark(0x41);
     let manager = scheduler_manager().unwrap();
     let current_index = smp::current_index();
     #[cfg(feature = "crosvm-trace")]
@@ -24,6 +28,8 @@ pub fn start() -> ! {
         crate::ns16550::write_bytes(&text);
         crate::ns16550::write_str("]\r\n");
     }
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::disk_mark(0x42);
     let Some(first_task) = manager.tasks.get_mut(current_index) else {
         #[cfg(feature = "crosvm-trace")]
         crate::ns16550::write_str("[st2 nofirst]\r\n");
@@ -62,8 +68,14 @@ pub fn start() -> ! {
         *smp::this_cpu().fp.get() = first_fp;
     }
 
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::disk_mark(0x43);
     mmu::switch_address_space(first_task.ttbr0);
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::disk_mark(0x44);
 
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::disk_mark(0x45);
     unsafe {
         silver_context_switch(boot_context, first_context);
     }
@@ -354,6 +366,15 @@ pub fn schedule() {
     // pass (including a preemption right after the resume) starts from a
     // consistent cut. IRQs stay masked across the switch itself; the incoming
     // task re-enables them from its own saved state.
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    {
+        use core::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
+        static SWITCHES: AtomicU32 = AtomicU32::new(0);
+        let n = SWITCHES.fetch_add(1, AtomicOrdering::Relaxed);
+        if n < 6 {
+            crate::disk_mark(0x50 | ((next_id as u8) & 0x0f));
+        }
+    }
     SCHED_PASS_ACTIVE[pass_cpu].store(false, Ordering::Release);
     unsafe {
         silver_context_switch(current_context, &(*tasks.add(next_index)).context);

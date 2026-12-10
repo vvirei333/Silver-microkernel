@@ -9161,3 +9161,41 @@ Night session results, in order:
   updated; a page not yet faulted reads the backend on first touch. The
   write itself is a kernel copy racing user stores, so a concurrent store to
   the same byte has no atomicity guarantee beyond the version check.
+
+## crosvm/Gunyah Denial bring-up (2026-12-08)
+
+Full detail: `docs/denial-bringup-2026-12-08.md` and
+`docs/block-fix-2026-12-08.md`.
+
+### Landed
+- virtio-blk deadlines use `timer::counter_hz()`; `CNTFRQ_EL0` is 0 on
+  Gunyah and the direct read made every request time out immediately.
+- Completion is the per-triplet DMA status byte. `used.idx` is not reliably
+  visible and must not be waited on.
+- Request failures fail-stop; the in-place reset can block forever on MMIO
+  with IRQs disabled. The device-lock spin is bounded.
+- Per-poll `dc ivac` removed; one data invalidate remains on reads.
+- EL0 console writes go straight to the UART/fb log, not through the Howler
+  IPC mailbox (the mailbox made the caller yield when serial was slow).
+- `MAX_SECTORS = 128`; all three product images rebuild from clean sources.
+
+### Current blocker
+`WerewolfOS.img` reaches `WEREWOLF: starting Denial session...` and then
+stops while loading `/sbin/init`. Some boots take an EL1 instruction abort at
+`exception_vectors+0x200` (ESR `0x8600000x`; captured frame: task 2, SPSR
+EL1h + DAIF masked, empty argv). The VNC screen stays on the kernel colour
+bars. A kernel idle-loop dump of `/tmp/{openrc-sysinit,seatd,deniald}.log`
+never fired, which points at IRQs being masked / a kernel spin rather than
+deniald merely blocking in userspace.
+
+### Next
+1. Audit every `save_and_disable_irq` section that can block or yield (SFS
+   cache mutex, VFS mutex, block request).
+2. Add a heartbeat to the SILVERDB disk-mark ring from the idle task.
+3. On the next EL1 fault capture VBAR/TTBR1/SCTLR and `AT S1E1R` for ELR.
+
+### Host rules
+- Never read the crosvm guest memfd; it reset the tablet every time.
+- One VM start per boot; reboot to clear Gunyah label leaks, then insmod
+  `gunyah-kvcalloc-gki-6.1.ko` and `gunyah-host-share-gki-6.1.ko`.
+- Never combine `--pmem` with `--block`.

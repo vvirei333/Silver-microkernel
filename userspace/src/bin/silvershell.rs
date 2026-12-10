@@ -129,14 +129,17 @@ const HOWLER_REFRESH_TICKS: u64 = TICKS_PER_SECOND;
 #[link_section = ".text._start"]
 pub extern "C" fn _start(howler_id: u64) -> ! {
     syscall::print("\x1b[2J\x1b[H");
-    fastfetch();
-    syscall::register("howl");
-    syscall::print("\r\nhowl ready. Type 'help' for commands.\r\n");
+    // Autostart the graphical session before the text banner: the target UX
+    // is splash -> Denial, and `execute` blocks until the session exits, so
+    // nothing after it runs on a normal boot anyway.
     #[cfg(feature = "denial-autostart")]
     {
         syscall::print("WEREWOLF: starting Denial session...\r\n");
         execute("linuxrun /sfs/sbin/init");
     }
+    fastfetch();
+    syscall::register("howl");
+    syscall::print("\r\nhowl ready. Type 'help' for commands.\r\n");
     #[cfg(feature = "fog-drm-test")]
     if let Some(fd) = syscall::fs_open("/bin/drmkms", 0) {
         let _ = syscall::fs_close(fd);

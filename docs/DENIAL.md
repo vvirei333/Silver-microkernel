@@ -140,5 +140,59 @@ verified copy, but the ICU failure was the kernel mapping bug above.
 | Authentication | PAM/logind-absent fallbacks, lock screen |
 | Portals/services | portal IPC, notification server, settings |
 
-These run as part of deniald; WerewolfOS treats Denial exactly like any
-other Linux desktop stack — no special kernel knowledge.
+These run as part of deniald; WerewolfOS treats Denial as a regular Linux desktop stack.
+
+## 2026-12-08 — crosvm/Gunyah (Lenovo Y700) bring-up status
+
+Canonical detail: `silver-kernel-hist/docs/denial-bringup-2026-12-08.md` and
+`silver-kernel-hist/docs/block-fix-2026-12-08.md`. This is the cross-project
+summary.
+
+### virtio-blk
+- `CNTFRQ_EL0` is **0 under Gunyah**. All deadline math must use
+  `timer::counter_hz()` (19.2 MHz fallback); reading the register directly
+  made every request time out on its first poll.
+- The used-ring index is **not reliably visible** to the guest. Completion is
+  the DMA'd per-descriptor-triplet status byte, polled with a 200 ms counter
+  deadline.
+- Per-poll `dc ivac` was removed (the shared guest-RAM blob is assumed
+  coherent); one data invalidate remains on successful reads.
+- Request errors **fail-stop**: an in-place device reset can block on an MMIO
+  read with IRQs disabled. The `DEVICE_LOCK` spin is bounded.
+- `MAX_SECTORS = 128` (64 KiB batching).
+
+### Denial on the Y700
+- `WerewolfOS.img` boots to `WEREWOLF: starting Denial session...` in seconds;
+  the kernel colour-bar test pattern is visible over VNC.
+- The Linux init image load then stalls intermittently, and some boots take an
+  EL1 instruction abort at `exception_vectors+0x200`
+  (ESR `0x8600000x`; one captured frame: task 2, SPSR EL1h with DAIF masked,
+  empty argv). This is not yet a userspace-only failure.
+- **No first Denial frame in the Y700 crosvm/Gunyah path.** QEMU has a
+  separate lock-screen capture (2026-12-09); the device init-load stall and
+  instruction abort remain unresolved.
+
+### Host safety
+- Do **not** read the crosvm guest memfd (`/proc/<pid>/fd/6`): every session
+  that did ended with a tablet hard reset.
+- One VM start per boot. Reboot to clear Gunyah label leaks, then
+  `insmod gunyah-kvcalloc-gki-6.1.ko` and `gunyah-host-share-gki-6.1.ko`,
+  `ulimit -l unlimited`, `DROIDVM_SHIM_PARCEL_MB=512`.
+- Never combine `--pmem` with `--block` on the same image.
+
+
+## 2026-12-09 — QEMU first-frame recheck
+
+A fresh `-snapshot` run reached `shell animation start` and produced the
+1280x832 Denial lock screen (`Welcome back / enter your password to unlock`).
+The frame contains visible rendered content and confirms Flutter/Denial
+scanout in QEMU. The bundled keyboard and tablet devices enumerated, but the
+probe's injected key and upward swipe changed no pixels in this run. Input is
+therefore **not confirmed by this recheck**; earlier successful input evidence
+above remains a separate run and must not be conflated with this capture.
+
+The artifact and serial log are retained under
+`build/denial/audit-20261209/`. This proves a lock-screen frame only: password
+entry, unlock, and the post-unlock home screen remain unverified. It is a QEMU
+result, not a physical Y700 result; the crosvm/Gunyah init-load stall remains
+separate and unresolved.

@@ -58,8 +58,10 @@ pub fn write_byte(byte: u8) {
         return;
     }
     let base = crate::memory::phys_to_virt(BASE_PA.load(Ordering::Relaxed) as usize);
-    // Bounded wait: a dead emulator must not hang the console forever.
-    for _ in 0..100 {
+    // Bounded wait: a dead emulator must not hang the console forever, but
+    // 100 polls is too short for a busy host backend and silently drops most
+    // of a boot log. 10k keeps the console lossless in practice.
+    for _ in 0..10_000 {
         if read(base, LSR) & LSR_THRE != 0 {
             break;
         }

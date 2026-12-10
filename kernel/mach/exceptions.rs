@@ -351,6 +351,19 @@ fn dump_user_frame(frame: *mut u64, esr: u64, elr: u64, far: u64) {
 
 #[no_mangle]
 pub extern "C" fn silver_handle_exception(kind: u64, esr: u64, elr: u64, far: u64) -> ! {
+    // Stop a nested-fault storm: the first report is the only useful one, and
+    // an exception taken again while printing would bury it.
+    #[cfg(feature = "crosvm")]
+    {
+        static ONCE: core::sync::atomic::AtomicBool =
+            core::sync::atomic::AtomicBool::new(false);
+        unsafe { core::arch::asm!("msr daifset, #2", options(nostack)) };
+        if ONCE.swap(true, core::sync::atomic::Ordering::AcqRel) {
+            loop {
+                unsafe { core::arch::asm!("wfe", options(nomem, nostack)) };
+            }
+        }
+    }
     // EL1 / kernel path: a fault from EL1 (or a boot/allocator/IRQ failure
     // reported through a synthetic kind) cannot be resumed without risking
     // kernel state. The panic module owns the banner, the code mapping, the
@@ -377,6 +390,44 @@ pub extern "C" fn silver_handle_exception(kind: u64, esr: u64, elr: u64, far: u6
         hx(elr);
         crate::ns16550::write_str(" far=");
         hx(far);
+        crate::ns16550::write_str("\r\n");
+        let spsr: u64;
+        let sp_el0: u64;
+        unsafe {
+            core::arch::asm!("mrs {}, spsr_el1", out(reg) spsr, options(nomem, nostack));
+            core::arch::asm!("mrs {}, sp_el0", out(reg) sp_el0, options(nomem, nostack));
+        }
+        crate::ns16550::write_str("EXC task=");
+        hx(crate::scheduler::current_task_id());
+        crate::ns16550::write_str(" spsr=");
+        hx(spsr);
+        crate::ns16550::write_str(" sp_el0=");
+        hx(sp_el0);
+        let vbar: u64;
+        let ttbr1: u64;
+        let sctlr: u64;
+        unsafe {
+            core::arch::asm!("mrs {}, vbar_el1", out(reg) vbar, options(nomem, nostack));
+            core::arch::asm!("mrs {}, ttbr1_el1", out(reg) ttbr1, options(nomem, nostack));
+            core::arch::asm!("mrs {}, sctlr_el1", out(reg) sctlr, options(nomem, nostack));
+        }
+        crate::ns16550::write_str("EXC vbar=");
+        hx(vbar);
+        crate::ns16550::write_str(" ttbr1=");
+        hx(ttbr1);
+        crate::ns16550::write_str(" sctlr=");
+        hx(sctlr);
+        crate::ns16550::write_str("\r\n");
+        let par: u64;
+        unsafe {
+            core::arch::asm!("at s1e1r, {a}", "isb", "mrs {p}, par_el1", a = in(reg) elr, p = out(reg) par, options(nostack));
+        }
+        crate::ns16550::write_str("EXC at_elr par=");
+        hx(par);
+        crate::ns16550::write_str("\r\nEXC argv=");
+        let mut argv = [0_u8; 64];
+        let n = crate::scheduler::current_task_argv_prefix(&mut argv);
+        crate::ns16550::write_bytes(&argv[..n]);
         crate::ns16550::write_str("\r\n");
     }
     let (code, name) = crate::panic::code_for_kind(kind);

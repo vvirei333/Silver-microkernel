@@ -232,5 +232,6 @@ mod asm;
 pub(super) mod console;
 pub(super) mod interrupts;
 pub(super) mod mem;
+pub(super) mod recovery;
 pub(super) mod selftest;
 pub(super) mod start;

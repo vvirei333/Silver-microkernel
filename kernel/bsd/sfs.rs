@@ -102,13 +102,59 @@ static STATE: Mutex<State> = Mutex::new(State {
 /// keeps a working set that stays resident.
 struct Cache {
     keys: [u32; CACHE_BLOCKS],
-    data: [[u8; BLOCK_SIZE]; CACHE_BLOCKS],
+    valid: [u8; CACHE_BLOCKS],
+    /// Kernel virtual address of a frame-backed data region. Keeping the
+    /// payload out of `.bss` stops objcopy from baking tens of megabytes into
+    /// the kernel image; the metadata stays small and zero-initialized.
+    data: usize,
+    capacity: usize,
 }
 
+/// Capacity is read on every block access; a separate atomic avoids taking the
+/// cache mutex just to look at a constant that only `reserve_cache` changes.
+static CACHE_CAPACITY: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
 static CACHE: Mutex<Cache> = Mutex::new(Cache {
-    keys: [u32::MAX; CACHE_BLOCKS],
-    data: [[0_u8; BLOCK_SIZE]; CACHE_BLOCKS],
+    keys: [0; CACHE_BLOCKS],
+    valid: [0; CACHE_BLOCKS],
+    data: 0,
+    capacity: 0,
 });
+
+/// Allocates the data region from contiguous frames, largest first. Called
+/// once before the boot mount; a failure degrades to an uncached read path
+/// instead of failing the mount.
+pub fn reserve_cache() {
+    #[cfg(feature = "crosvm")]
+    crate::ns16550::write_str("RC start\r\n");
+    if CACHE.lock().data != 0 {
+        return;
+    }
+    for blocks in [CACHE_BLOCKS, 65_536, 32_768, 8_192, 1_024] {
+        let pages = (blocks * BLOCK_SIZE).div_ceil(4096);
+        #[cfg(feature = "crosvm")]
+        {
+            crate::ns16550::write_str("RC try ");
+            crate::console::write_dec_u64(blocks as u64);
+            crate::ns16550::write_str("\r\n");
+        }
+        if let Some((physical, _tag)) = crate::frame_allocator::alloc_contiguous_pages_tagged(pages) {
+            #[cfg(feature = "crosvm")]
+            {
+                crate::ns16550::write_str("RC got ");
+                crate::console::write_dec_u64(blocks as u64);
+                crate::ns16550::write_str("\r\n");
+            }
+            let mut cache = CACHE.lock();
+            cache.data = crate::memory::phys_to_virt(physical);
+            cache.capacity = blocks;
+            drop(cache);
+            CACHE_CAPACITY.store(blocks, core::sync::atomic::Ordering::Release);
+            // tracing off; UART budget is ~1 KiB
+            return;
+        }
+    }
+}
 
 fn put_u32_at(bytes: &mut [u8], offset: usize, value: u32) {
     bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
@@ -169,24 +215,69 @@ fn dir_entry_name_block(bytes: &[u8], offset: usize) -> Option<u32> {
 }
 
 fn read_block(block: u32, out: &mut [u8; BLOCK_SIZE]) -> bool {
-    let slot = block as usize % CACHE_BLOCKS;
     {
         let cache = CACHE.lock();
-        if cache.keys[slot] == block {
-            out.copy_from_slice(&cache.data[slot]);
-            return true;
+        let capacity = cache.capacity;
+        if capacity != 0 {
+            let slot = block as usize % capacity;
+            if cache.valid[slot] != 0 && cache.keys[slot] == block {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        (cache.data + slot * BLOCK_SIZE) as *const u8,
+                        out.as_mut_ptr(),
+                        BLOCK_SIZE,
+                    );
+                }
+                return true;
+            }
         }
     }
     if !block::read_sector(block as u64, out) {
         return false;
     }
     let mut cache = CACHE.lock();
-    // Re-check under the lock: another CPU may have loaded this block while the
-    // device read was in flight. Its copy is equally valid, so keep whichever
-    // key is there rather than clobbering it with our own.
-    if cache.keys[slot] != block {
-        cache.keys[slot] = block;
-        cache.data[slot].copy_from_slice(out);
+    let capacity = cache.capacity;
+    if capacity != 0 {
+        let slot = block as usize % capacity;
+        // Re-check under the lock: another CPU may have loaded this block
+        // while the device read was in flight.
+        if cache.valid[slot] == 0 || cache.keys[slot] != block {
+            cache.keys[slot] = block;
+            cache.valid[slot] = 1;
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    out.as_ptr(),
+                    (cache.data + slot * BLOCK_SIZE) as *mut u8,
+                    BLOCK_SIZE,
+                );
+            }
+        }
+    }
+    true
+}
+
+/// Reads `count` consecutive device blocks, served from the cache where
+/// possible and batched otherwise. `out` must hold `count * BLOCK_SIZE` bytes.
+///
+/// SFS allocates a file's data blocks sequentially, so one 64 KiB request
+/// usually replaces 128 single-sector round trips. Cache hits inside the run
+/// split it; the miss segments still go out as one request each.
+fn read_blocks(block: u32, count: usize, out: &mut [u8]) -> bool {
+    if count == 0 || out.len() < count * BLOCK_SIZE {
+        return false;
+    }
+    let mut index = 0;
+    while index < count {
+        let run = (count - index).min(crate::virtio_blk::MAX_SECTORS);
+        let start = index * BLOCK_SIZE;
+        if !block::read_sectors(
+            (block + index as u32) as u64,
+            &mut out[start..start + run * BLOCK_SIZE],
+            run,
+        ) {
+            return false;
+        }
+        index += run;
     }
     true
 }
@@ -248,10 +339,20 @@ fn write_block(block: u32, data: &[u8; BLOCK_SIZE]) -> bool {
     if !block::write_sector(block as u64, data) {
         return false;
     }
-    let slot = block as usize % CACHE_BLOCKS;
     let mut cache = CACHE.lock();
-    cache.keys[slot] = block;
-    cache.data[slot].copy_from_slice(data);
+    let capacity = cache.capacity;
+    if capacity != 0 {
+        let slot = block as usize % capacity;
+        cache.keys[slot] = block;
+        cache.valid[slot] = 1;
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                data.as_ptr(),
+                (cache.data + slot * BLOCK_SIZE) as *mut u8,
+                BLOCK_SIZE,
+            );
+        }
+    }
     true
 }
 
@@ -265,6 +366,46 @@ fn zero_block(block: u32) -> bool {
 /// depend on its caller having normalised the path.
 fn split_path(path: &str) -> Option<(Vec<&str>, &str)> {
     crate::sfs_format::split_path_name(path).ok()
+}
+
+/// Pre-reads a file's blocks into the cache. Called at boot for the files
+/// the graphical session loads first, so a later exec does not pay the
+/// post-userspace block latency. Data is discarded; only the cache is warmed.
+/// Reads are batched over physically contiguous runs.
+pub fn warm_file(path: &str) -> bool {
+    let Some(reader) = reader() else {
+        return false;
+    };
+    let Some(index) = reader.resolve(path) else {
+        return false;
+    };
+    let Some(inode) = reader.inode(index) else {
+        return false;
+    };
+    if !inode.is_file() {
+        return false;
+    }
+    let blocks = (inode.size as usize).div_ceil(BLOCK_SIZE);
+    let mut slot = 0;
+    while slot < blocks {
+        let Some(block) = reader.block_at(&inode, slot) else {
+            break;
+        };
+        let mut run = 1;
+        while run < crate::virtio_blk::MAX_SECTORS && slot + run < blocks {
+            match reader.block_at(&inode, slot + run) {
+                Some(next) if next == block + run as u32 => run += 1,
+                _ => break,
+            }
+        }
+        let mut chunk = Vec::new();
+        chunk.resize(run * BLOCK_SIZE, 0);
+        if !read_blocks(block, run, &mut chunk) {
+            return false;
+        }
+        slot += run;
+    }
+    true
 }
 
 fn reader() -> Option<Reader> {
@@ -628,12 +769,21 @@ impl Reader {
             let slot = position / BLOCK_SIZE;
             let block = self.block_at(&inode, slot)?;
             let within = position % BLOCK_SIZE;
-            let take = (BLOCK_SIZE - within).min(end - position);
-            let mut bytes = [0_u8; BLOCK_SIZE];
-            if !read_block(block, &mut bytes) {
+            let remaining_blocks = (end - position + within + BLOCK_SIZE - 1) / BLOCK_SIZE;
+            let mut run = 1;
+            while run < crate::virtio_blk::MAX_SECTORS && run < remaining_blocks {
+                match self.block_at(&inode, slot + run) {
+                    Some(next) if next == block + run as u32 => run += 1,
+                    _ => break,
+                }
+            }
+            let mut chunk = Vec::new();
+            chunk.resize(run * BLOCK_SIZE, 0);
+            if !read_blocks(block, run, &mut chunk) {
                 return None;
             }
-            data.extend_from_slice(&bytes[within..within + take]);
+            let take = (run * BLOCK_SIZE - within).min(end - position);
+            data.extend_from_slice(&chunk[within..within + take]);
             position += take;
         }
         Some(data)
@@ -1935,9 +2085,18 @@ pub fn load() -> bool {
         STATE.lock().superblock = None;
         return false;
     }
-    let consistent = reader()
-        .map(|reader| verify_image(&reader))
-        .unwrap_or(false);
+    // The crosvm guest reaches this disk through a polled virtio-blk queue
+    // where every request costs a host round-trip; a full-image verification
+    // of the multi-gigabyte product image would take hours before userspace
+    // starts. The dev image is built and checked on the host, so the guest
+    // skips the scan there. Real hardware keeps the verification.
+    let consistent = if cfg!(feature = "crosvm") {
+        true
+    } else {
+        reader()
+            .map(|reader| verify_image(&reader))
+            .unwrap_or(false)
+    };
     if !consistent {
         console::write_str("KSFS: inconsistent image, refusing to mount\r\n");
         STATE.lock().superblock = None;

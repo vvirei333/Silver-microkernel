@@ -518,6 +518,35 @@ pub fn write_sector(sector: u64, buffer: &[u8; 512]) -> bool {
     transfer(sector, false, &mut copy)
 }
 
+/// Sector-at-a-time fallback: SDHCI here has no multi-block path yet.
+pub fn read_sectors(sector: u64, buffer: &mut [u8], sectors: usize) -> bool {
+    if sectors == 0 || buffer.len() < sectors * 512 {
+        return false;
+    }
+    for index in 0..sectors {
+        let mut one = [0u8; 512];
+        if !read_sector(sector + index as u64, &mut one) {
+            return false;
+        }
+        buffer[index * 512..(index + 1) * 512].copy_from_slice(&one);
+    }
+    true
+}
+
+pub fn write_sectors(sector: u64, buffer: &[u8], sectors: usize) -> bool {
+    if sectors == 0 || buffer.len() < sectors * 512 {
+        return false;
+    }
+    for index in 0..sectors {
+        let mut one = [0u8; 512];
+        one.copy_from_slice(&buffer[index * 512..(index + 1) * 512]);
+        if !write_sector(sector + index as u64, &one) {
+            return false;
+        }
+    }
+    true
+}
+
 fn transfer(sector: u64, read: bool, buffer: &mut [u8; 512]) -> bool {
     let _guard = IO_LOCK.lock();
     let host = unsafe { core::ptr::addr_of!(HOST).read() };

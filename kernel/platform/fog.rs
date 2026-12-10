@@ -226,13 +226,28 @@ pub fn probe(params: &BootParams) -> FogInfo {
     mark(b'a');
     #[cfg(feature = "crosvm")]
     {
-        // Copy the live tree before parsing: the shim can still write that
-        // page while the payload runs, and a torn read here parks the kernel
-        // before the console exists.
-        if let Some(first) = Fdt::new(data) {
-            let size = first.total_size().min(data.len());
-            cache_dtb(&data[..size]);
+        // Snapshot the live tree unconditionally, before any validation: the
+        // shim can still be writing (or may later unmap) its 6 MiB window at
+        // 0x80200000, and this parse runs uncached before `mmu::init`. Gating
+        // the copy on `Fdt::new(live)` used to skip it whenever the header was
+        // mid-write, leaving every later read pointed at the volatile window.
+        let size = (params.dtb_size as usize).min(DTB_COPY_CAPACITY);
+        if size != 0 {
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    data.as_ptr(),
+                    core::ptr::addr_of_mut!(DTB_COPY) as *mut u8,
+                    size,
+                );
+            }
+            DTB_COPY_LEN.store(size, core::sync::atomic::Ordering::Release);
         }
+        // The tree is now in .bss; turn on the caches before parsing. The
+        // copy above deliberately ran uncached (coherent with the shim's
+        // window), but the walk over thousands of bytes without an I/D cache
+        // is both slow and a fault-magnet. `mmu::init` re-runs this later;
+        // the second pass is idempotent.
+        let _ = crate::cache::init_boot();
     }
     #[cfg(feature = "crosvm")]
     let data = dtb_slice(params).unwrap_or(data);
@@ -295,7 +310,6 @@ pub fn probe(params: &BootParams) -> FogInfo {
         &mut result.compatible_all_len,
         all_compatible,
     );
-
     // The node scan is authoritative for both the base and the programming
     // model. `stdout-path` is logged by platform tooling but is not trusted
     // over a real UART node: an alias or a stale path must not select an

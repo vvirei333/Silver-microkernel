@@ -830,7 +830,13 @@ fn sys_spawn_path(path_ptr: u64) -> u64 {
             Ok(image) => image,
             Err(_) => return SYSCALL_ERROR,
         };
+        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+        crate::ns16550::write_str("[spF]\r\n");
+        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+        crate::trace_mark(0x52);
         let policy = bundle_policy(&cwd, path);
+        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+        crate::ns16550::write_str("[spG]\r\n");
         // Integrity first, then authenticity. A keyed build requires both;
         // an unkeyed build accepts integrity-only bundles but refuses any
         // manifest that claims a signature it cannot check.
@@ -851,15 +857,29 @@ fn sys_spawn_path(path_ptr: u64) -> u64 {
 /// Loads and runs a foreign (Linux ABI) ELF from the filesystem.
 #[cfg(feature = "linux-abi")]
 fn sys_spawn_linux_path(path_ptr: u64) -> u64 {
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::trace_mark(0x50);
+    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+    crate::disk_mark(0xa0);
+    #[cfg(feature = "crosvm-trace")]
+    crate::ns16550::write_str("[spawn]A\r\n");
     if path_calls_denied() {
         return SYSCALL_ERROR;
     }
     let cwd = scheduler::current_task_cwd();
     with_path(path_ptr, |path| {
+        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+        crate::trace_mark(0x51);
+        #[cfg(feature = "crosvm-trace")]
+        crate::ns16550::write_str("[spawn]D\r\n");
         let length = match vfs::file_len(&cwd, path) {
             Ok(length) if length <= LINUX_EXEC_LIMIT => length,
             _ => return SYSCALL_ERROR,
         };
+        #[cfg(feature = "crosvm-trace")]
+        crate::ns16550::write_str("[spawn]E\r\n");
+        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+        crate::disk_mark(0xa1);
         // The same bundle policy applies. A plain ELF has no digest, so its
         // bytes never need to be materialised; only a manifest that actually
         // claims a digest makes us read the file for verification.
@@ -888,17 +908,37 @@ fn sys_spawn_linux_path(path_ptr: u64) -> u64 {
         if verdict.is_err() {
             return SYSCALL_ERROR;
         }
+        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+        crate::disk_mark(0xa2);
+        #[cfg(feature = "crosvm-trace")]
+        crate::ns16550::write_str("[spawn]G\r\n");
+        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+        crate::trace_mark(0x53);
         let image = match crate::linux_elf::load_linux_program_path(&cwd, path, LINUX_EXEC_LIMIT) {
-            Ok(image) => image,
+            Ok(image) => {
+                #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+                crate::trace_mark(0x54);
+                image
+            }
             Err(error) => {
+                #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+                crate::trace_mark(0x55);
+                #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+                crate::disk_mark(0xa4);
                 crate::console::write_str("LINUX: cannot load ");
                 crate::console::write_str(path);
                 crate::console::write_str(": ");
                 crate::console::write_str(crate::linux_elf::error_name(error));
                 crate::console::write_str("\r\n");
+                #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+                crate::ns16550::write_str("[P4ERR]\r\n");
                 return SYSCALL_ERROR;
             }
         };
+        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+        crate::disk_mark(0xa3);
+        #[cfg(feature = "crosvm-trace")]
+        crate::ns16550::write_str("[spawn]H\r\n");
         let argv = vec![path.as_bytes().to_vec()];
         let envp = vec![
             b"PATH=/bin:/sbin:/usr/bin:/usr/sbin".to_vec(),
@@ -930,6 +970,8 @@ fn sys_spawn_linux_path(path_ptr: u64) -> u64 {
             // otherwise starve each other and the Init reply is never read.
             b"ASYNC_GLOBAL_EXECUTOR_THREADS=4".to_vec(),
         ];
+        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
+        crate::trace_mark(0x56);
         scheduler::spawn_linux_elf_with_args(
             image,
             policy.write_prefix,
@@ -1576,37 +1618,12 @@ fn write_console_bytes(bytes: &[u8]) {
 
 #[cfg(not(feature = "demo-tasks"))]
 fn write_console_bytes(bytes: &[u8]) {
-    const IPC_OUTPUT: u8 = 1;
-    const DATA_CAPACITY: usize = ipc::PAYLOAD_SIZE - 2;
-
-    // Console output is drained by whichever task currently owns PL011's
-    // interrupt (Howler). Its task ID depends on spawn order, so it must never
-    // be hardcoded: another task reusing that ID would swallow the output.
-    // Before Howler binds INTID 33 the kernel writes to PL011 directly.
-    let Some(sink) = scheduler::console_sink_task() else {
-        console::write_bytes_unlogged(bytes);
-        return;
-    };
-
-    for chunk in bytes.chunks(DATA_CAPACITY) {
-        let mut message = ipc::Message {
-            sender: scheduler::current_task_id(),
-            payload: [0; ipc::PAYLOAD_SIZE],
-        };
-        message.payload[0] = IPC_OUTPUT;
-        message.payload[1] = chunk.len() as u8;
-        message.payload[2..2 + chunk.len()].copy_from_slice(chunk);
-        match ipc::try_send(sink, message) {
-            Ok(()) => {
-                // TX IPC and hardware RX share Howler's event wait. Yield so a
-                // burst of small print calls cannot fill the bounded mailbox.
-                scheduler::notify_bound_task(sink);
-                scheduler::yield_current();
-            }
-            Err(ipc::SendError::TargetDead) => console::write_bytes_unlogged(chunk),
-            Err(ipc::SendError::QueueFull) => return,
-        }
-    }
+    // Write straight to the bound UART/fb log. Routing EL0 output through the
+    // Howler IPC sink made the caller yield to the sink task; when the host
+    // serial backend slowed down, a task could sit in the console path and
+    // starve the rest of the session. The UART write itself is bounded and
+    // drops bytes instead of blocking, which is the right trade for a console.
+    console::write_bytes_unlogged(bytes);
 }
 
 fn sys_send(target: u64, message_ptr: u64) -> u64 {

@@ -594,6 +594,14 @@ unsafe fn device(index: usize) -> Option<&'static mut Device> {
 /// each. A missing device is not a boot failure; the matching
 /// `/dev/input/eventN` then simply does not exist.
 pub fn init() -> bool {
+    // crosvm exposes virtio-input on its own ECAM (0x0001_0000) with
+    // firmware-assigned BAR0s; this driver still scans the QEMU high ECAM
+    // across all 256 buses, which is not mapped under Gunyah. Input is not
+    // needed to bring up the display, so skip it there until the crosvm BAR
+    // path is wired (keyboard/tablet can be added later).
+    if cfg!(feature = "crosvm") {
+        return false;
+    }
     let mut found = 0;
     'scan: for bus in 0..=u8::MAX {
         for device_number in 0..32u8 {
