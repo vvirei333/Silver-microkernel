@@ -111,6 +111,11 @@ pub fn execute(command: &str) {
         run_linux_alias(name);
         return;
     }
+    #[cfg(feature = "linux-abi")]
+    if let Some(rest) = command.strip_prefix("linuxrun ") {
+        run_linux_command(rest.trim());
+        return;
+    }
 
     let mut words = command.split_whitespace();
     match words.next() {

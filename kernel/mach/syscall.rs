@@ -107,6 +107,10 @@ pub const SYS_CAP_RIGHTS_GET: u64 = 108;
 /// Spawns a dynamically loaded ELF with the AArch64 **Linux** syscall
 /// personality (`x8` = Linux syscall number) instead of the Silver table.
 pub const SYS_SPAWN_LINUX_PATH: u64 = 98;
+/// `SYS_SPAWN_LINUX_ARGS(path, packed_args, len)`: like the path call, with
+/// extra argv entries (NUL-separated) so tools such as `service list` receive
+/// their subcommand instead of only argv[0].
+pub const SYS_SPAWN_LINUX_ARGS: u64 = 116;
 pub const SYS_MMAP: u64 = 72;
 pub const SYS_MUNMAP: u64 = 73;
 pub const SYS_MOUNT: u64 = 80;
@@ -545,6 +549,7 @@ fn dispatch_for_personality(frame: &mut [u64; FRAME_QUADWORDS], number: u64) -> 
         SYS_SPAWN_PATH => sys_spawn_path(frame[0]),
         #[cfg(feature = "linux-abi")]
         SYS_SPAWN_LINUX_PATH => sys_spawn_linux_path(frame[0]),
+        SYS_SPAWN_LINUX_ARGS => sys_spawn_linux_args(frame[0], frame[1], frame[2]),
         SYS_POWER_OFF => sys_power_off(),
         SYS_POWER_RESET => sys_power_reset(),
         SYS_MMAP => scheduler::mmap_anonymous(frame[1] as usize, frame[2])
@@ -802,6 +807,28 @@ fn sys_spawn_path(path_ptr: u64) -> u64 {
 /// Loads and runs a foreign (Linux ABI) ELF from the filesystem.
 #[cfg(feature = "linux-abi")]
 fn sys_spawn_linux_path(path_ptr: u64) -> u64 {
+    spawn_linux_argv(path_ptr, &[])
+}
+
+fn sys_spawn_linux_args(path_ptr: u64, args_ptr: u64, args_len: u64) -> u64 {
+    if args_len as usize > 1024 {
+        return SYSCALL_ERROR;
+    }
+    let mut packed = vec![0_u8; args_len as usize];
+    if args_len != 0 && crate::user_memory::copy_from_user(args_ptr, &mut packed).is_err() {
+        return SYSCALL_ERROR;
+    }
+    let mut extra: Vec<Vec<u8>> = Vec::new();
+    for word in packed.split(|byte| *byte == 0) {
+        if word.is_empty() {
+            continue;
+        }
+        extra.push(word.to_vec());
+    }
+    spawn_linux_argv(path_ptr, &extra)
+}
+
+fn spawn_linux_argv(path_ptr: u64, extra: &[Vec<u8>]) -> u64 {
     if path_calls_denied() {
         return SYSCALL_ERROR;
     }
@@ -848,7 +875,8 @@ fn sys_spawn_linux_path(path_ptr: u64) -> u64 {
                 return SYSCALL_ERROR;
             }
         };
-        let argv = vec![path.as_bytes().to_vec()];
+        let mut argv = vec![path.as_bytes().to_vec()];
+        argv.extend(extra.iter().cloned());
         let envp = vec![
             b"PATH=/bin:/sbin:/usr/bin:/usr/sbin".to_vec(),
             b"HOME=/".to_vec(),
@@ -869,7 +897,7 @@ fn sys_spawn_linux_path(path_ptr: u64) -> u64 {
             // Android's property area is created by init, which this image
             // does not run yet. The bionic probe preloads a tiny shim so
             // libbinder's servicemanager waits return instead of spinning.
-            b"LD_PRELOAD=/system/lib64/libsilverprop.so".to_vec(),
+            b"LD_PRELOAD=/system/lib64/libsilverprop.so:/system/lib64/libsilverboot.so".to_vec(),
             // gdk-pixbuf on Arch is built against glycin; its loaders live
             // under the SFS root, and bubblewrap is unavailable here.
             b"GLYCIN_DATA_DIR=/sfs/share".to_vec(),

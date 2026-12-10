@@ -151,12 +151,12 @@ pub const TF_CLEAR_BUF: u32 = 0x20;
 ///
 /// ```text
 ///  0 target (u64: handle in the low word, or local ptr)
-///  8 cookie          u32
-/// 12 code            u32
-/// 16 flags           u32
-/// 20 sender_pid      u32
-/// 24 sender_euid     u32
-/// 32 data_size       u64   (4 bytes of padding at 28)
+///  8 cookie          u64
+/// 16 code            u32
+/// 20 flags           u32
+/// 24 sender_pid      i32
+/// 28 sender_euid     u32
+/// 32 data_size       u64
 /// 40 offsets_size    u64
 /// 48 data.buffer     u64
 /// 56 data.offsets    u64
@@ -164,7 +164,7 @@ pub const TF_CLEAR_BUF: u32 = 0x20;
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct TransactionData {
     pub target: u64,
-    pub cookie: u32,
+    pub cookie: u64,
     pub code: u32,
     pub flags: u32,
     pub sender_pid: i32,
@@ -194,11 +194,11 @@ impl TransactionData {
     pub fn encode(self) -> [u8; Self::LEN] {
         let mut out = [0_u8; Self::LEN];
         out[0..8].copy_from_slice(&self.target.to_le_bytes());
-        out[8..12].copy_from_slice(&self.cookie.to_le_bytes());
-        out[12..16].copy_from_slice(&self.code.to_le_bytes());
-        out[16..20].copy_from_slice(&self.flags.to_le_bytes());
-        out[20..24].copy_from_slice(&self.sender_pid.to_le_bytes());
-        out[24..28].copy_from_slice(&self.sender_euid.to_le_bytes());
+        out[8..16].copy_from_slice(&self.cookie.to_le_bytes());
+        out[16..20].copy_from_slice(&self.code.to_le_bytes());
+        out[20..24].copy_from_slice(&self.flags.to_le_bytes());
+        out[24..28].copy_from_slice(&self.sender_pid.to_le_bytes());
+        out[28..32].copy_from_slice(&self.sender_euid.to_le_bytes());
         out[32..40].copy_from_slice(&self.data_size.to_le_bytes());
         out[40..48].copy_from_slice(&self.offsets_size.to_le_bytes());
         out[48..56].copy_from_slice(&self.data_buffer.to_le_bytes());
@@ -214,11 +214,11 @@ impl TransactionData {
         let u64_at = |at: usize| u64::from_le_bytes(input[at..at + 8].try_into().unwrap());
         Some(Self {
             target: u64_at(0),
-            cookie: u32_at(8),
-            code: u32_at(12),
-            flags: u32_at(16),
-            sender_pid: u32_at(20) as i32,
-            sender_euid: u32_at(24),
+            cookie: u64_at(8),
+            code: u32_at(16),
+            flags: u32_at(20),
+            sender_pid: u32_at(24) as i32,
+            sender_euid: u32_at(28),
             data_size: u64_at(32),
             offsets_size: u64_at(40),
             data_buffer: u64_at(48),

@@ -216,6 +216,27 @@ socket and becomes the kernel context manager), or (b) an EL0 bridge speaks the
 RPC binder protocol at `/dev/socket/rpc_servicemanager` and forwards to
 `binderd`.
 
+### Kernel binder transport from real libbinder
+
+The GSI's libbinder now opens `/dev/binder` instead of falling back to the
+Android 16 RPC servicemanager. Two kernel details made that possible:
+
+- `faccessat("/dev/binder")` must report the driver present; libbinder probes
+  it with `access()` before opening. Synthetic device nodes now include the
+  binder family.
+- The binder fd is mmap-able and the transaction buffers are materialised by
+  the bridge: the write buffer's `data.ptr.buffer` parcel is inlined for the
+  broker's parser, and each reply's `data.ptr.buffer` is rewritten to point at
+  its copy inside the caller's read buffer. The uapi `binder_transaction_data`
+  layout now matches the real 64-bit ABI (64-bit cookie, code at 16).
+
+`service list` runs the whole runtime, performs real `BINDER_WRITE_READ`
+transactions against `binderd`, prints `Found 0 services:`, and exits 0. The
+external `/bin/linux-binder` probe still reports `BINDER BRIDGE PASS`. The
+remaining gap is that the unified backend's `listServices` returns an empty
+list without issuing the transaction — `getContextObject(0)`/the backend
+wrapper is the next thing to verify.
+
 ### EL0 broker (`binderd`)
 
 `binderd` is an ordinary supervised EL0 service. It registers as
