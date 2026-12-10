@@ -184,6 +184,13 @@ probe is linked at `0x4000_0000` because slot 0 carries the kernel's MMIO
 identity mapping, so a Linux ELF at `0x0040_0000` cannot be installed there.
 The full path reports `BINDER BRIDGE PASS` inside the Gunyah VM without a disk.
 
+### bionic runtime (`bionic-probe`)
+
+`scripts/stage-bionic.sh` pulls `linker64`, `service` and the library closure
+into `build/bionic`; the opt-in `bionic-probe` feature seeds them under
+`/system`. The linker currently starts and passes RELRO, then fails to map
+`libc.so` because `mmap` lacks MAP_FIXED file-backed segments.
+
 ### EL0 broker (`binderd`)
 
 `binderd` is an ordinary supervised EL0 service. It registers as

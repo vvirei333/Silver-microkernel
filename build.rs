@@ -115,6 +115,10 @@ fn main() {
         .expect("failed to invoke userspace cargo build");
     assert!(status.success(), "userspace ELF build failed");
 
+    if env::var_os("CARGO_FEATURE_BINDER_PROBE").is_some() {
+        build_binder_probe(&root);
+    }
+
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     for (binary, embedded) in [
         ("silver_userspace", "silver_userspace.elf"),
@@ -161,3 +165,23 @@ fn main() {
         });
     }
 }
+
+/// Builds the freestanding /dev/binder probe with whichever AArch64 GCC is
+/// available; a zero-byte placeholder lets feature builds work without one.
+fn build_binder_probe(root: &std::path::Path) {
+    let out = root.join("build").join("linux-binder");
+    let _ = fs::create_dir_all(out.parent().unwrap());
+    println!("cargo:rerun-if-changed=tests/linux/binder.c");
+    println!("cargo:rerun-if-changed=tests/linux/binder.ld");
+    for compiler in ["aarch64-linux-gnu-gcc", "aarch64-none-elf-gcc"] {
+        let ok = Command::new(compiler).arg("--version").output()
+            .map(|o| o.status.success()).unwrap_or(false);
+        if !ok { continue; }
+        let status = Command::new(compiler)
+            .args(["-nostdlib", "-static", "-T", "tests/linux/binder.ld", "-o"])
+            .arg(&out).arg(root.join("tests/linux/binder.c")).status();
+        if status.map(|s| s.success()).unwrap_or(false) { return; }
+    }
+    let _ = fs::write(&out, []);
+}
+

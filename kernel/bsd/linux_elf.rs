@@ -268,8 +268,10 @@ pub fn load_linux_elf(bytes: &[u8]) -> Result<LinuxImage, LinuxElfError> {
 
 /// Preferred bases for PIE images: the main program and its interpreter must
 /// not overlap, and both must stay below the fixed user-stack window.
-pub const MAIN_BIAS: usize = 0x1000_0000;
-pub const INTERP_BIAS: usize = 0x2000_0000;
+// Free 1 GiB slot above the identity kernel MMIO mapping (slot 0 there is
+// kernel-owned, so a PIE main image could not be installed at 0x1000_0000).
+pub const MAIN_BIAS: usize = 0x4000_0000;
+pub const INTERP_BIAS: usize = 0x5000_0000;
 
 /// Loads a program the way `execve` does: chooses a bias for `ET_DYN`, then
 /// resolves and attaches a `PT_INTERP` interpreter from the VFS.

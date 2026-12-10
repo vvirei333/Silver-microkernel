@@ -3,7 +3,7 @@ use super::*;
 /// Kernel namespaces that stay global in the Linux view. Everything else an
 /// absolute path names lives in the SFS mount: Linux's `/` **is** the SFS
 /// root, the layout a postmarketOS-style rootfs expects.
-const GLOBAL_PREFIXES: [&str; 5] = ["/sfs", "/tmp", "/dev", "/proc", "/sys"];
+const GLOBAL_PREFIXES: [&str; 6] = ["/sfs", "/tmp", "/dev", "/proc", "/sys", "/system"];
 
 /// Maps a Linux absolute path into the kernel's VFS tree.
 ///
