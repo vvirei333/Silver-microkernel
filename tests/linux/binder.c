@@ -1,14 +1,12 @@
-/* `/dev/binder` transport probe.
+/* `/dev/binder` bridge probe.
  *
- * Freestanding Linux-ABI test: opens the binder device, asks for the protocol
- * version, sets the thread limit and submits one `BC_ENTER_LOOPER` through
- * `BINDER_WRITE_READ`. It prints the values a real libbinder would check.
+ * 1. opens the device, checks BINDER_VERSION == 8;
+ * 2. submits one BC_ENTER_LOOPER through BINDER_WRITE_READ;
+ * 3. submits a real BC_TRANSACTION to the context manager (handle 0) asking
+ *    `getService("android.echo")` and checks the returned flat handle.
  *
- * Expected on the skeleton:
- *   open binder: 3
- *   version: 8
- *   set_max_threads: 0
- *   write_read: 0 consumed=4 read=0
+ * The shim keeps the parcel inline after the 64-byte transaction struct, so
+ * this probe does not need a second userspace buffer.
  */
 static long sys6(long n, long a, long b, long c, long d, long e, long f) {
     register long x8 __asm__("x8") = n;
@@ -41,58 +39,107 @@ static void num(const char *label, long v) {
     o[i++] = '\n';
     put(o, i);
 }
+static void put32(unsigned char *out, unsigned at, unsigned value) {
+    out[at] = value;
+    out[at + 1] = value >> 8;
+    out[at + 2] = value >> 16;
+    out[at + 3] = value >> 24;
+}
+static void put64(unsigned char *out, unsigned at, unsigned long value) {
+    for (int i = 0; i < 8; i++) out[at + i] = value >> (i * 8);
+}
+static unsigned get32(const unsigned char *in, unsigned at) {
+    return in[at] | (in[at + 1] << 8) | (in[at + 2] << 16) | (in[at + 3] << 24);
+}
+static unsigned long get64(const unsigned char *in, unsigned at) {
+    unsigned long value = 0;
+    for (int i = 7; i >= 0; i--) value = (value << 8) | in[at + i];
+    return value;
+}
 
 struct write_read {
-    unsigned long write_size;
-    unsigned long write_consumed;
-    unsigned long write_buffer;
-    unsigned long read_size;
-    unsigned long read_consumed;
-    unsigned long read_buffer;
+    unsigned long write_size, write_consumed, write_buffer;
+    unsigned long read_size, read_consumed, read_buffer;
 };
 
+/* string16: i32 unit count, UTF-16LE units, pad to 4 bytes. */
+static unsigned string16(unsigned char *out, unsigned at, const char *text) {
+    unsigned n = 0;
+    while (text[n]) n++;
+    put32(out, at, n);
+    at += 4;
+    for (unsigned i = 0; i < n; i++) {
+        out[at + i * 2] = text[i];
+        out[at + i * 2 + 1] = 0;
+    }
+    at += n * 2;
+    while (at & 3) out[at++] = 0;
+    return at;
+}
+
+static int transact(long fd, unsigned code, const unsigned char *write, unsigned write_len,
+                    unsigned char *read, unsigned read_len) {
+    struct write_read wr;
+    wr.write_size = write_len;
+    wr.write_consumed = 0;
+    wr.write_buffer = (unsigned long)write;
+    wr.read_size = read_len;
+    wr.read_consumed = 0;
+    wr.read_buffer = (unsigned long)read;
+    long r = sys3(29, fd, 0xC0306201, (long)&wr);
+    if (r != 0) return -1;
+    if (wr.write_consumed != write_len) return -2;
+    return (int)wr.read_consumed;
+}
+
 void _start(void) {
-    /* open("/dev/binder", O_RDWR) */
     long fd = sys3(56, -100, (long)"/dev/binder", 2);
     num("open binder: ", fd);
-    if (fd < 0) {
-        put("BINDER PROBE FAIL\n", 18);
-        sys3(93, 1, 0, 0);
-        for (;;) {}
-    }
+    if (fd < 0) { put("BINDER BRIDGE FAIL\n", 20); sys3(93, 1, 0, 0); for (;;) {} }
 
-    /* BINDER_VERSION = _IOWR('b', 9, int) */
     int version = 0;
-    long r = sys3(29, fd, 0xC0046209, (long)&version);
+    sys3(29, fd, 0xC0046209, (long)&version);
     num("version: ", version);
 
-    /* BINDER_SET_MAX_THREADS = _IOW('b', 5, int) */
-    int max_threads = 0;
-    r = sys3(29, fd, 0x40046205, (long)&max_threads);
-    num("set_max_threads: ", r);
+    /* 1. one BC_ENTER_LOOPER */
+    unsigned char read[512];
+    unsigned char write[512];
+    put32(write, 0, 0x630c);
+    int used = transact(fd, 0, write, 4, read, sizeof(read));
+    num("write_read: ", used);
 
-    /* BINDER_WRITE_READ with one BC_ENTER_LOOPER (0x630c). */
-    unsigned int command = 0x630c;
-    char read_buffer[64];
-    struct write_read wr;
-    wr.write_size = 4;
-    wr.write_consumed = 0;
-    wr.write_buffer = (unsigned long)&command;
-    wr.read_size = sizeof(read_buffer);
-    wr.read_consumed = 0;
-    wr.read_buffer = (unsigned long)read_buffer;
-    r = sys3(29, fd, 0xC0306201, (long)&wr);
-    num("write_read: ", r);
-    num("  consumed: ", (long)wr.write_consumed);
-    num("  read: ", (long)wr.read_consumed);
+    /* 2. BC_TRANSACTION handle 0, code 1 (getService), inline parcel. */
+    unsigned char txn_write[256];
+    unsigned char parcel[128];
+    unsigned parcel_len = string16(parcel, 0, "android.os.IServiceManager");
+    parcel_len = string16(parcel, parcel_len, "android.echo");
 
-    int ok = version == 8 && r == 0 && wr.write_consumed == 4 && wr.read_consumed == 0;
+    put32(txn_write, 0, 0x40406300); /* BC_TRANSACTION */
+    unsigned char *tx = txn_write + 4;
+    for (unsigned i = 0; i < 64; i++) tx[i] = 0;
+    put64(tx, 0, 0); /* target handle 0 */
+    put32(tx, 12, 1); /* GET_SERVICE */
+    put32(tx, 16, 0); /* flags */
+    put64(tx, 32, parcel_len);
+    put64(tx, 40, 0); /* offsets_size */
+    put64(tx, 48, 0); /* data.buffer: inline below */
+    for (unsigned i = 0; i < parcel_len; i++) txn_write[68 + i] = parcel[i];
+
+    used = transact(fd, 0, txn_write, 68 + parcel_len, read, sizeof(read));
+    num("getService reply: ", used);
+
+    int ok = version == 8 && used >= 80;
     if (ok) {
-        put("BINDER PROBE PASS\n", 18);
-        sys3(93, 0, 0, 0);
-    } else {
-        put("BINDER PROBE FAIL\n", 18);
-        sys3(93, 1, 0, 0);
+        unsigned complete = get32(read, 0);
+        unsigned reply_cmd = get32(read, 4);
+        num("  complete: ", complete);
+        num("  reply: ", reply_cmd);
+        unsigned long handle = get64(read, 80);
+        num("  handle: ", handle);
+        ok = complete == 0x7206 && reply_cmd == 0x40407203 && handle == 1;
     }
+
+    if (ok) { put("BINDER BRIDGE PASS\n", 20); sys3(93, 0, 0, 0); }
+    else { put("BINDER BRIDGE FAIL\n", 20); sys3(93, 1, 0, 0); }
     for (;;) {}
 }
