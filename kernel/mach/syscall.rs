@@ -866,6 +866,10 @@ fn sys_spawn_linux_path(path_ptr: u64) -> u64 {
             // The SFS root is mounted at /sfs, so that is where shared
             // libraries live. A real distro would use /lib and /usr/lib.
             b"LD_LIBRARY_PATH=/sfs".to_vec(),
+            // Android's property area is created by init, which this image
+            // does not run yet. The bionic probe preloads a tiny shim so
+            // libbinder's servicemanager waits return instead of spinning.
+            b"LD_PRELOAD=/system/lib64/libsilverprop.so".to_vec(),
             // gdk-pixbuf on Arch is built against glycin; its loaders live
             // under the SFS root, and bubblewrap is unavailable here.
             b"GLYCIN_DATA_DIR=/sfs/share".to_vec(),
@@ -1492,13 +1496,21 @@ fn sys_klog(ptr: u64, len: u64) -> u64 {
     0
 }
 
+/// Admin right for the single device-port server. It is the same trust class
+/// as console lending: a boot-time service, not an arbitrary client.
 fn sys_port_attach() -> u64 {
     if !scheduler::current_task_has_rights(capability::CAP_CONSOLE_GRANT) {
         return SYSCALL_ERROR;
     }
-    if crate::port::attach() { 0 } else { SYSCALL_ERROR }
+    if crate::port::attach() {
+        0
+    } else {
+        SYSCALL_ERROR
+    }
 }
 
+/// `SYS_PORT_FETCH(buffer, capacity)`: copies the pending request and returns
+/// `(seq << 32) | length`, or `SYSCALL_ERROR` when nothing is queued.
 fn sys_port_fetch(ptr: u64, capacity: u64) -> u64 {
     if !scheduler::current_task_has_rights(capability::CAP_CONSOLE_GRANT) {
         return SYSCALL_ERROR;
@@ -1517,6 +1529,7 @@ fn sys_port_fetch(ptr: u64, capacity: u64) -> u64 {
     ((seq & 0xffff_ffff) << 32) | (len as u64 & 0xffff_ffff)
 }
 
+/// `SYS_PORT_REPLY(seq, buffer, length)`: publishes the reply for `seq`.
 fn sys_port_reply(seq: u64, ptr: u64, length: u64) -> u64 {
     if !scheduler::current_task_has_rights(capability::CAP_CONSOLE_GRANT) {
         return SYSCALL_ERROR;
@@ -1529,7 +1542,11 @@ fn sys_port_reply(seq: u64, ptr: u64, length: u64) -> u64 {
     if user_memory::copy_from_user(ptr, &mut buffer).is_err() {
         return SYSCALL_ERROR;
     }
-    if crate::port::complete(seq, &buffer) { 0 } else { SYSCALL_ERROR }
+    if crate::port::complete(seq, &buffer) {
+        0
+    } else {
+        SYSCALL_ERROR
+    }
 }
 
 fn sys_uart_info(which: u64) -> u64 {

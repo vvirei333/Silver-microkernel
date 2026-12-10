@@ -25,13 +25,20 @@ pub const CRASH_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/crash.elf
 #[cfg(feature = "fog-drm-test")]
 pub const DRMKMS_ELF: &[u8] = include_bytes!("../build/drmkms");
 
-/// Freestanding /dev/binder probe built by build.rs (empty when no GCC).
+/// Freestanding `/dev/binder` probe, built by `build.rs` when the
+/// `binder-probe` feature is on. An empty blob means no cross compiler was
+/// available; the seed then skips it and the shell says so.
 #[cfg(feature = "binder-probe")]
 pub const BINDER_ELF: &[u8] = include_bytes!("../../build/linux-binder");
-/// Staged bionic runtime for the opt-in `bionic-probe` image.
+
+/// The staged bionic runtime for the opt-in `bionic-probe` image. The files
+/// come from the device's GSI (`scripts/stage-bionic.sh`); an image without
+/// the feature carries none of them.
 #[cfg(feature = "bionic-probe")]
 macro_rules! bionic {
-    ($name:literal) => { include_bytes!(concat!("../../build/bionic/", $name)) };
+    ($name:literal) => {
+        include_bytes!(concat!("../../build/bionic/", $name))
+    };
 }
 #[cfg(feature = "bionic-probe")]
 const BIONIC_BIN: [(&str, &[u8]); 2] = [
@@ -39,7 +46,7 @@ const BIONIC_BIN: [(&str, &[u8]); 2] = [
     ("/system/bin/service", bionic!("service")),
 ];
 #[cfg(feature = "bionic-probe")]
-const BIONIC_LIBS: [(&str, &[u8]); 13] = [
+const BIONIC_LIBS: [(&str, &[u8]); 14] = [
     ("/system/lib64/libc.so", bionic!("libc.so")),
     ("/system/lib64/libm.so", bionic!("libm.so")),
     ("/system/lib64/libdl.so", bionic!("libdl.so")),
@@ -53,6 +60,7 @@ const BIONIC_LIBS: [(&str, &[u8]); 13] = [
     ("/system/lib64/libbinder.so", bionic!("libbinder.so")),
     ("/system/lib64/libapexsupport.so", bionic!("libapexsupport.so")),
     ("/system/lib64/libvndksupport.so", bionic!("libvndksupport.so")),
+    ("/system/lib64/libsilverprop.so", bionic!("libsilverprop.so")),
 ];
 
 /// Built-in apps, installed into `/sfs` and launched from there by SilverHome.
@@ -135,12 +143,6 @@ pub fn seed() {
     if crate::vfs::seed_file("/", "/bin/writeprobe", WRITEPROBE_ELF).is_err() {
         crate::console::write_str("SEED: failed to seed /bin/writeprobe\r\n");
     }
-    #[cfg(feature = "binder-probe")]
-    if !BINDER_ELF.is_empty()
-        && crate::vfs::seed_file("/", "/bin/linux-binder", BINDER_ELF).is_err()
-    {
-        crate::console::write_str("SEED: failed to seed /bin/linux-binder\r\n");
-    }
     #[cfg(feature = "bionic-probe")]
     {
         let _ = crate::vfs::mkdir("/", "/system");
@@ -153,6 +155,11 @@ pub fn seed() {
                 crate::console::write_str("\r\n");
             }
         }
+    }
+
+    #[cfg(feature = "binder-probe")]
+    if !BINDER_ELF.is_empty() && crate::vfs::seed_file("/", "/bin/linux-binder", BINDER_ELF).is_err() {
+        crate::console::write_str("SEED: failed to seed /bin/linux-binder\r\n");
     }
     #[cfg(feature = "fog-drm-test")]
     if crate::vfs::seed_file("/", "/bin/drmkms", DRMKMS_ELF).is_err() {

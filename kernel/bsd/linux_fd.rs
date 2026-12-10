@@ -200,6 +200,10 @@ struct SocketState {
     ends: [SocketEnd; 2],
     refs: [usize; 2],
     stream: bool,
+    /// Kernel-owned log sink: `/dev/socket/logdw` has no EL0 logd here, and
+    /// liblog retries a refused connection forever. A sink accepts the
+    /// connection and discards records, so logging clients make progress.
+    sink: bool,
 }
 
 /// One descriptor registered with an epoll instance.
@@ -263,8 +267,9 @@ enum Target {
     /// virtio-input driver. The index selects the device; the flag mirrors
     /// `O_NONBLOCK` so a blocking read waits for the next event.
     Input(usize, bool),
-    /// The `/dev/binder` transport skeleton: the kernel validates and copies
-    /// the `BINDER_WRITE_READ` buffer, binder semantics stay in EL0.
+    /// The `/dev/binder` transport skeleton. The kernel only validates and
+    /// copies the `BINDER_WRITE_READ` buffer; binder semantics live in the EL0
+    /// broker. The flag mirrors `O_NONBLOCK`.
     Binder { nonblock: bool },
     /// A synthetic directory listing (`/dev/dri`), with the next entry index.
     DirList {
@@ -1055,6 +1060,8 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
             "/dev/full" => Some(Target::Full),
             "/dev/urandom" | "/dev/random" => Some(Target::Random),
             "/dev/ivshmem" => Some(Target::Ivshmem),
+            // Transport skeleton for the Android personality. It exists only
+            // in the Linux ABI, and the kernel never interprets transactions.
             "/dev/binder" | "/dev/binderfs/binder" => Some(Target::Binder {
                 nonblock: flags & O_NONBLOCK != 0,
             }),
@@ -1624,6 +1631,26 @@ pub fn write(task: u64, fd: u64, buffer: u64, count: u64) -> Result<u64, u64> {
         Target::Socket { state, end, .. } => {
             let mut bytes = alloc::vec![0_u8; (count as usize).min(1 << 20)];
             user_memory::copy_from_user(buffer, &mut bytes).map_err(|_| EFAULT)?;
+            // Validate the user buffer first (EFAULT must still surface),
+            // then mirror readable log text to the kernel console so the
+            // Android runtime's diagnostics are visible without a logd.
+            if state.lock().sink {
+                use core::sync::atomic::{AtomicUsize, Ordering};
+                static ECHO: AtomicUsize = AtomicUsize::new(0);
+                let budget = ECHO.load(Ordering::Relaxed);
+                // Bring-up images mirror readable log text to the console so
+                // Android diagnostics are visible without a logd. Production
+                // images just drop it.
+                if cfg!(feature = "bionic-probe") && budget < 6000 {
+                    for &byte in bytes.iter().take(6000 - budget) {
+                        if byte == b'\n' || byte == b'\r' || (0x20..0x7f).contains(&byte) {
+                            crate::console::write_byte(byte);
+                        }
+                    }
+                    ECHO.store(budget + bytes.len().min(6000 - budget), Ordering::Relaxed);
+                }
+                return Ok(count);
+            }
             socket_send_locked(&state, end, &bytes, Vec::new())
         }
         Target::Unbound { .. } | Target::Listener { .. } => Err(ENOTCONN),
@@ -1764,7 +1791,12 @@ pub fn stat_fields(task: u64, fd: u64) -> Result<(u32, u64, u64, Option<u64>), u
         | Target::Random
         | Target::Ivshmem
         | Target::GpuFb => (S_IFCHR | 0o666, 0, fd.max(1), None),
-        Target::Binder { .. } => (S_IFCHR | 0o666, 0, fd.max(1), Some(makedev(10, 60))),
+        Target::Binder { .. } => (
+            S_IFCHR | 0o666,
+            0,
+            fd.max(1),
+            Some(makedev(10, 60)),
+        ),
         Target::Input(index, _) => (
             S_IFCHR | 0o660,
             0,
@@ -2766,6 +2798,7 @@ pub fn socketpair(task: u64, nonblock: bool) -> Result<(u64, u64), u64> {
         ends: [SocketEnd::default(), SocketEnd::default()],
         refs: [1, 1],
         stream: true,
+        sink: false,
     }));
     let first = Target::Socket {
         state: state.clone(),
@@ -2914,12 +2947,37 @@ pub fn connect(task: u64, fd: u64, path: Vec<u8>) -> Result<(), u64> {
             .cloned()
     };
     let Some(listener) = listener else {
+        if is_logd_path(&path) {
+            // No EL0 logd exists. Returning a refusal makes liblog retry for
+            // ever, so hand the client a kernel sink instead.
+            let pair = Arc::new(Mutex::new(SocketState {
+                ends: [SocketEnd::default(), SocketEnd::default()],
+                refs: [1, 0],
+                stream: true,
+                sink: true,
+            }));
+            if replace_unbound(
+                task,
+                fd,
+                Target::Socket {
+                    state: pair,
+                    end: 0,
+                    nonblock,
+                },
+            )
+            .is_err()
+            {
+                return Err(EBADF);
+            }
+            return Ok(());
+        }
         return Err(ECONNREFUSED);
     };
     let pair = Arc::new(Mutex::new(SocketState {
         ends: [SocketEnd::default(), SocketEnd::default()],
         refs: [1, 1],
         stream: true,
+        sink: false,
     }));
     {
         let mut state = listener.lock();
@@ -2951,6 +3009,13 @@ pub fn connect(task: u64, fd: u64, path: Vec<u8>) -> Result<(), u64> {
         return Err(EBADF);
     }
     Ok(())
+}
+
+/// True for the Android logging sockets. There is no logd in this image, and
+/// liblog retries a missing `/dev/socket/logdw` without a bound, so these are
+/// connected to a kernel sink that discards records.
+fn is_logd_path(path: &[u8]) -> bool {
+    path == b"/dev/socket/logdw" || path == b"/dev/socket/logd"
 }
 
 /// `accept(2)`/`accept4(2)`: pops one pending connection. Returns the new
@@ -3281,6 +3346,7 @@ fn poll_ready_at(task: u64, fd: u64, depth: u8) -> Option<i16> {
             }
         }
         Target::Ivshmem | Target::GpuFb => POLLIN | POLLOUT,
+        // The skeleton has no queued read events until the EL0 broker attaches.
         Target::Binder { .. } => POLLOUT,
         Target::Sysfs(_, _)
         | Target::Proc(_, _)
