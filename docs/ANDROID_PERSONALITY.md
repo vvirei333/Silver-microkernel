@@ -200,8 +200,7 @@ the current user window.
 ### bionic status
 
 The sparse 512 GiB VA window lets scudo reserve its 8.6 GiB. The next wall is
-tagged pointers: TCR_EL1.TBI0 is set but the Gunyah guest still faults on the
-untagged address.
+tagged pointers: handled by TCR_EL1.TBI0 plus untagging FAR in the fault path.
 
 ### EL0 broker (`binderd`)
 
