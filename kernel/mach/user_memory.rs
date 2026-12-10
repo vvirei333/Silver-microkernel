@@ -15,7 +15,23 @@ pub struct UserFault;
 /// multi-page buffers a normal `read(2)` uses.
 const COPY_CHUNK: usize = 4096;
 
-pub fn copy_from_user(source: u64, destination: &mut [u8]) -> Result<(), UserFault> {
+/// EL0 may hand in a tagged pointer (bionic/scudo store a tag in the top
+/// byte; TCR_EL1.TBI0 makes hardware ignore it). Software page-table walks
+/// and `ldtrb`/`sttrb` must use the same untagged address. Kernel addresses
+/// keep their high half: only a value that becomes a valid user VA loses the
+/// tag.
+#[inline]
+fn untag_user(address: u64) -> u64 {
+    let stripped = address & 0x00ff_ffff_ffff_ffff;
+    if stripped < (1_u64 << 48) {
+        stripped
+    } else {
+        address
+    }
+}
+
+pub fn copy_from_user(source: u64, mut destination: &mut [u8]) -> Result<(), UserFault> {
+    let source = untag_user(source);
     // `valid_user_slice` deliberately caps one validation pass at a page-sized
     // window. A real `read(2)` may hand us a 64 KiB buffer, so validate and
     // copy in page-sized chunks instead of failing the whole request.
@@ -83,6 +99,7 @@ fn back_user_pages(pointer: u64, length: usize, write: bool) {
 }
 
 pub fn copy_to_user(source: &[u8], destination: u64) -> Result<(), UserFault> {
+    let destination = untag_user(destination);
     let mut done = 0usize;
     while done < source.len() {
         let take = (source.len() - done).min(COPY_CHUNK);

@@ -353,17 +353,117 @@ pub(super) fn linux_readv(fd: u64, iovec: u64, count: u64) -> u64 {
 /// evdev capability ioctls for `/dev/input/eventN`. Returns `None` when
 /// the request is not an `E`-type evdev command, so the caller can answer
 /// `ENOTTY` like every other non-terminal descriptor.
-/// `/dev/binder` transport skeleton: validate the uapi argument and copy the
-/// write/read bookkeeping. The kernel never parses transactions; the EL0
-/// broker owns binder semantics. No read events are produced until it attaches.
+/// `/dev/binder` transport skeleton.
+///
+/// The kernel validates the uapi argument and copies the `BINDER_WRITE_READ`
+/// bookkeeping, but it never parses transactions: binder semantics belong to
+/// the EL0 broker. Until that broker attaches, a write buffer is consumed with
+/// no read events, which is a valid idle wakeup for a probing libbinder.
+/// Rebuilds a binder write buffer with each transaction's parcel inlined.
+///
+/// libbinder keeps the parcel in a separate Parcel buffer and points at it
+/// with `data.ptr.buffer`. The EL0 broker parses the buffer in order, so the
+/// bridge materialises that parcel right after the 64-byte transaction struct.
+/// Without this the broker sees `data_size` bytes that were never sent.
+fn binder_inline_write_request(request: &[u8], write_buffer: u64) -> alloc::vec::Vec<u8> {
+    const BC_TRANSACTION: u32 = 0x4040_6300;
+    const BC_REPLY: u32 = 0x4040_6301;
+    let mut out = alloc::vec::Vec::with_capacity(request.len());
+    let mut offset = 0usize;
+    while offset + 4 <= request.len() {
+        let command = u32::from_le_bytes(request[offset..offset + 4].try_into().unwrap());
+        if command == BC_TRANSACTION || command == BC_REPLY {
+            if offset + 68 > request.len() {
+                break;
+            }
+            let data_size = u64::from_le_bytes(
+                request[offset + 36..offset + 44].try_into().unwrap(),
+            ) as usize;
+            let data_ptr = u64::from_le_bytes(
+                request[offset + 52..offset + 60].try_into().unwrap(),
+            );
+            let end = offset + 68 + data_size;
+            if data_size != 0
+                && data_ptr >= write_buffer
+                && data_ptr < write_buffer.saturating_add(request.len() as u64)
+                && end <= request.len()
+            {
+                // The caller already placed the parcel inline (the ABI test
+                // harness does this); keep it rather than copying it twice.
+                out.extend_from_slice(&request[offset..end]);
+                offset = end;
+                continue;
+            }
+            out.extend_from_slice(&request[offset..offset + 68]);
+            if data_size != 0 {
+                let mut parcel = alloc::vec![0_u8; data_size.min(1 << 20)];
+                if user_memory::copy_from_user(data_ptr, &mut parcel).is_ok() {
+                    out.extend_from_slice(&parcel);
+                } else {
+                    out.extend(core::iter::repeat(0).take(data_size.min(1 << 20)));
+                }
+            }
+            offset += 68;
+        } else {
+            let size = ((command >> 16) & 0x3fff) as usize;
+            let end = offset + 4 + size;
+            if end > request.len() {
+                break;
+            }
+            out.extend_from_slice(&request[offset..end]);
+            offset = end;
+        }
+    }
+    out
+}
+
+/// Points each inline driver reply parcel at its copy inside the caller's read
+/// buffer. libbinder reads `data.ptr.buffer` directly, and that address must
+/// be valid in the client, so the kernel rewrites it after the broker's reply
+/// is placed at `read_buffer`.
+fn binder_fixup_reply(reply: &mut [u8], read_buffer: u64) {
+    const BR_TRANSACTION: u32 = 0x4040_7202;
+    const BR_REPLY: u32 = 0x4040_7203;
+    let mut offset = 0usize;
+    while offset + 4 <= reply.len() {
+        let command = u32::from_le_bytes(reply[offset..offset + 4].try_into().unwrap());
+        let size = ((command >> 16) & 0x3fff) as usize;
+        if command == BR_TRANSACTION || command == BR_REPLY {
+            let struct_at = offset + 4;
+            if struct_at + 64 > reply.len() {
+                break;
+            }
+            let data_size =
+                u64::from_le_bytes(reply[struct_at + 32..struct_at + 40].try_into().unwrap())
+                    as usize;
+            let inline_at = struct_at + 64;
+            let user_ptr = if data_size == 0 {
+                0
+            } else {
+                read_buffer + inline_at as u64
+            };
+            reply[struct_at + 48..struct_at + 56]
+                .copy_from_slice(&user_ptr.to_le_bytes());
+            reply[struct_at + 56..struct_at + 64].copy_from_slice(&0_u64.to_le_bytes());
+            offset = inline_at + data_size;
+        } else {
+            offset += 4 + size;
+        }
+    }
+}
+
 fn binder_ioctl(request: u64, argument: u64) -> u64 {
+    /// `_IOWR('b', 1, struct binder_write_read)` (48-byte argument).
     const BINDER_WRITE_READ: u64 = 0xC030_6201;
     const BINDER_SET_MAX_THREADS: u64 = 0x4004_6205;
     const BINDER_SET_CONTEXT_MGR: u64 = 0x4004_6207;
     const BINDER_THREAD_EXIT: u64 = 0x4004_6208;
     const BINDER_VERSION: u64 = 0xC004_6209;
+    /// `BINDER_CURRENT_PROTOCOL_VERSION`.
     const PROTOCOL_VERSION: i32 = 8;
+    /// Refuse pathological buffers before touching user memory.
     const MAX_BUFFER: u64 = 16 * 1024 * 1024;
+
     match request {
         BINDER_VERSION => {
             if user_memory::copy_to_user(&PROTOCOL_VERSION.to_le_bytes(), argument).is_err() {
@@ -372,6 +472,8 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
             0
         }
         BINDER_SET_MAX_THREADS | BINDER_SET_CONTEXT_MGR | BINDER_THREAD_EXIT => {
+            // Accepted and remembered by the broker, not the kernel. The value
+            // is read so a missing/!user pointer still fails with EFAULT.
             let mut raw = [0_u8; 4];
             if user_memory::copy_from_user(argument, &mut raw).is_err() {
                 return errno(EFAULT);
@@ -383,12 +485,18 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
             if user_memory::copy_from_user(argument, &mut raw).is_err() {
                 return errno(EFAULT);
             }
-            let field = |at: usize| u64::from_le_bytes([
-                raw[at], raw[at + 1], raw[at + 2], raw[at + 3],
-                raw[at + 4], raw[at + 5], raw[at + 6], raw[at + 7],
-            ]);
-            let (write_size, write_consumed, write_buffer) = (field(0), field(8), field(16));
-            let (read_size, read_consumed, read_buffer) = (field(24), field(32), field(40));
+            let field = |at: usize| {
+                u64::from_le_bytes([
+                    raw[at], raw[at + 1], raw[at + 2], raw[at + 3],
+                    raw[at + 4], raw[at + 5], raw[at + 6], raw[at + 7],
+                ])
+            };
+            let write_size = field(0);
+            let write_consumed = field(8);
+            let write_buffer = field(16);
+            let read_size = field(24);
+            let read_consumed = field(32);
+            let read_buffer = field(40);
             if write_size > MAX_BUFFER
                 || read_size > MAX_BUFFER
                 || write_consumed > write_size
@@ -398,6 +506,10 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
             {
                 return errno(EINVAL);
             }
+            // When an EL0 server has attached, hand the write buffer over the
+            // generic port and wait for its read buffer. The kernel does not
+            // inspect binder semantics; it only materialises the transaction
+            // parcels the broker's inline parser expects.
             if crate::port::server_alive() {
                 if write_size as usize > crate::port::MAX_BUFFER
                     || read_size as usize > crate::port::MAX_BUFFER
@@ -410,7 +522,8 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
                 {
                     return errno(EFAULT);
                 }
-                let Some(seq) = crate::port::submit(&request) else {
+                let inlined = binder_inline_write_request(&request, write_buffer);
+                let Some(seq) = crate::port::submit(&inlined) else {
                     return errno(EAGAIN);
                 };
                 if !crate::port::wait_done(seq) {
@@ -421,6 +534,9 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
                     return errno(EIO);
                 };
                 let copy = length.min(read_size as usize);
+                if copy != 0 {
+                    binder_fixup_reply(&mut reply[..copy], read_buffer);
+                }
                 if copy != 0 && user_memory::copy_to_user(&reply[..copy], read_buffer).is_err() {
                     return errno(EFAULT);
                 }
@@ -431,6 +547,8 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
                 }
                 return 0;
             }
+            // No server yet: consume the write buffer with no read events, a
+            // valid idle wakeup for a probing libbinder.
             raw[8..16].copy_from_slice(&write_size.to_le_bytes());
             raw[32..40].copy_from_slice(&read_consumed.to_le_bytes());
             if user_memory::copy_to_user(&raw, argument).is_err() {
@@ -759,6 +877,12 @@ pub(super) fn linux_openat(dirfd: u64, path_ptr: u64, flags: u64, _mode: u64) ->
     };
     if path.is_empty() {
         return errno(ENOENT);
+    }
+    #[cfg(feature = "bionic-probe")]
+    if path.contains("/dev/binder") {
+        crate::console::write_str("OPENB ");
+        crate::console::write_str(&path);
+        crate::console::write_str("\r\n");
     }
     let cwd = match dirfd_cwd(dirfd) {
         Ok(cwd) => cwd,

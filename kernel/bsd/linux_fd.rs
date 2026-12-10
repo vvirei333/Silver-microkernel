@@ -671,6 +671,11 @@ fn default_rights(target: &Target) -> u32 {
                 | FD_SHUTDOWN
         }
         Target::Console => FD_READ | FD_WRITE | FD_FSTAT | FD_IOCTL | FD_POLL,
+        // A real binder device is mmap-able: libbinder reserves its
+        // transaction window with mmap before the first ioctl.
+        Target::Binder { .. } => {
+            FD_READ | FD_WRITE | FD_SEEK | FD_FSTAT | FD_IOCTL | FD_MMAP | FD_POLL
+        }
         Target::MemFd(_) => {
             FD_READ | FD_WRITE | FD_SEEK | FD_FSTAT | FD_TRUNCATE | FD_IOCTL | FD_MMAP | FD_POLL
         }
@@ -1572,6 +1577,10 @@ pub fn pread(task: u64, fd: u64, offset: u64, buffer: &mut [u8]) -> Result<usize
             }
         }
         Target::Null => Ok(0),
+        // The binder mmap is a reservation the kernel transport does not
+        // interpret; zero-fill it so libbinder's ProcessState constructor
+        // gets the address space it asks for.
+        Target::Binder { .. } => Ok(0),
         _ => Err(ENODEV),
     }
 }
@@ -3610,6 +3619,10 @@ pub fn device_exists(path: &str) -> bool {
     }
     match path {
         "/dev/null" | "/dev/zero" | "/dev/full" | "/dev/urandom" | "/dev/random" => true,
+        // libbinder probes the driver with access() before it opens it; a
+        // failed probe makes Android 16 fall back to the RPC servicemanager.
+        "/dev/binder" | "/dev/vndbinder" | "/dev/hwbinder" => true,
+        "/dev/binderfs/binder" => true,
         "/dev/console" | "/dev/tty" => true,
         "/dev/ivshmem" => true,
         "/dev/gpufb" => crate::virtio_gpu::size().is_some(),

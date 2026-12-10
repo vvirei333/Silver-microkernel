@@ -146,6 +146,15 @@ impl Broker {
                             code: data.code,
                             ..Default::default()
                         };
+                        // `IBinder::PING_TRANSACTION`: libbinder sends this to
+                        // confirm the context object exists. An empty reply is
+                        // the correct answer.
+                        if data.code == 0x5F50_4E47 {
+                            if data.flags & TF_ONE_WAY == 0 {
+                                writer.transaction(BR_REPLY, reply, &[], &[])?;
+                            }
+                            continue;
+                        }
                         match self.services.transact(data.code, payload, &mut output) {
                             Some(len) => {
                                 if data.flags & TF_ONE_WAY == 0 {
@@ -323,10 +332,12 @@ mod tests {
         let reply = TransactionData::decode(&read[8..72]).unwrap();
         assert_eq!(reply.code, GET_SERVICE);
         let parcel = &read[72..72 + reply.data_size as usize];
-        // flat_binder_object type 3 ("handle"), then handle at offset 8.
-        assert_eq!(u32::from_le_bytes(parcel[0..4].try_into().unwrap()), 3);
+        // NO_EXCEPTION status, then flat_binder_object type 3 ("handle"),
+        // then the handle at object offset 8.
+        assert_eq!(i32::from_le_bytes(parcel[0..4].try_into().unwrap()), 0);
+        assert_eq!(u32::from_le_bytes(parcel[4..8].try_into().unwrap()), 3);
         assert_eq!(
-            u64::from_le_bytes(parcel[8..16].try_into().unwrap()),
+            u64::from_le_bytes(parcel[12..20].try_into().unwrap()),
             u64::from(9_u32)
         );
     }

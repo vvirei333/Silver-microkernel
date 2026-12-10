@@ -23,11 +23,10 @@ struct entry {
 
 static const struct entry entries[] = {
     { "servicemanager.ready", "true" },
-    // No out-of-process servicemanager runs in this image yet. Reporting it
-    // as absent selects libbinder's no-service-manager path, so clients such
-    // as `service list` finish instead of blocking on the RPC socket forever.
-    // Flip to "true" once the real servicemanager is staged.
-    { "servicemanager.installed", "false" },
+    // libbinder's unified backend only asks the ProcessState for a context
+    // object when an out-of-process servicemanager is expected. silverboot
+    // points ProcessState at /dev/binder, so this is the kernel path.
+    { "servicemanager.installed", "true" },
 };
 
 #define ENTRY_COUNT (sizeof(entries) / sizeof(entries[0]))

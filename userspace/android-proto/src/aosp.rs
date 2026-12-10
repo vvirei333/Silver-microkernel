@@ -21,10 +21,15 @@
 
 #![allow(dead_code)]
 
+// Transaction codes follow the current stable AIDL IServiceManager order
+// (getService, getService2, checkService, checkService2, addService,
+// listServices, ...). Older shims used the pre-getService2 numbering.
 pub const GET_SERVICE: u32 = 1;
-pub const CHECK_SERVICE: u32 = 2;
-pub const ADD_SERVICE: u32 = 3;
-pub const LIST_SERVICES: u32 = 4;
+pub const GET_SERVICE2: u32 = 2;
+pub const CHECK_SERVICE: u32 = 3;
+pub const CHECK_SERVICE2: u32 = 4;
+pub const ADD_SERVICE: u32 = 5;
+pub const LIST_SERVICES: u32 = 6;
 
 pub const MAX_NAME_UNITS: usize = 64;
 pub const MAX_SERVICES: usize = 16;
@@ -145,17 +150,28 @@ impl ServiceManager {
     /// Handles one context-manager transaction. Returns the reply parcel length
     /// written to `out`, or `None` for an unsupported code or malformed parcel.
     pub fn transact(&mut self, code: u32, payload: &[u8], out: &mut [u8]) -> Option<usize> {
-        let mut reader = ParcelReader::new(payload);
+        // Stable AIDL interfaces prefix the interface token with a strict-mode
+        // policy, a work-source id and the "SYST" magic before the descriptor.
+        // Older hand-written parcels start directly with the descriptor.
+        const AIDL_MAGIC: [u8; 4] = [0x54, 0x53, 0x59, 0x53];
+        let offset = if payload.len() >= 12 && payload[8..12] == AIDL_MAGIC {
+            12
+        } else {
+            0
+        };
+        let mut reader = ParcelReader::new_at(payload, offset);
         let mut descriptor = [0_u16; MAX_NAME_UNITS];
         // Every call starts with the interface descriptor.
         reader.read_string16(&mut descriptor)?;
         match code {
-            GET_SERVICE | CHECK_SERVICE => {
+            GET_SERVICE | GET_SERVICE2 | CHECK_SERVICE | CHECK_SERVICE2 => {
                 let mut units = [0_u16; MAX_NAME_UNITS];
                 let len = reader.read_string16(&mut units)?;
                 let name = Name::from_units(&units[..len])?;
                 let handle = self.get(name);
                 let mut writer = ParcelWriter::new(out);
+                // AIDL replies start with an exception/status code (0 = ok).
+                writer.write_i32(0)?;
                 writer.write_object(handle)?;
                 Some(writer.len())
             }
@@ -169,12 +185,15 @@ impl ServiceManager {
                 if !self.add(name, handle) {
                     return None;
                 }
-                Some(0)
+                let mut writer = ParcelWriter::new(out);
+                writer.write_i32(0)?;
+                Some(writer.len())
             }
             LIST_SERVICES => {
                 let mut names = [EMPTY_NAME; MAX_SERVICES];
                 let count = self.list(&mut names);
                 let mut writer = ParcelWriter::new(out);
+                writer.write_i32(0)?; // NO_EXCEPTION
                 writer.write_i32(count as i32)?;
                 for name in &names[..count] {
                     writer.write_string16(name)?;
@@ -198,6 +217,13 @@ pub struct ParcelReader<'a> {
 impl<'a> ParcelReader<'a> {
     pub fn new(buffer: &'a [u8]) -> Self {
         Self { buffer, offset: 0 }
+    }
+
+    pub fn new_at(buffer: &'a [u8], offset: usize) -> Self {
+        Self {
+            buffer,
+            offset: offset.min(buffer.len()),
+        }
     }
 
     pub fn read_i32(&mut self) -> Option<i32> {
@@ -356,7 +382,7 @@ mod tests {
         let payload = add_payload("android.echo", 7);
         assert_eq!(
             manager.transact(ADD_SERVICE, &payload, &mut [0_u8; 64]),
-            Some(0)
+            Some(4)
         );
 
         let mut payload = [0_u8; 128];
@@ -370,9 +396,11 @@ mod tests {
         let mut reply = [0_u8; 64];
         let used = manager.transact(GET_SERVICE, &payload, &mut reply).unwrap();
         assert!(used >= 24);
-        let kind = u32::from_le_bytes(reply[0..4].try_into().unwrap());
+        // AIDL replies start with the NO_EXCEPTION status word.
+        assert_eq!(i32::from_le_bytes(reply[0..4].try_into().unwrap()), 0);
+        let kind = u32::from_le_bytes(reply[4..8].try_into().unwrap());
         assert_eq!(kind, FLAT_TYPE_HANDLE);
-        let handle = u64::from_le_bytes(reply[8..16].try_into().unwrap());
+        let handle = u64::from_le_bytes(reply[12..20].try_into().unwrap());
         assert_eq!(handle, 7);
     }
 
@@ -391,8 +419,9 @@ mod tests {
         let used = manager
             .transact(GET_SERVICE, &payload, &mut reply)
             .expect("null object is still a reply");
-        assert!(used >= 4);
-        assert_eq!(u32::from_le_bytes(reply[0..4].try_into().unwrap()), 0);
+        assert!(used >= 8);
+        assert_eq!(i32::from_le_bytes(reply[0..4].try_into().unwrap()), 0);
+        assert_eq!(u32::from_le_bytes(reply[4..8].try_into().unwrap()), 0);
     }
 
     #[test]
@@ -407,8 +436,8 @@ mod tests {
         let used = manager
             .transact(LIST_SERVICES, &payload, &mut reply)
             .unwrap();
-        assert!(used > 4);
-        let count = i32::from_le_bytes(reply[0..4].try_into().unwrap());
+        assert!(used > 8);
+        let count = i32::from_le_bytes(reply[4..8].try_into().unwrap());
         assert_eq!(count, 2);
     }
 }

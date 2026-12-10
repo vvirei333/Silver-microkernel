@@ -139,11 +139,11 @@ void _start(void) {
     unsigned char *tx = txn_write + 4;
     for (unsigned i = 0; i < 64; i++) tx[i] = 0;
     put64(tx, 0, 0); /* target handle 0 */
-    put32(tx, 12, 1); /* GET_SERVICE */
-    put32(tx, 16, 0); /* flags */
+    put32(tx, 16, 1); /* GET_SERVICE */
+    put32(tx, 20, 0); /* flags */
     put64(tx, 32, parcel_len);
     put64(tx, 40, 0); /* offsets_size */
-    put64(tx, 48, 0); /* data.buffer: inline below */
+    put64(tx, 48, (unsigned long)(txn_write + 68)); /* data.buffer */
     for (unsigned i = 0; i < parcel_len; i++) txn_write[68 + i] = parcel[i];
 
     used = transact(fd, 0, txn_write, 68 + parcel_len, read, sizeof(read));
@@ -155,7 +155,8 @@ void _start(void) {
         unsigned reply_cmd = get32(read, 4);
         num("  complete: ", complete);
         num("  reply: ", reply_cmd);
-        unsigned long handle = get64(read, 80);
+        /* AIDL reply: NO_EXCEPTION status, then flat_binder_object. */
+        unsigned long handle = get64(read, 84);
         num("  handle: ", handle);
         ok = complete == 0x7206 && reply_cmd == 0x40407203 && handle == 1;
     }
