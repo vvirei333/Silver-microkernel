@@ -27,6 +27,7 @@
 #![no_std]
 
 pub mod binder;
+pub mod aosp;
 pub mod binder_uapi;
 pub mod broker;
 

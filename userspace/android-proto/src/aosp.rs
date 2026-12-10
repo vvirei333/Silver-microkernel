@@ -1,0 +1,414 @@
+//! AOSP `IServiceManager` protocol for the Phase 6 shim.
+//!
+//! The context manager is binder handle 0. Its transactions carry AOSP
+//! `Parcel` payloads: the interface descriptor and every service name are
+//! UTF-16 strings with a 4-byte length prefix, and a returned service is a
+//! `flat_binder_object` of type `HANDLE`.
+//!
+//! This module implements the wire subset a client needs to reach the
+//! servicemanager:
+//!
+//! | code | transaction        |
+//! |------|--------------------|
+//! | 1    | `getService`       |
+//! | 2    | `checkService`     |
+//! | 3    | `addService`       |
+//! | 4    | `listServices`     |
+//!
+//! It is transport-agnostic and allocation-free: [`ServiceManager::transact`]
+//! reads a parcel and writes the reply parcel into a caller slice, so the same
+//! code runs under host tests and behind `/dev/binder`.
+
+#![allow(dead_code)]
+
+pub const GET_SERVICE: u32 = 1;
+pub const CHECK_SERVICE: u32 = 2;
+pub const ADD_SERVICE: u32 = 3;
+pub const LIST_SERVICES: u32 = 4;
+
+pub const MAX_NAME_UNITS: usize = 64;
+pub const MAX_SERVICES: usize = 16;
+
+/// `flat_binder_object` type for a remote handle.
+const FLAT_TYPE_HANDLE: u32 = 3;
+
+/// A service name, stored as UTF-16 to match the AOSP parcel exactly. The
+/// shim accepts ASCII service names, which is what AOSP and HALs use.
+#[derive(Copy, Clone, Eq, PartialEq)]
+pub struct Name {
+    len: u8,
+    units: [u16; MAX_NAME_UNITS],
+}
+
+pub const EMPTY_NAME: Name = Name {
+    len: 0,
+    units: [0; MAX_NAME_UNITS],
+};
+
+impl Name {
+    pub fn from_ascii(bytes: &[u8]) -> Option<Self> {
+        if bytes.is_empty() || bytes.len() > MAX_NAME_UNITS {
+            return None;
+        }
+        let mut units = [0_u16; MAX_NAME_UNITS];
+        for (index, &byte) in bytes.iter().enumerate() {
+            if !byte.is_ascii() {
+                return None;
+            }
+            units[index] = u16::from(byte);
+        }
+        Some(Self {
+            len: bytes.len() as u8,
+            units,
+        })
+    }
+
+    pub fn from_units(units: &[u16]) -> Option<Self> {
+        if units.is_empty() || units.len() > MAX_NAME_UNITS {
+            return None;
+        }
+        let mut out = [0_u16; MAX_NAME_UNITS];
+        out[..units.len()].copy_from_slice(units);
+        Some(Self {
+            len: units.len() as u8,
+            units: out,
+        })
+    }
+
+    pub fn units(&self) -> &[u16] {
+        &self.units[..self.len as usize]
+    }
+
+}
+
+#[derive(Copy, Clone)]
+struct Slot {
+    name: Name,
+    handle: u32,
+    used: bool,
+}
+
+const EMPTY_SLOT: Slot = Slot {
+    name: EMPTY_NAME,
+    handle: 0,
+    used: false,
+};
+
+pub struct ServiceManager {
+    slots: [Slot; MAX_SERVICES],
+}
+
+impl ServiceManager {
+    pub const fn new() -> Self {
+        Self {
+            slots: [EMPTY_SLOT; MAX_SERVICES],
+        }
+    }
+
+    pub fn add(&mut self, name: Name, handle: u32) -> bool {
+        if handle == 0 {
+            return false;
+        }
+        if self.slots.iter().any(|slot| slot.used && slot.name == name) {
+            return false;
+        }
+        let Some(slot) = self.slots.iter_mut().find(|slot| !slot.used) else {
+            return false;
+        };
+        *slot = Slot {
+            name,
+            handle,
+            used: true,
+        };
+        true
+    }
+
+    pub fn get(&self, name: Name) -> Option<u32> {
+        self.slots
+            .iter()
+            .find(|slot| slot.used && slot.name == name)
+            .map(|slot| slot.handle)
+    }
+
+    pub fn list(&self, out: &mut [Name]) -> usize {
+        let mut count = 0;
+        for slot in self.slots.iter().filter(|slot| slot.used) {
+            if count == out.len() {
+                break;
+            }
+            out[count] = slot.name;
+            count += 1;
+        }
+        count
+    }
+
+    /// Handles one context-manager transaction. Returns the reply parcel length
+    /// written to `out`, or `None` for an unsupported code or malformed parcel.
+    pub fn transact(&mut self, code: u32, payload: &[u8], out: &mut [u8]) -> Option<usize> {
+        let mut reader = ParcelReader::new(payload);
+        let mut descriptor = [0_u16; MAX_NAME_UNITS];
+        // Every call starts with the interface descriptor.
+        reader.read_string16(&mut descriptor)?;
+        match code {
+            GET_SERVICE | CHECK_SERVICE => {
+                let mut units = [0_u16; MAX_NAME_UNITS];
+                let len = reader.read_string16(&mut units)?;
+                let name = Name::from_units(&units[..len])?;
+                let handle = self.get(name);
+                let mut writer = ParcelWriter::new(out);
+                writer.write_object(handle)?;
+                Some(writer.len())
+            }
+            ADD_SERVICE => {
+                let mut units = [0_u16; MAX_NAME_UNITS];
+                let len = reader.read_string16(&mut units)?;
+                let name = Name::from_units(&units[..len])?;
+                // The client sends the binder object, then flags and an
+                // optional isolation descriptor; the skeleton reads the object.
+                let handle = reader.read_object()??;
+                if !self.add(name, handle) {
+                    return None;
+                }
+                Some(0)
+            }
+            LIST_SERVICES => {
+                let mut names = [EMPTY_NAME; MAX_SERVICES];
+                let count = self.list(&mut names);
+                let mut writer = ParcelWriter::new(out);
+                writer.write_i32(count as i32)?;
+                for name in &names[..count] {
+                    writer.write_string16(name)?;
+                }
+                Some(writer.len())
+            }
+            _ => None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parcel reader / writer (the subset servicemanager uses)
+// ---------------------------------------------------------------------------
+
+pub struct ParcelReader<'a> {
+    buffer: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> ParcelReader<'a> {
+    pub fn new(buffer: &'a [u8]) -> Self {
+        Self { buffer, offset: 0 }
+    }
+
+    pub fn read_i32(&mut self) -> Option<i32> {
+        let bytes = self.take(4)?;
+        Some(i32::from_le_bytes(bytes.try_into().unwrap()))
+    }
+
+    /// Reads a `string16` into `out`, returning its unit count. `-1` is a null
+    /// string and is reported as zero units.
+    pub fn read_string16(&mut self, out: &mut [u16]) -> Option<usize> {
+        let length = self.read_i32()?;
+        if length < 0 {
+            return Some(0);
+        }
+        let units = length as usize;
+        if units > out.len() {
+            return None;
+        }
+        for slot in out.iter_mut().take(units) {
+            let bytes = self.take(2)?;
+            *slot = u16::from_le_bytes(bytes.try_into().unwrap());
+        }
+        // string16 data is padded to a 4-byte boundary.
+        let padding = (4 - (units * 2) % 4) % 4;
+        self.take(padding)?;
+        Some(units)
+    }
+
+    /// Reads a `flat_binder_object`. Returns `Some(None)` for a null object.
+    pub fn read_object(&mut self) -> Option<Option<u32>> {
+        let kind = {
+            let bytes = self.take(4)?;
+            u32::from_le_bytes(bytes.try_into().unwrap())
+        };
+        if kind == 0 {
+            return Some(None);
+        }
+        let _flags = self.take(4)?;
+        let pointer = {
+            let bytes = self.take(8)?;
+            u64::from_le_bytes(bytes.try_into().unwrap())
+        };
+        let _cookie = self.take(8)?;
+        if kind == FLAT_TYPE_HANDLE {
+            Some(Some(pointer as u32))
+        } else {
+            // Local binders and fds need the object table, which this layer
+            // does not model yet.
+            None
+        }
+    }
+
+    fn take(&mut self, length: usize) -> Option<&'a [u8]> {
+        let end = self.offset.checked_add(length)?;
+        if end > self.buffer.len() {
+            return None;
+        }
+        let slice = &self.buffer[self.offset..end];
+        self.offset = end;
+        Some(slice)
+    }
+}
+
+pub struct ParcelWriter<'a> {
+    buffer: &'a mut [u8],
+    offset: usize,
+}
+
+impl<'a> ParcelWriter<'a> {
+    pub fn new(buffer: &'a mut [u8]) -> Self {
+        Self { buffer, offset: 0 }
+    }
+
+    pub fn len(&self) -> usize {
+        self.offset
+    }
+
+    pub fn write_i32(&mut self, value: i32) -> Option<()> {
+        self.put(&value.to_le_bytes())
+    }
+
+    pub fn write_string16(&mut self, name: &Name) -> Option<()> {
+        let units = name.units();
+        self.put(&(units.len() as i32).to_le_bytes())?;
+        for unit in units {
+            self.put(&unit.to_le_bytes())?;
+        }
+        let padding = (4 - (units.len() * 2) % 4) % 4;
+        self.put(&[0_u8; 4][..padding])
+    }
+
+    /// Writes a remote handle as a `flat_binder_object`, or a null object.
+    pub fn write_object(&mut self, handle: Option<u32>) -> Option<()> {
+        let Some(handle) = handle else {
+            // A null strong binder is a zero object header in this subset.
+            return self.write_i32(0);
+        };
+        self.put(&FLAT_TYPE_HANDLE.to_le_bytes())?;
+        self.put(&0_u32.to_le_bytes())?;
+        self.put(&u64::from(handle).to_le_bytes())?;
+        self.put(&0_u64.to_le_bytes())
+    }
+
+    fn put(&mut self, bytes: &[u8]) -> Option<()> {
+        let end = self.offset.checked_add(bytes.len())?;
+        if end > self.buffer.len() {
+            return None;
+        }
+        self.buffer[self.offset..end].copy_from_slice(bytes);
+        self.offset = end;
+        Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn descriptor() -> [u8; 64] {
+        // "android.os.IServiceManager" as string16: length 25, units, padding.
+        let text = b"android.os.IServiceManager";
+        let mut out = [0_u8; 64];
+        out[0..4].copy_from_slice(&(text.len() as i32).to_le_bytes());
+        for (i, &b) in text.iter().enumerate() {
+            out[4 + i * 2] = b;
+        }
+        out[4 + text.len() * 2] = 0;
+        out[5 + text.len() * 2] = 0;
+        out
+    }
+
+    fn add_payload(name: &str, handle: u32) -> [u8; 128] {
+        let mut out = [0_u8; 128];
+        let desc = descriptor();
+        out[..4 + 25 * 2 + 2].copy_from_slice(&desc[..4 + 25 * 2 + 2]);
+        let mut at = 4 + 25 * 2 + 2;
+        out[at..at + 4].copy_from_slice(&(name.len() as i32).to_le_bytes());
+        at += 4;
+        for (i, &b) in name.as_bytes().iter().enumerate() {
+            out[at + i * 2] = b;
+        }
+        at += name.len() * 2;
+        let padding = (4 - (name.len() * 2) % 4) % 4;
+        out[at + padding.saturating_sub(1)..at + padding].fill(0);
+        at += padding;
+        out[at..at + 4].copy_from_slice(&FLAT_TYPE_HANDLE.to_le_bytes());
+        out[at + 4..at + 8].copy_from_slice(&0_u32.to_le_bytes());
+        out[at + 8..at + 16].copy_from_slice(&u64::from(handle).to_le_bytes());
+        out[at + 16..at + 24].copy_from_slice(&0_u64.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn add_and_get_roundtrip() {
+        let mut manager = ServiceManager::new();
+        let payload = add_payload("android.echo", 7);
+        assert_eq!(
+            manager.transact(ADD_SERVICE, &payload, &mut [0_u8; 64]),
+            Some(0)
+        );
+
+        let mut payload = [0_u8; 128];
+        let desc = descriptor();
+        payload[..4 + 25 * 2 + 2].copy_from_slice(&desc[..4 + 25 * 2 + 2]);
+        let at = 4 + 25 * 2 + 2;
+        payload[at..at + 4].copy_from_slice(&(12_i32).to_le_bytes());
+        for (i, &b) in b"android.echo".iter().enumerate() {
+            payload[at + 4 + i * 2] = b;
+        }
+        let mut reply = [0_u8; 64];
+        let used = manager.transact(GET_SERVICE, &payload, &mut reply).unwrap();
+        assert!(used >= 24);
+        let kind = u32::from_le_bytes(reply[0..4].try_into().unwrap());
+        assert_eq!(kind, FLAT_TYPE_HANDLE);
+        let handle = u64::from_le_bytes(reply[8..16].try_into().unwrap());
+        assert_eq!(handle, 7);
+    }
+
+    #[test]
+    fn unknown_service_is_a_null_object() {
+        let mut manager = ServiceManager::new();
+        let mut payload = [0_u8; 128];
+        let desc = descriptor();
+        payload[..4 + 25 * 2 + 2].copy_from_slice(&desc[..4 + 25 * 2 + 2]);
+        let at = 4 + 25 * 2 + 2;
+        payload[at..at + 4].copy_from_slice(&(7_i32).to_le_bytes());
+        for (i, &b) in b"missing".iter().enumerate() {
+            payload[at + 4 + i * 2] = b;
+        }
+        let mut reply = [0_u8; 64];
+        let used = manager
+            .transact(GET_SERVICE, &payload, &mut reply)
+            .expect("null object is still a reply");
+        assert!(used >= 4);
+        assert_eq!(u32::from_le_bytes(reply[0..4].try_into().unwrap()), 0);
+    }
+
+    #[test]
+    fn list_reports_registered_names() {
+        let mut manager = ServiceManager::new();
+        assert!(manager.add(Name::from_ascii(b"svc.one").unwrap(), 3));
+        assert!(manager.add(Name::from_ascii(b"svc.two").unwrap(), 4));
+        let mut payload = [0_u8; 64];
+        let desc = descriptor();
+        payload[..4 + 25 * 2 + 2].copy_from_slice(&desc[..4 + 25 * 2 + 2]);
+        let mut reply = [0_u8; 256];
+        let used = manager
+            .transact(LIST_SERVICES, &payload, &mut reply)
+            .unwrap();
+        assert!(used > 4);
+        let count = i32::from_le_bytes(reply[0..4].try_into().unwrap());
+        assert_eq!(count, 2);
+    }
+}
