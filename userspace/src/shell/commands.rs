@@ -31,6 +31,7 @@ const COMMANDS: &[&str] = &[
     "cat",
     "touch",
     "run",
+    "binder",
     "sl",
     "mkdir",
     "rm",
@@ -138,6 +139,7 @@ pub fn execute(command: &str) {
             #[cfg(feature = "linux-abi")]
             {
                 syscall::print("  linuxrun <path>  Run a Linux ABI ELF (x8 = Linux syscall)\r\n");
+            syscall::print("  binder           Run the /dev/binder probe from /sfs\r\n");
                 syscall::print("  linuxrun-<app>   Run /sfs/apps/<app> or /sfs/<app>\r\n");
                 syscall::print("  linuxstart <app> Run /sfs/<app>-serve, then /sfs/<app>\r\n");
                 syscall::print("  phosh            Shortcut for `linuxstart phosh`\r\n");
@@ -201,6 +203,8 @@ pub fn execute(command: &str) {
         Some("cat") => run_utility(syscall::PROGRAM_CAT, words.next().unwrap_or("")),
         Some("touch") => touch_command(words.next()),
         Some("run") => run_elf(words.next().unwrap_or("")),
+        #[cfg(feature = "linux-abi")]
+        Some("binder") => run_linux_alias("binder"),
         #[cfg(feature = "linux-abi")]
         Some("linuxrun") => run_linux_elf(words.next().unwrap_or("")),
         #[cfg(feature = "linux-abi")]

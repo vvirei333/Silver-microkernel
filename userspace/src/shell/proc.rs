@@ -172,7 +172,12 @@ pub(super) fn spawn_linux_alias(name: &str) -> Option<u64> {
         return None;
     }
     let mut path = [0_u8; 160];
-    for prefix in [b"/sfs/apps/".as_slice(), b"/sfs/".as_slice()] {
+    // Bundle, SFS root, then the Linux probe naming convention.
+    for prefix in [
+        b"/sfs/apps/".as_slice(),
+        b"/sfs/".as_slice(),
+        b"/sfs/linux-".as_slice(),
+    ] {
         let total = prefix.len() + name.len();
         if total >= path.len() {
             continue;
