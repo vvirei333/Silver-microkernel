@@ -28,6 +28,7 @@
 
 pub mod binder;
 pub mod binder_uapi;
+pub mod broker;
 
 pub const MAGIC: u8 = 0xA7;
 pub const VERSION: u8 = 1;
