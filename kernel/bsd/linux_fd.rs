@@ -263,6 +263,9 @@ enum Target {
     /// virtio-input driver. The index selects the device; the flag mirrors
     /// `O_NONBLOCK` so a blocking read waits for the next event.
     Input(usize, bool),
+    /// The `/dev/binder` transport skeleton: the kernel validates and copies
+    /// the `BINDER_WRITE_READ` buffer, binder semantics stay in EL0.
+    Binder { nonblock: bool },
     /// A synthetic directory listing (`/dev/dri`), with the next entry index.
     DirList {
         entries: &'static [&'static str],
@@ -864,6 +867,7 @@ fn drm_nodes() -> &'static [&'static str] {
 /// `/dev` listing: udev enumerate and glib scan the device root.
 const DEV_NODES: &[&str] = &[
     "dri", "input", "shm", "null", "zero", "full", "urandom", "random", "console", "tty0", "tty1",
+    "binder",
 ];
 
 /// The `/dev/input` directory, sized to the devices the kernel brought up.
@@ -1051,6 +1055,9 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
             "/dev/full" => Some(Target::Full),
             "/dev/urandom" | "/dev/random" => Some(Target::Random),
             "/dev/ivshmem" => Some(Target::Ivshmem),
+            "/dev/binder" | "/dev/binderfs/binder" => Some(Target::Binder {
+                nonblock: flags & O_NONBLOCK != 0,
+            }),
             // The udmabuf controller: llvmpipe opens it to turn memfds into
             // dmabuf fds, which is how it builds its native fence support.
             "/dev/udmabuf" => Some(Target::Udmabuf),
@@ -1430,7 +1437,7 @@ pub fn read(task: u64, fd: u64, buffer: u64, count: u64) -> Result<u64, u64> {
                 crate::scheduler::sleep(1);
             }
         }
-        Target::Null | Target::Full | Target::Ivshmem | Target::GpuFb => Ok(0),
+        Target::Null | Target::Full | Target::Ivshmem | Target::GpuFb | Target::Binder { .. } => Ok(0),
         Target::Zero => {
             let chunk = alloc::vec![0_u8; (count as usize).min(64 * 1024)];
             user_memory::copy_to_user(&chunk, buffer).map_err(|_| EFAULT)?;
@@ -1577,6 +1584,7 @@ pub fn write(task: u64, fd: u64, buffer: u64, count: u64) -> Result<u64, u64> {
             }
         }
         Target::Input(_, _)
+        | Target::Binder { .. }
         | Target::Null
         | Target::Zero
         | Target::Random
@@ -1756,6 +1764,7 @@ pub fn stat_fields(task: u64, fd: u64) -> Result<(u32, u64, u64, Option<u64>), u
         | Target::Random
         | Target::Ivshmem
         | Target::GpuFb => (S_IFCHR | 0o666, 0, fd.max(1), None),
+        Target::Binder { .. } => (S_IFCHR | 0o666, 0, fd.max(1), Some(makedev(10, 60))),
         Target::Input(index, _) => (
             S_IFCHR | 0o660,
             0,
@@ -3208,7 +3217,7 @@ pub fn status_flags(task: u64, fd: u64) -> Option<u64> {
         | Target::MemFd(_)
         | Target::Udmabuf
         | Target::Epoll(_) => (O_RDWR, false),
-        Target::Input(_, nonblock) => (O_RDWR, nonblock),
+        Target::Input(_, nonblock) | Target::Binder { nonblock } => (O_RDWR, nonblock),
     };
     Some(access | if nonblock { O_NONBLOCK } else { 0 })
 }
@@ -3237,7 +3246,7 @@ pub fn set_nonblock(task: u64, fd: u64, nonblock: bool) -> Result<(), u64> {
                 *flag = nonblock;
                 true
             }
-            Some(Target::Input(_, flag)) => {
+            Some(Target::Input(_, flag)) | Some(Target::Binder { nonblock: flag }) => {
                 *flag = nonblock;
                 true
             }
@@ -3272,6 +3281,7 @@ fn poll_ready_at(task: u64, fd: u64, depth: u8) -> Option<i16> {
             }
         }
         Target::Ivshmem | Target::GpuFb => POLLIN | POLLOUT,
+        Target::Binder { .. } => POLLOUT,
         Target::Sysfs(_, _)
         | Target::Proc(_, _)
         | Target::DirList { .. }
@@ -3622,6 +3632,12 @@ pub fn input_device(task: u64, fd: u64) -> Option<usize> {
         Some(Target::Input(index, _)) => Some(index),
         _ => None,
     }
+}
+
+/// True when `fd` names the `/dev/binder` transport skeleton.
+pub fn is_binder(task: u64, fd: u64) -> bool {
+    let task = crate::scheduler::fd_table_owner(task);
+    matches!(lookup(task, fd), Some(Target::Binder { .. }))
 }
 
 /// True when `fd` names the virtio-gpu scanout framebuffer.

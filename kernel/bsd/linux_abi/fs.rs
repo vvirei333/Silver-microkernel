@@ -353,6 +353,62 @@ pub(super) fn linux_readv(fd: u64, iovec: u64, count: u64) -> u64 {
 /// evdev capability ioctls for `/dev/input/eventN`. Returns `None` when
 /// the request is not an `E`-type evdev command, so the caller can answer
 /// `ENOTTY` like every other non-terminal descriptor.
+/// `/dev/binder` transport skeleton: validate the uapi argument and copy the
+/// write/read bookkeeping. The kernel never parses transactions; the EL0
+/// broker owns binder semantics. No read events are produced until it attaches.
+fn binder_ioctl(request: u64, argument: u64) -> u64 {
+    const BINDER_WRITE_READ: u64 = 0xC030_6201;
+    const BINDER_SET_MAX_THREADS: u64 = 0x4004_6205;
+    const BINDER_SET_CONTEXT_MGR: u64 = 0x4004_6207;
+    const BINDER_THREAD_EXIT: u64 = 0x4004_6208;
+    const BINDER_VERSION: u64 = 0xC004_6209;
+    const PROTOCOL_VERSION: i32 = 8;
+    const MAX_BUFFER: u64 = 16 * 1024 * 1024;
+    match request {
+        BINDER_VERSION => {
+            if user_memory::copy_to_user(&PROTOCOL_VERSION.to_le_bytes(), argument).is_err() {
+                return errno(EFAULT);
+            }
+            0
+        }
+        BINDER_SET_MAX_THREADS | BINDER_SET_CONTEXT_MGR | BINDER_THREAD_EXIT => {
+            let mut raw = [0_u8; 4];
+            if user_memory::copy_from_user(argument, &mut raw).is_err() {
+                return errno(EFAULT);
+            }
+            0
+        }
+        BINDER_WRITE_READ => {
+            let mut raw = [0_u8; 48];
+            if user_memory::copy_from_user(argument, &mut raw).is_err() {
+                return errno(EFAULT);
+            }
+            let field = |at: usize| u64::from_le_bytes([
+                raw[at], raw[at + 1], raw[at + 2], raw[at + 3],
+                raw[at + 4], raw[at + 5], raw[at + 6], raw[at + 7],
+            ]);
+            let (write_size, write_consumed, write_buffer) = (field(0), field(8), field(16));
+            let (read_size, read_consumed, read_buffer) = (field(24), field(32), field(40));
+            if write_size > MAX_BUFFER
+                || read_size > MAX_BUFFER
+                || write_consumed > write_size
+                || read_consumed > read_size
+                || (write_size != 0 && write_buffer == 0)
+                || (read_size != 0 && read_buffer == 0)
+            {
+                return errno(EINVAL);
+            }
+            raw[8..16].copy_from_slice(&write_size.to_le_bytes());
+            raw[32..40].copy_from_slice(&read_consumed.to_le_bytes());
+            if user_memory::copy_to_user(&raw, argument).is_err() {
+                return errno(EFAULT);
+            }
+            0
+        }
+        _ => errno(ENOTTY),
+    }
+}
+
 fn input_ioctl(index: usize, request: u64, argument: u64) -> Option<u64> {
     // _IOC layout: dir 30..32, size 16..30, type 8..16, nr 0..8.
     if ((request >> 8) & 0xff) != 0x45 {
@@ -498,6 +554,9 @@ pub(super) fn linux_ioctl(fd: u64, request: u64, argument: u64) -> u64 {
         if let Some(result) = crate::drm::render_ioctl(request, argument) {
             return result;
         }
+    }
+    if linux_fd::is_binder(task, fd) {
+        return binder_ioctl(request, argument);
     }
     if let Some(index) = linux_fd::input_device(task, fd) {
         if let Some(result) = input_ioctl(index, request, argument) {
