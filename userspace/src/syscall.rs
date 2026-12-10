@@ -110,6 +110,12 @@ pub const PROGRAM_WOLFSER: u64 = 20;
 /// Native security regression probe (M2 capability gates). It carries no
 /// initial rights: only the shell grants it `CAP_MMIO` for the run.
 pub const PROGRAM_SECPROBE: u64 = 21;
+/// Android personality skeleton: the `android.servicemanager` task.
+pub const PROGRAM_ANDROID_INIT: u64 = 22;
+/// Android personality skeleton: the `android.echo` service.
+pub const PROGRAM_ANDROID_ECHO: u64 = 23;
+/// Android personality skeleton: phase-1 smoke test client.
+pub const PROGRAM_ANDROID_PROBE: u64 = 24;
 /// Sentinel program ID for tasks spawned from a dynamically loaded ELF.
 pub const PROGRAM_DYNAMIC: u64 = u64::MAX - 1;
 pub const CAP_MMIO: u32 = 1 << 4;
@@ -121,8 +127,6 @@ pub const CAP_KILL: u32 = 1 << 0;
 pub const CAP_WAIT: u32 = 1 << 1;
 /// Map a physical range the owner consented to share; region-scoped.
 pub const CAP_DMA_SHARE: u32 = 1 << 10;
-/// Open the active seat's display/input nodes; apps get fds over SCM_RIGHTS.
-pub const CAP_SEAT: u32 = 1 << 11;
 pub const OPEN_READ: u64 = 0;
 pub const OPEN_WRITE: u64 = 1;
 pub const OPEN_APPEND: u64 = 2;
@@ -529,7 +533,12 @@ pub fn cap_grant(cap_id: u64, recipient_task_id: u64, rights: u32) -> bool {
 
 /// Id of the caller's first capability for `target` covering `rights`.
 pub fn cap_find(target: u64, rights: u32) -> Option<u64> {
-    optional_id(unsafe { syscall2(SYS_CAP_FIND, target, rights as u64) })
+    // The kernel answers 0 when no capability matches; unlike a task id, 0 is
+    // never a valid capability id, so it must map to None here.
+    match unsafe { syscall2(SYS_CAP_FIND, target, rights as u64) } {
+        0 | SYSCALL_ERROR => None,
+        id => Some(id),
+    }
 }
 
 /// Owner-consented share: grant `recipient` the right to map exactly

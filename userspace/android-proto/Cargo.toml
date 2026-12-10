@@ -1,0 +1,10 @@
+[package]
+name = "android-proto"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Wire protocol for the Android personality skeleton on Silver"
+
+[lib]
+name = "android_proto"
+path = "src/lib.rs"

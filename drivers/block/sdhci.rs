@@ -1,6 +1,6 @@
 //! Polled SDHCI core with a small board-quirk layer.
 //!
-//! The BCM2712 SD slot is `sdio1` in the BCM2712 tree (`brcm,bcm2712-sdhci`),
+//! The BCM2712 SDHCI controller is `sdio1` in the BCM2712 tree (`brcm,bcm2712-sdhci`),
 //! not a device behind RP1. The register model is standard SDHCI; only the
 //! pin mux and the base-clock fallback are BCM2712-specific. This driver uses
 //! PIO, one command and one 512-byte block at a time: the SFS path runs with

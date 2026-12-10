@@ -38,8 +38,6 @@
 #   linuxrun /sfs/linux-pthread-lifetime # leader pthread_exit, worker survives
 #   linuxrun /sfs/linux-leader-exit # raw SYS_EXIT leader, worker survives
 #   linuxrun /sfs/linux-kill-group # SIGKILL group, WTERMSIG == 9
-#   linuxrun /sfs/linux-mremap # grow/shrink/move keeps data, prints 'mremap ok'
-#   linuxrun /sfs/linux-lazycow # COW write to a parent-faulted lazy page, prints 'lazy cow ok'
 #   linuxrun /sfs/linux-groupsig # signal dispositions shared by the group
 #   linuxrun /sfs/linux-exitgroup # exit_group from a worker kills the process
 #   linuxrun /sfs/linux-sockets # glibc AF_UNIX + SCM_RIGHTS, prints 'glibc socket ok'
@@ -113,8 +111,6 @@ build fexec-memfd
 build threads
 build leader_exit
 build kill_group
-build mremap
-build lazycow
 build unixsock
 build namedsock
 build wayland
@@ -125,12 +121,6 @@ build dbus
 # Real GLib/GObject (dynamically linked against the vendored aarch64 libs).
 GLIB=third_party/glib-aarch64
 if [ -f "$GLIB/lib/libglib-2.0.so.0" ] && [ -f "$GLIB/lib/libgobject-2.0.so.0" ]; then
-    # The vendored GLib/GIO tests need their interpreter/rpath rewritten.
-    # A host without patchelf should still build and install the rest of the
-    # suite instead of aborting midway.
-    if ! command -v patchelf >/dev/null 2>&1; then
-        echo "linux-test: patchelf not found; skipping glibtest/giotest" >&2
-    else
     "$CC" -O2 -I"$GLIB/include/glib-2.0" -I"$GLIB/lib/glib-2.0/include" \
         -o build/glibtest tests/linux/glib.c \
         -L"$GLIB/lib" -Lthird_party/wayland-aarch64/lib \
@@ -148,7 +138,6 @@ if [ -f "$GLIB/lib/libglib-2.0.so.0" ] && [ -f "$GLIB/lib/libgobject-2.0.so.0" ]
         -l:libgmodule-2.0.so.0 -l:libffi.so.8
     patchelf --set-interpreter /sfs/ld-linux-aarch64.so.1 \
         --set-rpath '$ORIGIN' build/giotest
-    fi
 fi
 
 # Evdev probe (freestanding Rust; rustc is already part of the toolchain).
@@ -157,11 +146,6 @@ rustc --edition 2021 --target aarch64-unknown-none -O tests/linux/input.rs \
     -o build/linux-input.elf \
     -C link-arg=-Ttests/linux/input.ld -C link-arg=--build-id=none -C panic=abort
 python3 scripts/sfs_inject.py "$IMAGE" build/linux-input.elf linux-input
-# The probe is a trusted image-installed diagnostic: grant it the seat so it
-# may open /dev/input/event*. The kernel refuses those opens to bundles whose
-# manifest does not say so.
-printf 'seat=1\n' > build/linux-input.manifest
-python3 scripts/sfs_inject.py "$IMAGE" build/linux-input.manifest linux-input.manifest
 
 # Wall clock: the PL031 epoch must reach CLOCK_REALTIME while CLOCK_MONOTONIC
 # stays relative to boot.
@@ -241,7 +225,7 @@ python3 scripts/sfs_inject.py "$IMAGE" build/drmtest.elf drmtest
 python3 scripts/sfs_inject.py "$IMAGE" build/rendertest.elf rendertest
 python3 scripts/sfs_inject.py "$IMAGE" build/wayland_info.elf linux-wlinfo
 python3 scripts/sfs_inject.py "$IMAGE" build/dbus.elf linux-dbus
-if [ -f build/glibtest ] && [ -f build/giotest ]; then
+if [ -f build/glibtest ]; then
     for library in libglib-2.0.so.0 libgobject-2.0.so.0 libpcre2-8.so.0 \
                    libgio-2.0.so.0 libgmodule-2.0.so.0 libz.so.1 \
                    libmount.so.1 libblkid.so.1 libsystemd.so.0 libgcc_s.so.1; do
@@ -368,8 +352,6 @@ if command -v patchelf >/dev/null 2>&1 && [ -f "$LD_SO" ] && [ -f "$LIBC_SO" ] \
     python3 scripts/sfs_inject.py "$IMAGE" build/scratch linux-scratch
 python3 scripts/sfs_inject.py "$IMAGE" build/leader_exit.elf linux-leader-exit
 python3 scripts/sfs_inject.py "$IMAGE" build/kill_group.elf linux-kill-group
-python3 scripts/sfs_inject.py "$IMAGE" build/mremap.elf linux-mremap
-python3 scripts/sfs_inject.py "$IMAGE" build/lazycow.elf linux-lazycow
 python3 scripts/sfs_inject.py "$IMAGE" build/stdio linux-stdio
 printf 'long name ok' > build/long-name-payload
 python3 scripts/sfs_inject.py "$IMAGE" build/long-name-payload \

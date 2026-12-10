@@ -21,9 +21,10 @@
 - **Сеть — наша, в консоли.** `net_server`/smoltcp (DHCP, DNS, TCP, HTTP,
   TLS) остаётся базовой возможностью ОС; Linux-приложения получают её через
   слой совместимости.
-- **Linux ABI + Denial DE — активная цель** (решение 2026-11-19: phosh
-  брошен, прикладной DE — Denial/denialwm, Smithay+Flutter). Горизонт —
-  **месяцы**. Ниже — узкий технический срез, который делает это достижимым.
+- **Linux ABI + Android personality — активная цель** (2026-12: AOSP 16
+  в EL0, ядро без Android-кода; Linux ABI остаётся для Debian/glibc).
+  Горизонт — **месяцы**. Ниже — технический срез, который делает это
+  достижимым.
 
 ## 1. Консоль (база)
 
@@ -61,7 +62,7 @@ inline-CSS и внешними стилями до 64 KiB. Закладки `Ctr
 спиннером, а хост копирует только завершённый кадр. Это всё ещё текстовый
 reader: DOM/JavaScript/CSS-движка и медиа-конвейера нет, поэтому **YouTube
 здесь работать не может** — для него нужен WebKit/Gecko-класс движок по
-треку Linux ABI + Denial. Дальше: укрепление TLS (больше корней, RTC,
+треку Linux ABI + Android personality. Дальше: укрепление TLS (больше корней, RTC,
 энтропия, TLS 1.2), полноценные формы/виджеты, keep-alive,
 damage-прямоугольники, `date` (RTC), pager, больше applets.
 
@@ -117,88 +118,38 @@ Linux-номер syscall (x8) и транслирует в VFS/память/IPC.
 Acceptance: busybox `ls/cat/sh` и статический `hello` работают без
 Silver-специфичных патчей.
 
-## 4. Denial DE (активная цель, месяцы)
+## 4. Android personality (активная цель, месяцы)
 
-**Пивот 2026-11-19:** phosh/phoc брошены (upstream-баги, GTK-стек тяжёлый).
-Прикладной DE — **Denial (denialwm/denial)**: Wayland-композитор на Smithay,
-шелл — Flutter, встроенный в процесс композитора (deniald). Скриншот-путь
-не нужен: рендер идёт через наш DRM (virtio-gpu) → scanout.
+Android 16 (AOSP, API 36) — сменная личность в EL0, а не часть ядра.
+Сделано и проверено в QEMU (этапы 1-4): framed IPC и сервис-менеджер,
+relay транзакций с caller id, shared-буферы, передача capability с правами и
+heap-сервис менеджера (единственный держатель `CAP_MMIO`). Дымовой тест:
+`ANDROID: SMOKE PASS`.
 
-- **Стек**: Alpine edge boot chain + Debian trixie arm64 glibc-рунтайм
-  (mesa/llvmpipe, seatd, libinput, glib) + denial aarch64 пакеты;
-  образ `build/werewolf-alpine-glibc-denial.img`, билдер
-  `tools/build_glibc_denial.py`, резолвер `tools/debian_repo.py`.
-- **deniald** запускается с `--flutter-bundle /usr/lib/denial/flutter
-  --wayland --no-xwayland` (без бандла — RuntimeLimit::TestOnly, выход после
-  self-теста).
-- Ядро получило большой glibc-компат-слой: signalfd, inotify, fsync,
-  rt_sigtimedwait, SOCK_SEQPACKET, AF_NETLINK-стаб (udev monitor),
-  sched_*/priority, procfs maps/environ/cpuinfo, mkdirat-ENOENT семантика,
-  socket-namespace stat/unlink, group-kill при терминирующих сигналах,
-  полный DRM atomic UAPI (SET_CLIENT_CAP, planes, properties, blobs,
-  CLOSEFB, PRIME export/import, ADDFB2).
-- **Текущий статус**: deniald стартует engine-сессию, внешний
-  `/sfs/wl-client` проходит registry-handshake и получает список globals, но
-  deniald перестаёт читать клиента: event loop крутится level-triggered на
-  listener/client-сокетах, не разбирая bind/shm-pool. Этот dispatch-livelock —
-  текущий подозреваемый в отсутствии frame clock; первого кадра по-прежнему
-  нет. Lazy-fill kill из `mmu::map_user_pages_at_inner` исправлен в `6846e49`.
-  Детали — в `handoff.md` "2026-11-22 (day)".
-
-Вехи:
-
-| Веха | Результат |
-| --- | --- |
-| P1 | Linux ABI: busybox `sh`, glibc-бинарники |
-| P2 | deniald проходит seatd/DrmDevice/EGL (llvmpipe) |
-| P3 | [сделано] deniald: Wayland-сокет, portal IPC, GPU transfer, atomic TEST_ONLY, control socket — полный DE-флоу до старта Flutter |
-| P4 | [текущая точка] ICU закрыт; MMU lazy-fill kill исправлен; wl-client проходит registry-handshake, затем deniald застревает в dispatch-livelock; engine idle, первого кадра нет (см. handoff "2026-11-22 (day)") |
-| P5 | screencopy-minimal как первый внешний Wayland-клиент: handshake уже проверен, atomic commit буфера ещё нет |
-
-Риски: glibc-поведение (треды/exit_group/futex), системная интеграция deniald
-(systemd-crate, portal IPC, D-Bus), ввод через udev/evdev, производительность
-llvmpipe. Каждый риск закрывается своей вехой; диагностика — кольца + pmemsave.
-
-## 4a. Референс: Veda (только архитектура)
-
-Публичный проект [Veda](https://github.com/vahmoh/Veda) — независимое
-подтверждение выбранного вектора: Rust-microkernel, сервисы в userspace,
-сеть отдельным сервисом на smoltcp, POSIX-слой, Linux-совместимость и
-браузер на портированном WebKit. Мы **не копируем** его код (GPL-3.0) и не
-берём ассеты; полезны только архитектурные решения:
-
-- ядро не знает про сеть: один сервис `network` поверх smoltcp;
-- DHCP/DNS/TCP — в этом сервисе; клиенты ходят через общий буфер/ring;
-- TLS — rustls + webpki-roots (no_std), HTTP — свой клиент поверх TCP;
-- браузер — отдельный процесс; у них это порт WebKit (месяцы работы), у нас
-  ближайший шаг — свой HTTP + HTML-подмножество в host-окно, WebKit/Denial —
-  следующий трек;
-- POSIX-слой, затем Linux ABI — тот же порядок, что в нашем плане.
-
-Их `NETWORKING.md` и `BROWSER.md` — хорошая карта рисков (TLS, sandbox,
-потоки, D-Bus); реализация остаётся нашей.
+Дальше: binder wire ABI (`BC_TRANSACTION`/`BR_TRANSACTION`), servicemanager
+и zygote/ART, HAL-шимы (composer, input, audio, sensors), SurfaceFlinger с
+software composer. Детали и границы — в
+[`ANDROID_PERSONALITY.md`](ANDROID_PERSONALITY.md).
 
 ## 5. Что паркуется
 
 - **Legion Y700 / SM8650**: профиль `tablet` собирается, но не развивается.
 - **Redmi 10C / fog**: RAM-only порт остаётся задокументированным
   ([`PORTING_FOG.md`](archive/PORTING_FOG.md)), но активная работа — сначала
-  QEMU/десктоп и Linux ABI/Denial.
-- **Phosh/phoc**: брошены 2026-11-19 (upstream phoc 0.55.1 heap corruption
-  и тяжёлый GTK-стек); образы и наработки сохранены, не развиваются.
+  QEMU/десктоп и Linux ABI/Android personality.
+- **Phosh/phoc и Smithay+Flutter-десктоп**: исторические эксперименты,
+  запаркованы; состояние сохранено в [`DENIAL.md`](DENIAL.md).
 - **Свой нативный композитор/окно**: удалены; DRM/KMS UAPI в ядре остаётся
-  путём для Denial, а не отдельной нативной графической подсистемой.
+  generic-путём для графической личности, а не отдельной подсистемой.
 
 ## 6. Ближайший порядок работ
 
-1. **Denial DE** — единственный путь к браузеру и приложениям:
-   - [сделано] Linux ABI (статика+динамика glibc), файлы, треды, futex,
-     Wayland/D-Bus транспорт, полный DRM atomic, glibc-компат-слой;
-   - [сделано] deniald проходит seatd → DrmDevice → EGL → Wayland-сокет;
-   - [сделано] внешний `/sfs/wl-client` проходит registry-handshake;
-   - дальше: dispatch-livelock после handshake (epoll/eventfd семантика);
-   - затем: frame clock → первый кадр, evdev/libinput ввод;
-   - затем: screencopy-minimal как первый внешний клиент.
+1. **Android personality** — путь к приложениям и браузеру:
+   - [сделано] framed IPC, сервис-менеджер, relay, shared-буферы, capability
+     и heap (этапы 1-4, QEMU smoke PASS);
+   - дальше: binder wire ABI и первый AOSP-сервис;
+   - затем: servicemanager + zygote/ART;
+   - затем: HAL-шимы и SurfaceFlinger (software composer).
 2. Сеть как база ОС: keep-alive, больше корней TLS, RTC/энтропия. Это
    обслуживание базы, не прикладной слой.
 3. Wolfser: только поддержка current-состояния (багфиксы), без новых

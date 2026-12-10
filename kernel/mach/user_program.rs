@@ -21,6 +21,12 @@ pub const WOLFSER: u64 = 20;
 /// the shell grants CAP_MMIO for the run, and the probe grants it down to the
 /// owner/attacker children it spawns.
 pub const SECPROBE: u64 = 21;
+/// Android personality skeleton: the EL0 service manager.
+pub const ANDROID_INIT: u64 = 22;
+/// Android personality skeleton: the echo service used by the smoke test.
+pub const ANDROID_ECHO: u64 = 23;
+/// Android personality skeleton: phase-1 smoke test client.
+pub const ANDROID_PROBE: u64 = 24;
 
 /// Sentinel program ID for tasks spawned from a dynamically loaded ELF (the
 /// `run <path>` path). Distinct from `u64::MAX`, which marks kernel tasks.
@@ -47,6 +53,12 @@ static UTILS_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/utils.elf"))
 #[cfg(not(feature = "fog"))]
 static WOLFSER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wolfser.elf"));
 static SECPROBE_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/secprobe.elf"));
+#[cfg(feature = "android-personality")]
+static ANDROID_INIT_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/android_init.elf"));
+#[cfg(feature = "android-personality")]
+static ANDROID_ECHO_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/android_echo.elf"));
+#[cfg(feature = "android-personality")]
+static ANDROID_PROBE_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/android_probe.elf"));
 static BIGDIR_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bigdir.elf"));
 static BIGFILE_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bigfile.elf"));
 
@@ -70,6 +82,12 @@ pub fn image(program: u64) -> Option<&'static [u8]> {
         #[cfg(not(feature = "fog"))]
         WOLFSER => Some(WOLFSER_ELF),
         SECPROBE => Some(SECPROBE_ELF),
+        #[cfg(feature = "android-personality")]
+        ANDROID_INIT => Some(ANDROID_INIT_ELF),
+        #[cfg(feature = "android-personality")]
+        ANDROID_ECHO => Some(ANDROID_ECHO_ELF),
+        #[cfg(feature = "android-personality")]
+        ANDROID_PROBE => Some(ANDROID_PROBE_ELF),
         BIGDIR => Some(BIGDIR_ELF),
         BIGFILE => Some(BIGFILE_ELF),
         _ => None,

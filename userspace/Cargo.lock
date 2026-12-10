@@ -38,6 +38,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "android-proto"
+version = "0.1.0"
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -708,6 +712,7 @@ dependencies = [
 name = "silver_userspace"
 version = "1.0.3"
 dependencies = [
+ "android-proto",
  "embedded-io",
  "embedded-tls",
  "p256",

@@ -6,8 +6,8 @@ Silver and WerewolfOS are developed together toward an operating system that
 is **safe, fast, and free software**. Silver remains a microkernel: keep the
 mechanism small, isolate services and drivers, and make access explicit.
 WerewolfOS supplies the native system, userspace, storage, and mobile
-experience. Denial is the first desktop environment we want to see running
-on both QEMU and the Redmi 10C.
+experience. The first full userspace target is an Android 16 personality in
+EL0; the Linux ABI remains available for Debian/glibc stacks.
 
 ## Design references
 
@@ -34,9 +34,8 @@ on both QEMU and the Redmi 10C.
 
 ## Development path
 
-1. Reach FT1.0: show the real Denial lockscreen in QEMU and on the Redmi 10C.
-   These are separate acceptance targets and each needs saved logs and visual
-   evidence.
+1. Boot the Android 16 personality to its launcher in QEMU, then move the same
+   stack onto the tablet. Each target needs saved logs and visual evidence.
 2. Use QEMU and RAM-only `fastboot boot` as repeatable test loops. The Redmi is
    an experimental stand; preserve a known recovery path and keep persistent
    storage writes behind explicit, verified milestones.

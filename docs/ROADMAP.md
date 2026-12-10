@@ -41,7 +41,7 @@ Done (2026-11-23, release track 1.0.3): versioned release bundle
 (`scripts/make_release.sh` -> `MANIFEST` + `SHA256SUMS` + tarball), a release
 gate that boots the packaged artifacts (`scripts/release_smoke.py`), and
 [docs/INSTALL.md](../docs/INSTALL.md) with the QEMU quickstart plus an honest
-board status/port checklist. Physical boards without a boot log are *not supported*: the
+board status/port checklist. Raspberry Pi 4/5 are *not supported*: the
 `Bcm2712` platform, tree-derived UART/GIC/timer bases, PSCI conduit and a
 generic SDHCI block path exist in software, but no board serial log exists.
 Persistence of SFS writes across a reboot is verified
@@ -63,32 +63,29 @@ Open: evdev input, errno sweeps, ioctl coverage gaps as they surface,
 io_uring (not started). The MMU lazy-fill bug is fixed; no open MMU issue is
 known.
 
-## Phase 4 — Mobile Environment (Denial WM) — PARTIALLY IMPLEMENTED (current focus)
+## Phase 4 — Android personality in EL0 — IN PROGRESS (current focus)
 
-Done: image builders (Alpine + Debian arm64 staging), OpenRC boot chain,
-seatd handoff, deniald boots through portal → Wayland frontend → GPU
-transfer → engine session start.
+Done: framed IPC and the service manager, relayed transactions with caller
+identity, shared-buffer transactions, delegated-capability transactions, and a
+manager-owned heap (phases 1-4). The QEMU smoke test prints
+`ANDROID: SMOKE PASS`.
 
-Current: first rendered desktop frame. The external `/sfs/wl-client` now
-completes the registry handshake and receives the global list; deniald then
-stops dispatching the client and spins level-triggered on its sockets. Split
-work:
+Current: the binder wire ABI and the first AOSP components.
 
-1. Explain the post-handshake epoll/eventfd dispatch livelock.
-2. Engine: Denial's KMS frame-clock wake path (why runner threads idle).
-3. Verify an atomic commit for a client buffer, then the first frame.
-4. Then: input (evdev `/dev/input` + udev glue for libinput), screen
-   capture client, desktop services.
+1. `BC_TRANSACTION`/`BR_TRANSACTION` over the framed transport.
+2. servicemanager and zygote bootstrap; ART.
+3. HAL shims: composer, input, audio, sensors.
+4. SurfaceFlinger with a software composer.
 
 ## Phase 5 — Beyond QEMU (later)
 
 - Persistent writable SFS is done; devfs-style enumeration remains.
 - Driver-process split for gpu/blk.
-- First physical target: the **Legion Y700 (SM8650)** guest under crosvm +
-  Gunyah. The kernel now reaches `kernel_main` and its early console inside
-  that VM; next are virtio-pci/ITS, block storage and display. The Redmi 10C
-  (`fog`, SM6225) port is PARKED; its platform support (`platform.rs`,
-  `fog.rs`, GENI UART, simplefb) remains behind feature flags.
+  board serial log, so no hardware milestone is claimed.
+- Hardware bring-up resumes after the QEMU desktop milestone: the Redmi 10C
+  (`fog`, SM6225) port is PARKED, its kernel-side platform support
+  (`platform.rs`, `fog.rs`, GENI UART, simplefb) already merged behind
+  feature flags. The Legion Y700 tablet target is abandoned.
 - RISC-V: considered, not started, no claims.
 
 ## Redmi 10C hardware track — FT roadmap
@@ -97,7 +94,8 @@ The Redmi 10C (`rain`, SM6225) is now the active hardware validation target.
 Its incremental device milestones and acceptance checks are tracked in
 [`REDMI_FT_ROADMAP.md`](REDMI_FT_ROADMAP.md). The FT stages start with
 repeatable RAM boot and reusable DT-based device discovery, continue through
-touch and read-only SFS/rootfs, then WerewolfOS console and Denial, and end
+touch and read-only SFS/rootfs, then WerewolfOS console and a userspace
+personality, and end
 with a recoverable stable device release. Persistent partition changes are
 deferred until the earlier RAM milestones and recovery procedure are proven.
 

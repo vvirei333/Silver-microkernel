@@ -8,25 +8,16 @@ use super::*;
 /// unmap succeeds, teardown releases the address space exactly once, and a
 /// second teardown with the same root token is refused.
 pub fn run_self_test() -> bool {
-    let mut mask = 0u32;
-    let mut wide_mask = 0u32;
-
     let Some((private, private_generation)) = frame_allocator::alloc_page_tagged() else {
-        mask |= 1 << 0;
-        report(mask, wide_mask);
         return false;
     };
     let Some((data, data_generation)) = frame_allocator::alloc_page_tagged() else {
         frame_allocator::free_page_tagged(private, private_generation);
-        mask |= 1 << 1;
-        report(mask, wide_mask);
         return false;
     };
     let Some((root, space)) = create_task_space(private, 0, None, false) else {
         frame_allocator::free_page_tagged(data, data_generation);
         frame_allocator::free_page_tagged(private, private_generation);
-        mask |= 1 << 2;
-        report(mask, wide_mask);
         return false;
     };
 
@@ -38,48 +29,15 @@ pub fn run_self_test() -> bool {
     let still_mapped = mapped && user_page_is_mapped(root, va);
     let unmapped = mapped && unmap_user_pages_at(root, va, 1);
     let gone = mapped && !user_page_is_mapped(root, va);
-    if !mapped {
-        mask |= 1 << 3;
-    }
-    if !partial_refused {
-        mask |= 1 << 4;
-    }
-    if !still_mapped {
-        mask |= 1 << 5;
-    }
-    if !unmapped {
-        mask |= 1 << 6;
-    }
-    if !gone {
-        mask |= 1 << 7;
-    }
 
-    // Exercise the user window's edges and, when the window spans one, both
-    // sides of a 1 GiB L1 boundary. The old hard-coded QEMU VAs (0x7fff_f000,
-    // 0xc000_0000, ...) are outside the kirby/khaje window
-    // [USER_MMAP_VA, USER_MMAP_MAX_VA), so the mapping guard correctly refused
-    // them and the self-test failed on hardware.
-    let mut candidates = [
-        USER_MMAP_VA,
-        USER_MMAP_VA + GRANULE,
-        USER_MMAP_MAX_VA - 2 * GRANULE,
-        USER_MMAP_MAX_VA - GRANULE,
-    ];
-    let boundary = (USER_MMAP_VA + (1 << 30) - 1) & !((1 << 30) - 1);
-    if boundary > USER_MMAP_VA && boundary + GRANULE <= USER_MMAP_MAX_VA {
-        candidates[2] = boundary - GRANULE;
-        candidates[3] = boundary;
-    }
-    for (index, high_va) in candidates.into_iter().enumerate() {
+    // Exercise both sides of the 1 GiB L1 boundary and the former Denial
+    // fault address. Each mapping must be independently visible and removable.
+    let mut wide_ok = true;
+    for high_va in [0x7fff_f000, 0x8000_0000, 0x8122_f000, 0xc000_0000] {
         let installed = map_user_pages_at(root, high_va, data, 1, PROT_WRITE);
         let visible = installed && user_physical_address(root, high_va) == Some(data);
         let removed = installed && unmap_user_pages_at(root, high_va, 1);
-        if !(installed && visible && removed && !user_page_is_mapped(root, high_va)) {
-            wide_mask |= 1 << index;
-        }
-    }
-    if wide_mask != 0 {
-        mask |= 1 << 8;
+        wide_ok &= installed && visible && removed && !user_page_is_mapped(root, high_va);
     }
 
     frame_allocator::free_page_tagged(data, data_generation);
@@ -88,38 +46,16 @@ pub fn run_self_test() -> bool {
     // without freeing anything else. Quiet: this refusal is the expected
     // result, not a fault.
     let stale_refused = !destroy_task_space_inner(space, 0, 0, asid_of(root), false);
-    if !space_released {
-        mask |= 1 << 9;
-    }
-    if !stale_refused {
-        mask |= 1 << 10;
-    }
 
-    if mask != 0 {
-        report(mask, wide_mask);
-    }
-    mask == 0
+    mapped
+        && partial_refused
+        && still_mapped
+        && unmapped
+        && gone
+        && wide_ok
+        && space_released
+        && stale_refused
 }
-
-#[cfg(feature = "crosvm")]
-fn report(mask: u32, wide_mask: u32) {
-    fn hex(value: u32) {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        let mut text = [0u8; 8];
-        for (index, slot) in text.iter_mut().enumerate() {
-            *slot = HEX[((value >> (28 - index * 4)) & 0xf) as usize];
-        }
-        crate::ns16550::write_bytes(&text);
-    }
-    crate::ns16550::write_str("\r\nMMU SELFTEST FAIL mask=");
-    hex(mask);
-    crate::ns16550::write_str(" wide=");
-    hex(wide_mask);
-    crate::ns16550::write_str("\r\n");
-}
-
-#[cfg(not(feature = "crosvm"))]
-fn report(_mask: u32, _wide_mask: u32) {}
 
 /// Proves the enlarged user DMA window really spans more than one 2 MiB L2
 /// group and that an oversized request is refused without side effects. The

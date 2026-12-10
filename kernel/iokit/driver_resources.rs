@@ -11,7 +11,7 @@
 //! fixed PL011 address. A missing or disabled node leaves the driver
 //! unbound (dead hardware, not a crash).
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use crate::fdt::{DriverKind, DriverNode, MAX_DRIVER_NODES};
 use crate::mutex::Mutex;
@@ -53,7 +53,6 @@ static UART_CLK: AtomicU32 = AtomicU32::new(0);
 
 const UART_KIND_PL011: u8 = 1;
 const UART_KIND_GENI: u8 = 2;
-const UART_KIND_NS16550: u8 = 3;
 
 /// GIC distributor base/size bound from the live tree (0 when absent).
 static GIC_BASE: AtomicU64 = AtomicU64::new(0);
@@ -64,9 +63,6 @@ static TIMER_INTID: AtomicU32 = AtomicU32::new(0);
 /// distributor on real controllers, so it is bound separately.
 static GIC_CPU_BASE: AtomicU64 = AtomicU64::new(0);
 static GIC_CPU_SIZE: AtomicU64 = AtomicU64::new(0);
-/// The live tree described a GICv3. `gic::init` must take the system-register
-/// path even on a board whose `Kind` is not hardcoded as GICv3.
-static GIC_V3: AtomicBool = AtomicBool::new(false);
 
 const MAX_MMIO_CLAIMS: usize = 16;
 
@@ -109,7 +105,6 @@ pub fn init(dtb: Option<&[u8]>) {
             match node.kind {
                 DriverKind::Pl011 => UART_KIND_PL011,
                 DriverKind::GeniUart => UART_KIND_GENI,
-                DriverKind::Ns16550 => UART_KIND_NS16550,
             },
             Ordering::Release,
         );
@@ -133,19 +128,7 @@ pub fn init(dtb: Option<&[u8]>) {
 
     // The interrupt controller is a device like any other: if the tree
     // describes one, that is the range drivers may be granted.
-    if let Some(mut gic) = tree.gic() {
-        #[cfg(feature = "crosvm")]
-        {
-            // The Gunyah shim's payload tree advertises 0x08000000/0x08010000,
-            // but crosvm's vGIC MMIO is at 0x3FFF0000/0x3FFD0000. This runs
-            // after fog::probe, so the override must live here too.
-            if gic.distributor == 0x0800_0000 {
-                gic.distributor = 0x3FFF_0000;
-                gic.second = 0x3FFD_0000;
-                gic.stride = 0x2_0000;
-                gic.second_size = 0x2_0000;
-            }
-        }
+    if let Some(gic) = tree.gic() {
         GIC_BASE.store(gic.distributor, Ordering::Release);
         let size = match gic.kind {
             crate::fdt::GicKind::V2 => 0x1000,
@@ -155,24 +138,6 @@ pub fn init(dtb: Option<&[u8]>) {
         if gic.kind == crate::fdt::GicKind::V2 {
             GIC_CPU_BASE.store(gic.second, Ordering::Release);
             GIC_CPU_SIZE.store(gic.second_size, Ordering::Release);
-        } else {
-            // A tree-described GICv3 (SM8650/Y700 and any future board) keeps
-            // its distributor, redistributor window and INTIDs. The built-in
-            // defaults are another machine's addresses and must never be used
-            // once the tree has spoken.
-            GIC_V3.store(true, Ordering::Release);
-            crate::gicv3::require_tree_configuration();
-            let timer = TIMER_INTID.load(Ordering::Acquire);
-            if timer != 0 && gic.distributor != 0 && gic.second != 0 {
-                crate::gicv3::configure(
-                    gic.distributor as usize,
-                    gic.second as usize,
-                    gic.stride as usize,
-                    gic.second_size as usize,
-                    timer,
-                    UART_IRQ.load(Ordering::Acquire),
-                );
-            }
         }
     }
 }
@@ -185,7 +150,6 @@ pub fn dtb_uart_node() -> Option<(DriverKind, Range, Option<u32>)> {
     let kind = match UART_KIND.load(Ordering::Acquire) {
         UART_KIND_PL011 => DriverKind::Pl011,
         UART_KIND_GENI => DriverKind::GeniUart,
-        UART_KIND_NS16550 => DriverKind::Ns16550,
         _ => return None,
     };
     let irq = UART_IRQ.load(Ordering::Acquire);
@@ -251,12 +215,6 @@ pub fn gic_range() -> Option<Range> {
 pub fn timer_intid() -> Option<u32> {
     let intid = TIMER_INTID.load(Ordering::Acquire);
     (intid != 0).then_some(intid)
-}
-
-/// Whether the live tree described a GICv3, so `gic::init` must use the
-/// system-register path regardless of the board's built-in identity.
-pub fn gic_is_v3() -> bool {
-    GIC_V3.load(Ordering::Acquire)
 }
 
 /// Whether the interrupt controller came from the live device tree (as

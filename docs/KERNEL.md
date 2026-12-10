@@ -5,9 +5,8 @@
 > Primary source of truth: `src/` (single kernel crate, ~70 modules).
 
 Silver is a no_std Rust microkernel for AArch64. Everything runs in EL0 tasks;
-the kernel is the only EL1 code. The development targets are QEMU `virt`
-(Cortex-A72, GICv3) and the Legion Y700 (SM8650) guest under crosvm + Gunyah.
-BCM2712 support code has no hardware log. The parked Redmi 10C (`fog`, SM6225)
+the kernel is the only EL1 code. The development target is QEMU `virt`
+(Cortex-A72, GICv3); No physical board is selected or claimed. The parked Redmi 10C (`fog`, SM6225)
 bring-up shares the same kernel through `platform.rs`.
 
 ## 1. Memory management — IMPLEMENTED

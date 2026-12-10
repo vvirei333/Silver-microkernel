@@ -1,39 +1,37 @@
 # WerewolfOS — Implementation Status
 
-_Last refreshed: 2026-12-07. Verification markers: **IMPLEMENTED** (proven
+_Last refreshed: 2026-11-26. Verification markers: **IMPLEMENTED** (proven
 by code + boot self-tests or reproducible QEMU runs), **PARTIALLY
 IMPLEMENTED**, **EXPERIMENTAL**, **PLANNED**. Detailed session notes live in
 `handoff.md` (working notes); this file is the public summary._
 
 WerewolfOS is one OS on the Silver microkernel (AArch64, no_std Rust) with
 configurations assembled at the image level: **Console/IoT** (native
-userspace) and **Mobile** (Linux ABI + OpenRC + Denial WM). The desktop
-layer is **Denial (denialwm)** — a Smithay+Flutter Wayland compositor —
-replacing the parked phosh/phoc stack. See [ARCHITECTURE.md](ARCHITECTURE.md),
-[KERNEL.md](KERNEL.md), [LINUX_ABI.md](LINUX_ABI.md), [ROADMAP.md](ROADMAP.md).
+userspace) and **Android** (AOSP 16 personality in EL0; the Linux ABI remains
+for Debian/glibc stacks). The kernel contains no Android code. See
+[ARCHITECTURE.md](ARCHITECTURE.md), [KERNEL.md](KERNEL.md),
+[LINUX_ABI.md](LINUX_ABI.md), [ANDROID_PERSONALITY.md](ANDROID_PERSONALITY.md)
+and [ROADMAP.md](ROADMAP.md).
 
 ## Verification snapshot
 
 | Area | Marker | Evidence |
 |---|---|---|
-| Host unit tests | 291 pass | `cargo test --lib` |
 | Kernel: MMU/ASID, SMP scheduler, IPC/capabilities, EL0 containment | IMPLEMENTED | boot self-tests, fault-containment tests |
-| Capability security (seat, console, device ownership) | IMPLEMENTED | device opens gated by a `seat=1` bundle manifest, console sessions, per-client DRM ownership; 291 host tests; see `docs/SECURITY_REVIEW_2026-12-06.md` |
 | Performance instrumentation (`bench`), console handoff, SFS/VFS fast paths | IMPLEMENTED | `bench` rows below, 26/26 matrix, `smp-selftest` |
 | Native userspace (silverd, Howl, net_server, toolbox) | IMPLEMENTED | console runs |
 | SFS + VFS + scratch writes | IMPLEMENTED | VFS self-test, fsck |
 | Network (virtio-net device, smoltcp userspace stack) | IMPLEMENTED | DHCP/DNS/TCP/TLS fetches |
 | Linux ABI core (exec, mmap, fds, epoll, futex, signals, AF_UNIX) | IMPLEMENTED | tests/linux suite, glibc stacks boot |
 | Wall clock (PL031 RTC → `CLOCK_REALTIME`) | IMPLEMENTED (QEMU) | `RTC=PL031 epoch=...` at boot; `linux-clock` reports `rt=1795700784 mono=4` |
-| Mesa llvmpipe over DRM/KMS + udmabuf + syncobj fencing | IMPLEMENTED | deniald reaches GPU-transfer/TEST_ONLY stages |
-| Denial WM boot to engine session start | PARTIALLY IMPLEMENTED | deniald log stages verified |
-| First rendered desktop frame | IMPLEMENTED (QEMU) | stock Denial 0.6.14 engine reaches the Flutter embedder; screendumps are 1280x832, 2.32-2.36% non-black, ~928 colours. Injected digits + an upward swipe change a 24x28 region at the bottom centre (381 px) after the libinput backend is up. Remaining: frame pacing |
-| Block storage (SDHCI + virtio-blk) | IMPLEMENTED (QEMU) | SFS mounts over DTB/PCI SDHCI; CSD v1/v2, CMD17/24 and a write surviving reboot; no BCM2712 board log |
-| evdev input (`/dev/input/event0..1`) | IMPLEMENTED (keyboard + absolute pointer; Denial seat verified by a screendump diff) | two virtio-input devices, evdev ioctls (`EVIOCGVERSION/GID/GNAME/GBIT/GPROP/GKEY/GABS`) and `/dev/input` listing verified in QEMU; Denial opens `event0`/`event1` only because its bundle manifest carries `seat=1` (the kernel denies those opens to ordinary apps and waits for fd passing); the real systemd 257 `libudev` enumerates both devices from `/sys/class/input` + `uevent` with `ID_INPUT=1` / `ID_SEAT=seat0` (`linuxrun /sfs/udev-test`); real libinput 1.28 with its udev backend adds a keyboard and a pointer and delivers a `KEY_A` press as `LIBINPUT_EVENT_KEYBOARD_KEY` (`linuxrun /sfs/libinput-test`) |
+| Mesa llvmpipe over DRM/KMS + udmabuf + syncobj fencing | IMPLEMENTED | a glibc/Wayland test stack reaches GPU-transfer/TEST_ONLY stages |
+| Android service manager + framed IPC + shared buffers | IMPLEMENTED (QEMU) | `ANDROID: SMOKE PASS` for phases 1-4 |
+| Android surface pipeline (SurfaceFlinger/composer) | PLANNED | next personality phase |
+| evdev input (`/dev/input/event0..1`) | IMPLEMENTED (keyboard + absolute pointer) | two virtio-input devices, evdev ioctls (`EVIOCGVERSION/GID/GNAME/GBIT/GPROP/GKEY/GABS`) and `/dev/input` listing verified in QEMU; the real systemd 257 `libudev` enumerates both devices from `/sys/class/input` + `uevent` with `ID_INPUT=1` / `ID_SEAT=seat0` (`linuxrun /sfs/udev-test`); real libinput 1.28 with its udev backend adds a keyboard and a pointer and delivers a `KEY_A` press as `LIBINPUT_EVENT_KEYBOARD_KEY` (`linuxrun /sfs/libinput-test`) |
 | Package manager (in-OS) | PLANNED | host-side builders only |
 | Persistent writable SFS | IMPLEMENTED | writes survive reboot; `sfs_fsck` clean |
 | SFS journaling / crash consistency | PLANNED | no journal; an interrupted write can leave stale metadata |
-| Hardware ports | ACTIVE (Redmi 10C `fog`); Y700 blocked | Redmi: RAM-only `no_std,fog` boot to scheduler/Howl was verified on a `rain` unit (2026-11-03); the current `boot-reloc-reset-log.img` builds, but `fastboot boot` now stalls in the bulk download on this host. Y700: live FDT/GICv3/UART/ramoops bound, Kirby kernel + proven BootShim container build, stock partitions verified; fastboot bulk also stalls, inactive-slot `boot_b` plan documented (not executed). |
+| Hardware ports (Redmi 10C `fog`) | PARKED | platform support merged behind feature flags |
 
 Resolved kernel issue (2026-11-22, fix `6846e49`): the intermittent
 lazy-fill failure in `mmu::map_user_pages_at_inner` under heavy region churn
@@ -270,8 +268,8 @@ Console-image fixes in the same pass:
   `EAGAIN`, and timestamps come from the monotonic tick counter. The 50
   `/usr/share/libinput/*.quirks` files from Debian `libinput-bin` are staged
   in the test image (`sfs_inject.py` now creates nested destinations) and
-  `tools/build_glibc_denial.py` adds `libinput-bin` to the Denial closure, so
-  libinput no longer reports missing quirks data.
+  the legacy glibc image builder adds `libinput-bin`, so libinput no longer
+  reports missing quirks data.
 
 ### Kernel log ring
 `src/log.rs` mirrors every kernel console write — boot self-tests, direct
@@ -371,8 +369,8 @@ writes no UART output. A Rust panic adds `panic at file:line` and
 - Simplefb path: `FOG_PANEL` (0x5C00_0000, 720x1650, stride 720, ARGB8888)
   paints the Redmi `cont_splash` panel; QEMU runs a 128x96 synthetic selftest
   (`SIMPLEFB TEST PASS 128x96`). Pure canvas is host-tested. The native
-  simplefb path stays diagnostic; the active desktop path is Denial over the
-  kernel's DRM/KMS UAPI.
+  simplefb path stays diagnostic; the graphics path is the kernel's DRM/KMS
+  UAPI used by a userspace personality.
 
 ### Phosh desktop (parked 2026-11-19)
 
@@ -386,53 +384,15 @@ writes no UART output. A Rust panic adds `panic at file:line` and
   launching a GTK Terminal, typing and running commands.
 - Demo: `assets/demo-0.1.2.gif`, reproducible with `tools/demo.py`.
 - **Parked**: the upstream phoc 0.55.1 heap corruption (resolved as an
-  upstream bug on 2026-11-18) plus the heavy GTK stack led to the Denial
-  pivot below; the images and tooling stay in the tree, nothing develops.
+  upstream bug on 2026-11-18) plus the heavy GTK stack led to a later desktop
+  experiment that is now parked; the images and tooling stay in the tree.
 
-### Denial DE campaign (2026-11-19/20, active)
+### Historical desktop experiments (parked)
 
-- **Denial (denialwm/denial)**: Smithay-based Wayland compositor with an
-  embedded Flutter shell (`deniald`). Image
-  `build/werewolf-alpine-glibc-denial.img`: Alpine edge boot chain + Debian
-  trixie arm64 glibc runtime (mesa/llvmpipe, seatd, libinput, glib) + denial
-  aarch64 packages. Builders: `tools/build_glibc_denial.py` +
-  `tools/debian_repo.py`.
-- deniald 0.6.7 boots in full-DE mode (`--flutter-bundle
-  /usr/lib/denial/flutter --wayland --no-xwayland`; without the bundle it
-  intentionally runs a TestOnly self-test and exits): seatd activation →
-  DRM atomic discovery → **EGL Initialized / GLES 3.2 llvmpipe** → portal
-  IPC listening → **Wayland socket created** → DrmDevice initializing.
-- The kernel grew a large glibc-compat layer for this: signalfd4, fsync,
-  rt_sigtimedwait, SOCK_SEQPACKET, an AF_NETLINK stub for libudev, inotify,
-  sched_*/priority set, procfs maps/environ/cpuinfo/osrelease, mkdirat
-  missing-parent→ENOENT semantics, socket-namespace stat/unlink,
-  **group-kill on terminating signals** (self-kill → exit_group), and a
-  complete DRM atomic UAPI (planes, properties, blobs, CLOSEFB, PRIME
-  export/import, ADDFB2 with real DRM capacity semantics).
-- The kernel gained a large glibc/graphics compat layer for this: ioctl
-  ENOTTY-vs-EBADF semantics, STATX_MNT_ID, /proc fdinfo, signalfd4,
-  inotify, AF_NETLINK stub, fsync, rt_sigtimedwait, SOCK_SEQPACKET,
-  sched_*/priority, group-kill on terminating signals, a widened user VA
-  window (stack at 0xF0000000, mmap ~2.9 GiB), DRM syncobj ioctls +
-  DRM_CAP_SYNCOBJ, plane IN_FENCE_FD / CRTC OUT_FENCE_PTR fencing
-  properties, and a /dev/udmabuf controller (llvmpipe's native fences).
-- **libsystemd is replaced by a shim** in the image (26 sd_* stub symbols,
-  built with zig cc): the real library asserts deep inside its helpers when
-  systemd is absent; libudev.so.1 embeds the same sources statically, so the
-  builder also NOPs its fds_are_same_mount assert branches.
-- **Current stop** (2026-11-22): the Wayland registry handshake works — the
-  external `/sfs/wl-client` probe receives the global list. deniald then
-  stops dispatching: it spins level-triggered on the listener and client
-  sockets and never reads the follow-up bind/shm-pool messages. The Flutter
-  engine still never draws frame 1 (no post-engine atomic commits); this
-  dispatch livelock is the current suspect for the missing frame clock.
-  The intermittent lazy-fill kill was root-caused separately and fixed in
-  `6846e49`; no recurrence in four boots since. Details in `handoff.md`
-  "2026-11-22 (day)".
-- Debugging method: `no_mangle` static rings (TRACE_RING syscall history,
-  FAIL_RING, IOC_RING, FAULT_RING, LAZY_FAIL) read through QEMU monitor
-  `pmemsave`; helper `tools/boot_dump.py` boots, dumps and replays deniald's
-  stderr after exit.
+The phosh/phoc stack (above) and the later Smithay+Flutter attempt were
+desktop experiments on the Linux ABI. Both are parked; their state is kept in
+[DENIAL.md](DENIAL.md) as history. The active userspace direction is the
+Android personality.
 
 ### D-Bus
 - EXTERNAL auth (`SO_PEERCRED`), `Hello` method call, method return, signals.
@@ -561,16 +521,48 @@ contains the current test image.
 
 ## Next
 
-0. **Denial dispatch / first frame**: explain why deniald stops reading a
-   client after the registry handshake (epoll/eventfd level semantics are the
-   current suspects), then get the Flutter engine's frame clock to issue the
-   first atomic commit.
-1. **Route libinput events**: the udev backend now sees both devices; feed
-   `libinput_dispatch()` events into the compositor's seat instead of reading
-   evdev directly, and stage the `/usr/share/libinput` quirks data.
-2. **Y700 VM evidence**: the guest reaches `kernel_main` and its early
-   console under crosvm + Gunyah. Next: stable FDT access, virtio-pci/ITS and
-   virtio-blk under SFS before any display claim.
+0. **Android personality: binder wire ABI**: implement
+   `BC_TRANSACTION`/`BR_TRANSACTION` over the framed IPC, then bootstrap
+   servicemanager, zygote and ART.
+1. **Android input HAL**: route the existing evdev devices through the Linux
+   ABI into an Android input service.
+   BCM2712 SDHCI path with a real card. The software path is ready; no board
+   claim is made until that log exists.
 3. **Network base maintenance**: keep-alive, TLS roots/RNG, TLS 1.2.
 4. **SFS crash consistency**: journal or copy-on-write metadata; persistence
    across reboot already works.
+
+
+## 2026-12-08 — crosvm/Gunyah (Lenovo Y700) bring-up status
+
+Canonical detail: `silver-kernel-hist/docs/denial-bringup-2026-12-08.md` and
+`silver-kernel-hist/docs/block-fix-2026-12-08.md`. This is the cross-project
+summary.
+
+### virtio-blk
+- `CNTFRQ_EL0` is **0 under Gunyah**. All deadline math must use
+  `timer::counter_hz()` (19.2 MHz fallback); reading the register directly
+  made every request time out on its first poll.
+- The used-ring index is **not reliably visible** to the guest. Completion is
+  the DMA'd per-descriptor-triplet status byte, polled with a 200 ms counter
+  deadline.
+- Per-poll `dc ivac` was removed (the shared guest-RAM blob is assumed
+  coherent); one data invalidate remains on successful reads.
+- Request errors **fail-stop**: an in-place device reset can block on an MMIO
+  read with IRQs disabled. The `DEVICE_LOCK` spin is bounded.
+- `MAX_SECTORS = 128` (64 KiB batching).
+
+### Earlier userspace session on the Y700 (historical)
+
+A userspace session image booted on the tablet and showed the kernel colour
+bars; the image load stalled before the first frame. This is recorded as
+history alongside the desktop experiments; the tablet track is now the
+Android personality.
+
+### Host safety
+- Do **not** read the crosvm guest memfd (`/proc/<pid>/fd/6`): every session
+  that did ended with a tablet hard reset.
+- One VM start per boot. Reboot to clear Gunyah label leaks, then
+  `insmod gunyah-kvcalloc-gki-6.1.ko` and `gunyah-host-share-gki-6.1.ko`,
+  `ulimit -l unlimited`, `DROIDVM_SHIM_PARCEL_MB=512`.
+- Never combine `--pmem` with `--block` on the same image.

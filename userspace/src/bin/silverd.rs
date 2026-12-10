@@ -21,6 +21,15 @@ const NET_DRIVER: usize = 1;
 const NET_SERVER: usize = 2;
 const HOWL: usize = 3;
 const HOWLER: usize = 4;
+#[cfg(feature = "android-personality")]
+const ANDROID_INIT: usize = 5;
+#[cfg(feature = "android-personality")]
+const ANDROID_ECHO: usize = 6;
+#[cfg(feature = "android-personality")]
+const ANDROID_PROBE: usize = 7;
+#[cfg(feature = "android-personality")]
+const SERVICE_COUNT: usize = 8;
+#[cfg(not(feature = "android-personality"))]
 const SERVICE_COUNT: usize = 5;
 
 const SVC_RESTART: u8 = 0xF1;
@@ -73,6 +82,12 @@ pub extern "C" fn _start(_argument: u64) -> ! {
         Service::new("net_server", syscall::PROGRAM_NET_SERVER),
         Service::new("howl", syscall::PROGRAM_HOWL),
         Service::new("howler", syscall::PROGRAM_HOWLER),
+        #[cfg(feature = "android-personality")]
+        Service::new("android_init", syscall::PROGRAM_ANDROID_INIT),
+        #[cfg(feature = "android-personality")]
+        Service::new("android_echo", syscall::PROGRAM_ANDROID_ECHO),
+        #[cfg(feature = "android-personality")]
+        Service::new("android_probe", syscall::PROGRAM_ANDROID_PROBE),
     ];
 
     // Start in dependency order. A failure is not fatal any more: the same
@@ -164,6 +179,12 @@ fn try_start(index: usize, services: &mut [Service; SERVICE_COUNT]) -> bool {
                 start_howler(services[HOWL].task)
             }
         }
+        #[cfg(feature = "android-personality")]
+        ANDROID_INIT => start_android(syscall::PROGRAM_ANDROID_INIT),
+        #[cfg(feature = "android-personality")]
+        ANDROID_ECHO => start_android(syscall::PROGRAM_ANDROID_ECHO),
+        #[cfg(feature = "android-personality")]
+        ANDROID_PROBE => start_android(syscall::PROGRAM_ANDROID_PROBE),
         _ => None,
     };
 
@@ -333,6 +354,19 @@ fn start_howl() -> Option<(u64, u64)> {
 
 fn start_howler(howl: u64) -> Option<(u64, u64)> {
     spawn_and_grant(syscall::PROGRAM_HOWLER, howl, syscall::CAP_MMIO)
+}
+
+/// Only the service manager owns the shared-memory pool, so only it gets
+/// `CAP_MMIO`. Clients and services receive leases from the manager and need
+/// no device right of their own (stage 4).
+#[cfg(feature = "android-personality")]
+fn start_android(program: u64) -> Option<(u64, u64)> {
+    let rights = if program == syscall::PROGRAM_ANDROID_INIT {
+        syscall::CAP_MMIO
+    } else {
+        0
+    };
+    spawn_and_grant(program, 0, rights)
 }
 
 /// Waits for Scout's `SCOUT READY` handshake.

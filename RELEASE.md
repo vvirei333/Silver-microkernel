@@ -36,9 +36,8 @@ Artifacts (`dist/`, never committed):
 
 ### What does not work yet
 
-- **No physical board is supported yet.** The active hardware path is the
-  Legion Y700 (SM8650) guest under crosvm + Gunyah; BCM2712 software paths
-  have no board log. The Redmi 10C port is parked.
+- **No physical board is supported or selected.** QEMU `virt` is the verified
+  development target. The Redmi 10C port is parked.
 - **No first Denial frame.** deniald starts its Flutter engine session and an
   external Wayland client completes the registry handshake, but deniald then
   stops dispatching the client; no post-engine atomic commit is issued.
@@ -60,7 +59,7 @@ for the QEMU command and the board checklist.
 
 Verification at this revision: 272 host tests, eight feature builds, release
 smoke 8/8, SMP self-test 16 PASS / 0 FAIL on `-smp 4`, QEMU SDHCI with both
-card geometries, and no BCM2712 hardware log.
+card geometries, and.
 
 ## 0.1.2 — “First Howl” (historical)
 

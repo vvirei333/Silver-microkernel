@@ -42,6 +42,6 @@ Console-first shell with:
 - No package manager yet (image staging is done host-side by the builders
   in `tools/`; an in-OS manager is PLANNED).
 - No graphical shell in the native configuration (graphics belongs to the
-  Mobile configuration's Denial WM).
+  Android personality in EL0).
 - No daemon supervision framework beyond silverd's fixed tree; a service
   manager (rc.d-like, see DESIGN_DECISIONS.md) is PLANNED.
