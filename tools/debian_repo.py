@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Debian arm64 package fetcher/resolver for the glibc runtime the Denial
+"""Debian arm64 package fetcher/resolver for the glibc runtime the Android personality
 desktop needs.
 
-Denial ships aarch64 builds as glibc binaries (PT_INTERP
+Android personality ships aarch64 builds as glibc binaries (PT_INTERP
 /lib/ld-linux-aarch64.so.1, DT_NEEDED on libc.so.6/libgbm.so.1/libseat.so.1/
 libudev.so.1/libinput.so.10/...). Alpine has no glibc, so the runtime stack
 is staged from Debian trixie: this module resolves Depends closures against

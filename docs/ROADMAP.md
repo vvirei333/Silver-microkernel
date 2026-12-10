@@ -63,22 +63,19 @@ Open: evdev input, errno sweeps, ioctl coverage gaps as they surface,
 io_uring (not started). The MMU lazy-fill bug is fixed; no open MMU issue is
 known.
 
-## Phase 4 — Mobile Environment (Denial WM) — PARTIALLY IMPLEMENTED (current focus)
+## Phase 4 — Android personality in EL0 — IN PROGRESS (current focus)
 
-Done: image builders (Alpine + Debian arm64 staging), OpenRC boot chain,
-seatd handoff, deniald boots through portal → Wayland frontend → GPU
-transfer → engine session start.
+Done: framed IPC and the service manager, relayed transactions with caller
+identity, shared-buffer transactions, delegated-capability transactions, and a
+manager-owned heap (phases 1-4). The QEMU smoke test prints
+`ANDROID: SMOKE PASS`.
 
-Current: first rendered desktop frame. The external `/sfs/wl-client` now
-completes the registry handshake and receives the global list; deniald then
-stops dispatching the client and spins level-triggered on its sockets. Split
-work:
+Current: the binder wire ABI and the first AOSP components.
 
-1. Explain the post-handshake epoll/eventfd dispatch livelock.
-2. Engine: Denial's KMS frame-clock wake path (why runner threads idle).
-3. Verify an atomic commit for a client buffer, then the first frame.
-4. Then: input (evdev `/dev/input` + udev glue for libinput), screen
-   capture client, desktop services.
+1. `BC_TRANSACTION`/`BR_TRANSACTION` over the framed transport.
+2. servicemanager and zygote bootstrap; ART.
+3. HAL shims: composer, input, audio, sensors.
+4. SurfaceFlinger with a software composer.
 
 ## Phase 5 — Beyond QEMU (later)
 
@@ -97,7 +94,8 @@ The Redmi 10C (`rain`, SM6225) is now the active hardware validation target.
 Its incremental device milestones and acceptance checks are tracked in
 [`REDMI_FT_ROADMAP.md`](REDMI_FT_ROADMAP.md). The FT stages start with
 repeatable RAM boot and reusable DT-based device discovery, continue through
-touch and read-only SFS/rootfs, then WerewolfOS console and Denial, and end
+touch and read-only SFS/rootfs, then WerewolfOS console and a userspace
+personality, and end
 with a recoverable stable device release. Persistent partition changes are
 deferred until the earlier RAM milestones and recovery procedure are proven.
 

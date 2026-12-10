@@ -20,7 +20,7 @@ disagrees with a boot log is a bug in the document.
 | understand a decision | [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md) — decisions with reasons, including superseded ones |
 | see the plan | [ROADMAP.md](ROADMAP.md) — phases measured against the real code |
 | know where the code is going | [REFACTOR.md](REFACTOR.md) — modularisation plan and its rules |
-| work on the desktop track | [DENIAL.md](DENIAL.md), [VECTOR.md](VECTOR.md) |
+| work on the desktop track | [HISTORY_DESKTOP.md](HISTORY_DESKTOP.md), [VECTOR.md](VECTOR.md) |
 | read the boot/IPC/capability rules | [SECURITY.md](SECURITY.md), [CONFIGURATIONS.md](CONFIGURATIONS.md) |
 | contribute | [CONTRIBUTING.md](CONTRIBUTING.md) |
 

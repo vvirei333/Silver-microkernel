@@ -29,3 +29,6 @@ dist/
 redmi10c_poc/fts_driver/
 firmware/focaltech_ts_fw_xinli.bin
 port_trace.txt
+
+# Nested proto crate build output
+/userspace/android-proto/target

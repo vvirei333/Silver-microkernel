@@ -18,7 +18,7 @@ and the ABI translates Linux's syscall surface onto kernel services.
 | OpenRC + busybox boot chain | IMPLEMENTED |
 | **deniald** (Smithay compositor + embedded Flutter engine) | PARTIALLY IMPLEMENTED — engine session starts; first frame not yet produced (see STATUS.md) |
 | GTK4 test apps | IMPLEMENTED (test binaries) |
-| phosh/phoc | PARKED (upstream bug resolved; stack superseded by Denial) |
+| phosh/phoc | PARKED (upstream bug resolved; superseded by the Android personality) |
 
 ## Implemented syscall surface (highlights)
 

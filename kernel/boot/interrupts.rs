@@ -23,6 +23,21 @@ pub fn init() {
     if let Some(intid) = driver_resources::timer_intid() {
         gic::set_timer_irq(intid);
     }
+    // A GICv3 is programmed from the node the tree describes (distributor,
+    // redistributor, stride and INTIDs). Everything comes from the tree, so
+    // no platform is named here.
+    if let Some(gic) = driver_resources::gic() {
+        if matches!(gic.kind, crate::fdt::GicKind::V3) {
+            crate::gicv3::configure(
+                gic.distributor as usize,
+                gic.second as usize,
+                gic.stride as usize,
+                gic.second_size as usize,
+                driver_resources::timer_intid().unwrap_or(0),
+                driver_resources::uart_intid().unwrap_or(0),
+            );
+        }
+    }
     match driver_resources::gic_bases() {
         Some((distributor, cpu_interface)) => gic::init_at(distributor, cpu_interface),
         None => gic::init(),

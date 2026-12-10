@@ -3,15 +3,16 @@
 **Silver** is a bare-metal AArch64 microkernel written in Rust, with an
 optional Linux ABI layer.
 
-**Goal:** run real Linux userspace — glibc, Wayland, Mesa, full desktop
-environments — on top of a small capability-based microkernel, without a
-Linux kernel underneath.
+**Goal:** boot **Android 16 (AOSP)** — a real Android userspace, binder, HALs
+and the Android runtime — on top of a small capability-based microkernel,
+without a Linux kernel underneath. Linux/glibc stacks remain available through
+the optional Linux ABI, but Android is the target.
 
 **Status:** the console OS works (SMP, SFS, networking, shell, native
-EL0 apps); the Linux ABI boots a real Debian arm64 stack and is driving
-[Denial DE](https://github.com/denialwm/denial) (Smithay + Flutter
-compositor) through our own DRM/KMS — the desktop is being brought up,
-frame by frame.
+EL0 apps); the Linux ABI boots a real Debian arm64 stack. The active userspace
+target is an **Android 16 personality**: AOSP userland over Silver's framed
+IPC and shared-buffer transactions, with the kernel staying Android-agnostic.
+See [docs/ANDROID_PERSONALITY.md](docs/ANDROID_PERSONALITY.md).
 
 - Fresh status snapshot: [docs/STATUS.md](docs/STATUS.md) — capabilities,
   limits, the full Linux ABI test matrix, next steps.
@@ -33,7 +34,8 @@ frame by frame.
 | [docs/USERSPACE.md](docs/USERSPACE.md) | Native userspace: silverd, Howl, net_server, toolbox |
 | [docs/CONFIGURATIONS.md](docs/CONFIGURATIONS.md) | Console/IoT and Mobile configurations |
 | [docs/LINUX_ABI.md](docs/LINUX_ABI.md) | Linux compatibility layer: what runs, what is missing |
-| [docs/DENIAL.md](docs/DENIAL.md) | Denial WM on WerewolfOS (Mobile desktop) |
+| [docs/HISTORY_DESKTOP.md](docs/HISTORY_DESKTOP.md) | History: the parked Android personality experiment |
+| [docs/ANDROID_PERSONALITY.md](docs/ANDROID_PERSONALITY.md) | Android 16 userspace over Silver: phases, boundary, protocol |
 | [docs/FILESYSTEMS.md](docs/FILESYSTEMS.md) | SFS, scratch tree, synthetic /proc /sys /dev |
 | [docs/SECURITY.md](docs/SECURITY.md) | Security model, trust boundaries, disclosure |
 | [docs/DRIVER_MODEL.md](docs/DRIVER_MODEL.md) | Driver/device model and deviations |
@@ -50,11 +52,10 @@ image level:
 1. **Console / IoT** — native userspace: Silver kernel + SFS + network + Howl
    + Unix toolbox. The net_server/smoltcp stack (DHCP, DNS, TCP, HTTP, TLS)
    is deliberately ours.
-2. **Mobile** — the same kernel booting a Linux userspace chain through the
-   `linux-abi` layer: Alpine boot chain (busybox + OpenRC) with a Debian
-   trixie arm64 glibc runtime, and **Denial WM** (denialwm/denial — a
-   Smithay compositor with an embedded Flutter shell) rendering through our
-   own DRM/KMS UAPI with Mesa software rendering.
+2. **Android** — the same kernel hosting an AOSP 16 userspace personality in
+   EL0: framed IPC, delegated capabilities and shared buffers first; binder,
+   HAL shims and the Android runtime above them. The kernel contains no
+   Android code. The Linux ABI stays available for Debian/glibc stacks.
 
 Wolfser (the guest litehtml browser) remains available as a legacy demo but
 is frozen. The tablet target is abandoned; hardware ports are parked until
@@ -77,8 +78,8 @@ screen, unlock, the app grid, type-ahead search, launching the GTK Terminal
 and running `ls /sfs`. The frames are the pixels the kernel published into the
 host window (software rendering, 1024×768); `tools/demo.py` reproduces the run
 and re-records it. A higher-quality [MP4](assets/demo-0.1.2.mp4) and a
-[still](assets/demo-0.1.2-terminal.png) are in `assets/`. The active desktop
-track is now Denial DE (see the direction section above).
+[still](assets/demo-0.1.2-terminal.png) are in `assets/`. The later Android personality
+experiment is parked and documented as history in `docs/HISTORY_DESKTOP.md`.
 
 ## Screenshot
 
@@ -208,8 +209,9 @@ win. No XNU or Redox code is copied.
 
 ## Redmi 10C (`fog`, SM6225) — RAM-only bring-up (parked)
 
-> The active vector is QEMU/desktop + Linux ABI/Denial. This hardware port is
-> kept as a documented later milestone, not an active deliverable.
+> The active vector is QEMU/desktop + Linux ABI/Android personality. This
+> hardware port is kept as a documented later milestone, not an active
+> deliverable.
 
 Status as of 2026-11-03 (TASK №19–№23). The authoritative port document is
 [redmi10c_poc/README.md](redmi10c_poc/README.md).
@@ -299,10 +301,10 @@ reported only on a matching echo reply before the timeout.
 The native compositor, framebuffer backends, kernel surface objects and input
 driver were deleted. The console product remains the base; the graphical track
 is now the Linux ABI, not a native compositor. The kernel still exposes a
-DRM/KMS UAPI over virtio-gpu, and the Mobile image runs Denial (Smithay +
-Flutter) on it. `build_and_qemu.sh` boots the console OS with `-display none`;
-the shell runs over the serial line. Denial is a separate Linux image, not a
-console task.
+DRM/KMS path over virtio-gpu for glibc desktop stacks. `build_and_qemu.sh`
+boots the console OS with `-display none`; the shell runs over the serial
+line. Graphics belongs to a userspace personality in EL0, not to a console
+task.
 
 ## Phase 6: Dynamic ELF loader — complete
 
@@ -1023,8 +1025,8 @@ regression programs), `tablet` (SM8650, **parked**), `fog` (SM6225 RAM-only brin
 `fog-auto-reset` (diagnostic PSCI reset), `fog-hw-selftests` (run the newer
 MMU proofs on hardware) and `fog-timer-test`. Normal bare-metal boot starts
 silverd, which starts Scout, the network driver/server, Howl and Howler. There
-is no native graphics task in a console build; the Mobile image runs Denial
-as a Linux task. `build.rs` automatically builds and embeds every userspace
+is no native graphics task in a console build; graphics belongs to a
+userspace personality in EL0. `build.rs` automatically builds and embeds every userspace
 ELF; no separate userspace command is needed.
 
 ## Network
@@ -1224,8 +1226,8 @@ to 48 KiB of sanitized HTML and external CSS to 64 KiB; modern 200 KiB
 stylesheets (Wikipedia Vector) are skipped in favour of the reader view.
 Images are capped at four per page, and six tabs plus one text field per form
 are the current UI limits. **YouTube still cannot work here**; it needs a
-WebKit/Gecko-class engine with a media stack, which is the Linux ABI + Denial
-track, not another reader-mode increment. TLS runs in the guest and needs no
+WebKit/Gecko-class engine with a media stack, which is the Linux ABI track,
+not another reader-mode increment. TLS runs in the guest and needs no
 host, but the root store is intentionally small and certificate time is a fixed
 build date until the RTC lands; the viewer proxy remains the fallback.
 HTTP keep-alive and a full form/widget model are still ahead.
@@ -1472,7 +1474,7 @@ driver's contract.
 | [docs/FINAL_AUDIT.md](docs/archive/FINAL_AUDIT.md) | Historical audit: DMA window, Ed25519 signing, evidence and known limitations (surface/graphics parts superseded by the graphics removal) |
 | [docs/PORTING_FOG.md](docs/archive/PORTING_FOG.md) | Redmi 10C port plan (parked): console-over-UART/storage/power path, hardware unknowns and regression matrix |
 | [docs/REFERENCE.md](docs/archive/REFERENCE.md) | Reference console product: definition, acceptance checklist, current status, known gaps and next work |
-| [docs/VECTOR.md](docs/VECTOR.md) | Direction: console OS, host-rendered browser window, Linux ABI/Denial assessment and staged plan |
+| [docs/VECTOR.md](docs/VECTOR.md) | Direction: console OS, host-rendered browser, Android personality and staged plan |
 | [docs/MOBILE_LINUX_ARCH.md](docs/archive/MOBILE_LINUX_ARCH.md) | How postmarketOS/Nura works as mobile Linux (boot, deviceinfo, initramfs, Alpine/systemd, Phosh/phoc services) and what to borrow for WerewolfOS |
 | [docs/M3_DRIVER.md](docs/archive/M3_DRIVER.md) | M3.1a driver-task framework: region-scoped MMIO, driver resource table, `SYS_MMIO_GRANT`, limits and next DT slice |
 | [docs/M3_SIMPLEFB.md](docs/archive/M3_SIMPLEFB.md) | M3.2a simplefb boot framebuffer: contract, Redmi panel constants, QEMU selftest, limits |
@@ -1569,3 +1571,16 @@ by name (compatibility, ports, reviews, benchmarks) is always fine.
 ## License
 
 This project is licensed under the [MIT License](LICENSE).
+
+
+---
+
+> **Status 2026-12-08 (crosvm/Gunyah, Lenovo Y700).**
+> virtio-blk is fixed for the `CNTFRQ_EL0 = 0` and `used.idx`-invisible cases
+> (status-byte completion, fail-stop recovery). `WerewolfOS.img` boots to
+> `WEREWOLF: starting userspace session...` and shows the kernel colour bars,
+> but the userspace image load stalls and some boots take an EL1 abort at
+> `exception_vectors+0x200`.
+> See `docs/STATUS.md` and `docs/block-fix-2026-12-08.md`.
+> Do not read the crosvm guest memfd (it hard-resets the tablet); one VM start
+> per boot.

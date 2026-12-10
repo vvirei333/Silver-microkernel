@@ -997,5 +997,4 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "../platforms/legion-y700-kirby/y700_fdt_test.rs"]
 mod y700_fdt_test;

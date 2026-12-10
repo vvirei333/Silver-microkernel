@@ -21,7 +21,7 @@ pub(super) use silver_microkernel::table_registry::{
 
 pub(super) use crate::{
     frame_allocator,
-    memory::{phys_to_virt, virt_to_phys, DRAM_BASE, DRAM_END},
+    memory::{phys_to_virt, virt_to_phys, DRAM_BASE, DRAM_END, KERNEL_VIRT_BASE},
     smp::SpinLock,
 };
 
@@ -80,6 +80,10 @@ const PHYSICAL_ADDRESS_LIMIT: usize = 1 << 40;
 /// L1 slot that maps the first DRAM gigabyte; identity (VA == PA) at the
 /// right index. One gigabyte is the whole mapped window on every target.
 const DRAM_L1_INDEX: usize = DRAM_BASE >> 30;
+/// TTBR1 L0 slot that holds the kernel's high-half L1. Derived from the
+/// canonical kernel base, not assumed to be zero: 0xFFFF8000_00000000 sits at
+/// L0 index 0x100.
+const KERNEL_L0_INDEX: usize = (KERNEL_VIRT_BASE >> 39) & 0x1FF;
 
 const DESC_TABLE: u64 = 0b11;
 const DESC_BLOCK: u64 = 0b01;
@@ -126,16 +130,20 @@ static PAGE_TABLE_FRAMES: SpinLock<TableRegistry> = SpinLock::new(TableRegistry:
 /// Private 4 KB data window: L0 index 1, then L1/L2/L3 index 0.
 pub const PRIVATE_WINDOW_VA: usize = 0x0000_0080_0000_0000;
 const PRIVATE_WINDOW_L0_INDEX: usize = (PRIVATE_WINDOW_VA >> 39) & 0x1FF;
-/// Physical base of the user address space (the 2 MB user ELF image loads here).
-/// QEMU and the Redmi both use the DRAM base (0x4000_0000).
-pub const USER_IMAGE_VA: usize = DRAM_BASE;
+/// Virtual base of the user address space (the 2 MB user ELF image loads
+/// here). This is a *virtual* choice shared by every board and matches the
+/// userspace linker (`userspace/linker.ld`) and the ELF loader's window. It is
+/// deliberately not `DRAM_BASE`: on the Gunyah VM DRAM starts at 0x8000_0000,
+/// and pinning user VA to the DRAM base would collide with the kernel's own
+/// identity mapping. 0x4000_0000 sits in a slot that is free on every profile.
+pub const USER_IMAGE_VA: usize = 0x4000_0000;
 /// A sparse, per-task heap window after the ELF image. The engine-linked
 /// browser image is larger than 2 MiB now, so the window starts at 8 MiB;
 /// its L3 table is installed at spawn, while data pages are mapped by `brk`.
 pub const USER_HEAP_VA: usize = USER_IMAGE_VA + 0x80_0000;
 pub const USER_HEAP_MAX_PAGES: usize = 512;
 pub const USER_HEAP_MAX_SIZE: usize = USER_HEAP_MAX_PAGES * GRANULE;
-const USER_HEAP_L2_INDEX: usize = (USER_HEAP_VA - DRAM_BASE) / BLOCK_2M;
+const USER_HEAP_L2_INDEX: usize = (USER_HEAP_VA - USER_IMAGE_VA) / BLOCK_2M;
 
 /// The lowest stack VA page is deliberately left unmapped as a guard. The
 /// stack itself starts one page above it, so a downward overflow faults
@@ -170,7 +178,11 @@ const _: () = assert!(USER_STACK_GUARD_VA % GRANULE == 0);
 /// mappings. Eight L2 groups (16 MiB) cover the display path with headroom:
 /// the compositor owns a ~2.8 MiB framebuffer, a ~2.8 MiB legacy offscreen
 /// surface, and maps a ~2.8 MiB client surface for zero-copy scanout.
-pub const USER_MMIO_VA: usize = USER_IMAGE_VA + 0x4000_0000;
+/// Window for explicitly authorized user MMIO/DMA mappings. It must not fall
+/// inside the kernel's own identity slots on the VM profile (the kernel owns
+/// the DRAM gigabyte at 0x8000_0000), so it sits one gigabyte higher, in a slot
+/// no profile maps as kernel memory; the user stack lives at 0xF000_0000.
+pub const USER_MMIO_VA: usize = USER_IMAGE_VA + 0x8000_0000;
 const USER_MMIO_L2_GROUPS: usize = 8;
 const _: () = assert!(USER_MMIO_L2_GROUPS >= 8);
 pub const USER_DMA_MAX_SIZE: usize = ENTRIES * GRANULE * USER_MMIO_L2_GROUPS;
@@ -207,13 +219,24 @@ pub fn device_window_mapped(start: usize, size: usize) -> bool {
     if size == 0 {
         return false;
     }
-    [
-        (0usize, 0x4000_0000usize),
-        (PCI_ECAM_BASE, PCI_ECAM_SIZE),
-        (BCM_PERIPH_BASE, BCM_PERIPH_SIZE),
-    ]
-    .iter()
-    .any(|(base, length)| start >= *base && end <= base.saturating_add(*length))
+    // The low 1 GiB is the boot stub's MMIO map in every profile. The PCIe
+    // ECAM and BCM2712 windows are installed only by `kernel::init`, which the
+    // identity VM profile skips (the kernel runs through TTBR0 there), so they
+    // are advertised as mapped only on the profiles that actually map them.
+    if end <= 0x4000_0000 {
+        return true;
+    }
+    if crate::memory::KERNEL_VIRT_BASE != 0 {
+        for (base, length) in [
+            (PCI_ECAM_BASE, PCI_ECAM_SIZE),
+            (BCM_PERIPH_BASE, BCM_PERIPH_SIZE),
+        ] {
+            if start >= base && end <= base.saturating_add(length) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Anonymous `mmap` region: a large window between the sparse heap and the user

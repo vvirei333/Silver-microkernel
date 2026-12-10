@@ -130,6 +130,15 @@ pub const SYS_DEBUG_WATCH: u64 = 92;
 /// Copy the kernel console ring into an EL0 buffer: `log_dump(buffer, len)`.
 /// Returns the byte count. Native ABI only; `dmesg` uses it.
 pub const SYS_LOG_DUMP: u64 = 93;
+/// Unconditional boot/diagnostic console write for privileged services.
+/// Unlike `SYS_PRINT` it is not gated on holding the interactive console, so
+/// supervisors and boot-time services can report progress while a foreground
+/// shell owns the terminal. Requires `CAP_CONSOLE_GRANT`.
+pub const SYS_KLOG: u64 = 110;
+/// `SYS_UART_INFO(which)`: expose the console UART's live description
+/// (0 base, 1 size, 2 intid, 3 kind) so the userspace console driver binds to
+/// the tree instead of a hard-coded address. Requires `CAP_MMIO`.
+pub const SYS_UART_INFO: u64 = 111;
 
 const ARGUMENT_LIMIT: usize = 192;
 const PATH_LIMIT: usize = 191;
@@ -384,6 +393,8 @@ fn dispatch_for_personality(frame: &mut [u64; FRAME_QUADWORDS], number: u64) -> 
         }
         SYS_HEALTH => sys_health(frame[0]),
         SYS_LOG_DUMP => sys_log_dump(frame[0], frame[1]),
+        SYS_KLOG => sys_klog(frame[0], frame[1]),
+        SYS_UART_INFO => sys_uart_info(frame[0]),
         SYS_PLATFORM_INFO => sys_platform_info(frame[0], frame[1]),
         SYS_TASK_LIST => sys_task_list(frame[0], frame[1]),
         SYS_SPAWN_ARGS => sys_spawn_with_args(frame[0], frame[1], frame[2], frame[3]),
@@ -577,6 +588,12 @@ fn sys_map_phys(phys_addr: u64, size: u64) -> u64 {
 
 fn sys_pci_read(offset: u64) -> u64 {
     if !scheduler::current_task_has_rights(capability::CAP_PCI) {
+        return SYSCALL_ERROR;
+    }
+    // Fail closed when this profile never mapped the ECAM window (the
+    // identity VM profile maps only the low 1 GiB MMIO window). Dereferencing
+    // an unmapped ECAM address would take a kernel data abort.
+    if !crate::mmu::device_window_mapped(crate::mmu::PCI_ECAM_BASE, crate::mmu::PCI_ECAM_SIZE) {
         return SYSCALL_ERROR;
     }
     let Some(address) = pci_config_address(offset) else {
@@ -1441,6 +1458,46 @@ pub(crate) fn write_user_output_shared(ptr: u64, len: u64) -> u64 {
         address = address.wrapping_add(chunk as u64);
     }
     0
+}
+
+/// `SYS_KLOG(ptr, len)`: writes user bytes straight to the kernel console.
+///
+/// This is the boot/diagnostic channel for supervised services whose output
+/// must survive a foreground shell taking console ownership. It is deliberately
+/// narrow: the caller must hold `CAP_CONSOLE_GRANT`, the same right that lets a
+/// task lend the console, and each call is capped so no background task can
+/// flood the serial line.
+fn sys_klog(ptr: u64, len: u64) -> u64 {
+    if !scheduler::current_task_has_rights(capability::CAP_CONSOLE_GRANT) {
+        return SYSCALL_ERROR;
+    }
+    if len == 0 {
+        return 0;
+    }
+    if len > 4096 {
+        return SYSCALL_ERROR;
+    }
+    let mut bytes = vec![0_u8; len as usize];
+    if user_memory::copy_from_user(ptr, &mut bytes).is_err() {
+        return SYSCALL_ERROR;
+    }
+    crate::console::write_bytes(&bytes);
+    0
+}
+
+fn sys_uart_info(which: u64) -> u64 {
+    if !scheduler::current_task_has_rights(capability::CAP_MMIO) {
+        return SYSCALL_ERROR;
+    }
+    match which {
+        0 => crate::driver_resources::uart_range()
+            .map_or(SYSCALL_ERROR, |range| range.base),
+        1 => crate::driver_resources::uart_range()
+            .map_or(SYSCALL_ERROR, |range| range.size),
+        2 => crate::driver_resources::uart_intid().map_or(SYSCALL_ERROR, u64::from),
+        3 => u64::from(crate::console::kind_code()),
+        _ => SYSCALL_ERROR,
+    }
 }
 
 fn sys_print_hex(value: u64) -> u64 {

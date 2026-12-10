@@ -26,7 +26,7 @@ pub fn init() {
         // We execute through TTBR1 now; the low identity alias is no longer
         // needed by the kernel. User TTBR0s are installed by the scheduler.
         low0.entries[0] = 0;
-        high0.entries[0] = table_descriptor(level1);
+        high0.entries[KERNEL_L0_INDEX] = table_descriptor(level1);
         level1.entries[0] = table_descriptor(mmio);
         level1.entries[DRAM_L1_INDEX] = table_descriptor(dram);
         level1.entries[PCI_ECAM_L1_INDEX] = table_descriptor(pci);

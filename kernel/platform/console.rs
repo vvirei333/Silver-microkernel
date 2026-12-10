@@ -95,6 +95,19 @@ enum Active {
     None,
     Pl011,
     Geni,
+    Ns16550,
+}
+
+/// The console transport as a small stable code for userspace: `1` PL011,
+/// `2` GENI, `3` NS16550, `0` none. Userspace UART drivers use this instead of
+/// hard-coding a board's register layout.
+pub fn kind_code() -> u8 {
+    match active() {
+        Active::None => 0,
+        Active::Pl011 => 1,
+        Active::Geni => 2,
+        Active::Ns16550 => 3,
+    }
 }
 
 fn active() -> Active {
@@ -117,6 +130,14 @@ fn active() -> Active {
             Active::Pl011
         }
         ConsoleTransport::Geni => Active::Geni,
+        ConsoleTransport::Ns16550 => {
+            let base = match described {
+                Some((_, range, _)) => range.base,
+                None => crate::driver_resources::uart_range().map_or(0, |range| range.base),
+            };
+            NS16550_BASE.store(base, core::sync::atomic::Ordering::Release);
+            Active::Ns16550
+        }
         ConsoleTransport::None => Active::None,
     }
 }
@@ -151,6 +172,9 @@ fn builtin_pl011_base() -> u64 {
 /// live tree (or the platform default) before `pl011::init_at` runs.
 static PL011_BASE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
+/// Physical base of the ns16550 console, set by `active()` from the tree.
+static NS16550_BASE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
 pub fn init() {
     match active() {
         Active::Pl011 => {
@@ -168,6 +192,13 @@ pub fn init() {
                     crate::pl011::init_at(base);
                 }
             }
+        }
+        Active::Ns16550 => {
+            let mut base = NS16550_BASE.load(core::sync::atomic::Ordering::Acquire);
+            if base == 0 {
+                base = crate::driver_resources::uart_range().map_or(0, |range| range.base);
+            }
+            crate::ns16550::init_at(base as usize);
         }
         Active::Geni => {
             let base = match platform::detect() {
@@ -281,6 +312,7 @@ pub fn write_byte(byte: u8) {
     let _writer = WriterGuard::acquire();
     match active() {
         Active::Geni => crate::geni_uart::write_byte(byte),
+        Active::Ns16550 => crate::ns16550::write_byte(byte),
         Active::Pl011 => crate::pl011::write_byte(byte),
         Active::None => {}
     }
@@ -292,6 +324,7 @@ pub fn write_str(message: &str) {
     let _writer = WriterGuard::acquire();
     match active() {
         Active::Geni => crate::geni_uart::write_str(message),
+        Active::Ns16550 => crate::ns16550::write_str(message),
         Active::Pl011 => crate::pl011::write_str(message),
         Active::None => {}
     }
@@ -316,6 +349,7 @@ fn write_bytes_inner(bytes: &[u8], log: bool) {
     let _writer = WriterGuard::acquire();
     match active() {
         Active::Geni => crate::geni_uart::write_bytes(bytes),
+        Active::Ns16550 => crate::ns16550::write_bytes(bytes),
         Active::Pl011 => crate::pl011::write_bytes(bytes),
         Active::None => {}
     }
@@ -355,6 +389,7 @@ pub fn read_byte() -> Option<u8> {
     }
     match active() {
         Active::Geni => crate::geni_uart::read_byte(),
+        Active::Ns16550 => crate::ns16550::read_byte(),
         Active::Pl011 => crate::pl011::read_byte(),
         Active::None => None,
     }
@@ -363,6 +398,7 @@ pub fn read_byte() -> Option<u8> {
 pub fn handle_irq() {
     match active() {
         Active::Geni => crate::geni_uart::handle_irq(),
+        Active::Ns16550 => crate::ns16550::handle_irq(),
         Active::Pl011 => crate::pl011::handle_irq(),
         Active::None => {}
     }
@@ -372,6 +408,7 @@ pub fn take_stop_request() -> bool {
     match active() {
         Active::Geni => crate::geni_uart::take_stop_request(),
         Active::Pl011 => crate::pl011::take_stop_request(),
+        Active::Ns16550 => false,
         Active::None => false,
     }
 }

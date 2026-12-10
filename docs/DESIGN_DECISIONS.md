@@ -23,13 +23,13 @@ TRACE_RING, LAZY_FAIL) exists to make the next mismatch a five-minute find.
 
 Memory frames, IRQ lines, scheduling grants, cache control, watchdog and
 DMA each have a policy module. A resource is refused unless explicitly
-allowed. This is why, for example, deniald's realtime-thread requests
+allowed. This is why, for example, desktop clients' realtime-thread requests
 report "unavailable" honestly instead of the kernel pretending to comply.
 
 ## D4 — Distribution components are image-level, never kernel-level
 
-Alpine, OpenRC, Debian, Denial WM are staged into SFS images by host-side
-builders. The kernel boots silverd + Howl with no distribution present.
+Alpine, OpenRC, Debian and the Android personality are staged into SFS images
+by host-side builders. The kernel boots silverd + Howl with no distribution present.
 This keeps the Console configuration meaningful on its own and prevents
 dependency inversion (the kernel must not require OpenRC to boot).
 
@@ -103,9 +103,9 @@ without a license check. Current evaluation table:
 | sysctl | Kernel parameter interface | No equivalent today; a read-only diagnostics surface is PLANNED | PLANNED |
 | mbuf | Network buffer architecture | net_server uses smoltcp's buffers; mbuf-style zero-copy chains matter only if networking moves in-kernel (it will not, by D-policy) | ANALYSIS (rejected for now) |
 
-## D12 — Denial WM, not Phosh
+## D12 — Android personality replaces the desktop experiments
 
-The first mobile desktop attempt (phosh/phoc) was parked after an upstream
-crash was resolved and the stack proved architecturally heavier than the
-goal. Denial (Smithay + Flutter engine) is the active desktop; phosh docs
-remain as history.
+The phosh/phoc attempt and the later Smithay+Flutter desktop were parked:
+both proved heavier or less stable than the goal, and neither reached a
+first frame. The active userspace direction is the Android 16 personality;
+the earlier work is kept only as history in [HISTORY_DESKTOP.md](HISTORY_DESKTOP.md).

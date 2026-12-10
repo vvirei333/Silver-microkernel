@@ -1140,6 +1140,21 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
     }
 }
 
+/// Removes `fd` from every epoll set owned by `table`'s task.
+///
+/// Linux drops a descriptor from all epoll interest lists when its last
+/// reference closes. Without this a reused fd number keeps a stale entry: the
+/// reactor is woken for a descriptor it no longer names, and `epoll_ctl(ADD)`
+/// for the new descriptor fails with `EEXIST`, so the replacement never gets
+/// watched.
+fn epoll_forget(table: &mut Table, fd: u64) {
+    for slot in table.slots.iter().flatten() {
+        if let Target::Epoll(state) = slot {
+            state.lock().entries.retain(|entry| entry.fd != fd);
+        }
+    }
+}
+
 pub fn close(task: u64, fd: u64) -> Result<(), u64> {
     let task = crate::scheduler::fd_table_owner(task);
     let target = with_table(task, |table| {
@@ -1147,6 +1162,7 @@ pub fn close(task: u64, fd: u64) -> Result<(), u64> {
         if slot.is_some() {
             table.cloexec.retain(|&marked| marked != fd);
             set_ioctls(table, fd, None);
+            epoll_forget(table, fd);
         }
         slot
     })
@@ -1261,10 +1277,13 @@ pub fn close_cloexec(task: u64) {
     let targets: Vec<Target> = with_table(task, |table| {
         let mut closed = Vec::new();
         for fd in core::mem::take(&mut table.cloexec) {
-            if let Some(slot) = table.slots.get_mut(fd as usize) {
-                if let Some(target) = slot.take() {
-                    closed.push(target);
-                }
+            let taken = table
+                .slots
+                .get_mut(fd as usize)
+                .and_then(|slot| slot.take());
+            if let Some(target) = taken {
+                closed.push(target);
+                epoll_forget(table, fd);
             }
         }
         closed
@@ -1293,7 +1312,12 @@ pub fn dup2(task: u64, oldfd: u64, newfd: u64) -> Result<u64, u64> {
         while table.slots.len() <= newfd as usize {
             table.slots.push(None);
         }
-        table.slots[newfd as usize].take()
+        let displaced = table.slots[newfd as usize].take();
+        if displaced.is_some() {
+            // dup2 closes newfd first, which also drops it from epoll sets.
+            epoll_forget(table, newfd);
+        }
+        displaced
     });
     if let Some(displaced) = displaced {
         displaced.release_endpoint();

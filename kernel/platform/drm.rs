@@ -516,7 +516,7 @@ pub fn event_pending() -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Atomic modesetting UAPI. Denial's compositor (Smithay's AtomicDrmDevice)
+// Atomic modesetting UAPI. Android personality's compositor (Smithay's AtomicDrmDevice)
 // refuses a device without it: the client advertises DRM_CLIENT_CAP_ATOMIC
 // through SET_CLIENT_CAP, discovers objects/properties through the OBJ_*
 // ioctls, builds mode blobs and commits through MODE_ATOMIC. The state here

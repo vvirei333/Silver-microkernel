@@ -867,7 +867,7 @@ pub enum Personality {
 
 /// Upper bound on a task's anonymous mappings. The virtual window allows far
 /// more entries than the 128 MiB DRAM can back; this cap bounds the metadata
-/// Vec itself, not just the frames. Denial's Flutter/Mesa process fragments
+/// Vec itself, not just the frames. Android personality's Flutter/Mesa process fragments
 /// its window past 4096 entries during startup (fontconfig + GL caches), so
 /// leave headroom while keeping the metadata bounded to a few MiB.
 pub(super) const MAX_MMAP_REGIONS: usize = 16384;

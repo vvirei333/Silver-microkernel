@@ -25,16 +25,16 @@ without `linux-abi`.
 
 The graphical configuration: real Linux desktop applications on Silver.
 
-- Userspace: Alpine edge boot chain (busybox + OpenRC) with a Debian trixie
-  arm64 glibc runtime staged into the same SFS image
-  (`tools/build_glibc_denial.py`).
+- Userspace: the Android 16 personality (AOSP userland in EL0) or, for legacy
+  desktop stacks, the Alpine edge boot chain with a Debian trixie arm64 glibc
+  runtime staged into the same SFS image.
 - Init: OpenRC (busybox init chain), driven by a boot session script.
-- Desktop: **Denial WM** (deniald — Smithay compositor with an embedded
-  Flutter shell) over the kernel's DRM/KMS + Mesa llvmpipe.
+- Display: Android's surface pipeline over the kernel's DRM/KMS path;
+  software composition until a hardware composer shim exists.
 - Graphics stack: GBM/EGL/GLES, explicit-fencing UAPI (syncobjs, udmabuf,
   DMA-BUF sync files) implemented in the kernel's DRM layer.
-- Wayland: deniald's own frontend; external clients verified up to
-  connect/registry level (see STATUS.md for the current point).
+- Display protocol: binder + SurfaceFlinger above the generic IPC and
+  shared-buffer primitives (see ANDROID_PERSONALITY.md for the phases).
 - Input: not wired yet (evdev/udev glue is the next stage, PLANNED).
 - Linux ABI: required.
 - Native applications keep working alongside: `linuxrun` boots the Linux

@@ -29,19 +29,25 @@ pub const PAGE_SIZE: usize = 4096;
 /// 256 MiB the kernel reserve left no room for them. The kernel linear map
 /// already covers a full gigabyte, so this is the largest window the current
 /// page tables can address without a second L2 table.
-#[cfg(not(feature = "fog"))]
+#[cfg(all(not(feature = "fog"), not(feature = "gunyah-vm")))]
 pub const DRAM_BASE: usize = 0x4000_0000;
-#[cfg(not(feature = "fog"))]
+#[cfg(all(not(feature = "fog"), not(feature = "gunyah-vm")))]
 pub const DRAM_SIZE: usize = 1024 * 1024 * 1024;
+
+/// crosvm/Gunyah pseudo-unprotected VM profile.
+#[cfg(feature = "gunyah-vm")]
+pub const DRAM_BASE: usize = 0x8000_0000;
+#[cfg(feature = "gunyah-vm")]
+pub const DRAM_SIZE: usize = 0x2000_0000;
 
 /// Redmi 10C (SM6225 "khaje"): DRAM starts at 0x4000_0000. The boot-page
 /// tables map exactly one gigabyte there, which covers the complete first DDR
 /// bank on every fog-family variant (the bank is ~991 MiB). The actual live
 /// map and every reservation are read from the FDT at boot; this constant is
 /// only the *mapped* window, never a claim about free memory.
-#[cfg(feature = "fog")]
+#[cfg(all(feature = "fog", not(feature = "gunyah-vm")))]
 pub const DRAM_BASE: usize = 0x4000_0000;
-#[cfg(feature = "fog")]
+#[cfg(all(feature = "fog", not(feature = "gunyah-vm")))]
 pub const DRAM_SIZE: usize = 0x4000_0000;
 pub const DRAM_END: usize = DRAM_BASE + DRAM_SIZE;
 pub const DRAM: MemoryRegion = MemoryRegion::new(DRAM_BASE, DRAM_END);
@@ -68,6 +74,14 @@ pub fn fog_available() -> MemoryRegion {
 
 /// Link-time base of the kernel's high-half alias. Physical address `p` is
 /// available to EL1 at `KERNEL_VIRT_BASE + p` through TTBR1_EL1.
+/// The canonical 48-bit high half starts at `0xFFFF_8000_0000_0000`
+/// (L0 index `0x100`). `0xFFFF_0000_...` is *not* canonical for `T1SZ=16`;
+/// QEMU and some bare-metal boots tolerate it, but the Gunyah stage-1 walker
+/// in a pseudo-unprotected VM rejects a non-canonical VA, so the VM profile
+/// uses the architecturally canonical base.
+#[cfg(feature = "gunyah-vm")]
+pub const KERNEL_VIRT_BASE: usize = 0;
+#[cfg(not(feature = "gunyah-vm"))]
 pub const KERNEL_VIRT_BASE: usize = 0xFFFF_0000_0000_0000;
 
 pub const fn phys_to_virt(physical: usize) -> usize {

@@ -53,6 +53,7 @@ static UART_CLK: AtomicU32 = AtomicU32::new(0);
 
 const UART_KIND_PL011: u8 = 1;
 const UART_KIND_GENI: u8 = 2;
+const UART_KIND_NS16550: u8 = 3;
 
 /// GIC distributor base/size bound from the live tree (0 when absent).
 static GIC_BASE: AtomicU64 = AtomicU64::new(0);
@@ -63,6 +64,9 @@ static TIMER_INTID: AtomicU32 = AtomicU32::new(0);
 /// distributor on real controllers, so it is bound separately.
 static GIC_CPU_BASE: AtomicU64 = AtomicU64::new(0);
 static GIC_CPU_SIZE: AtomicU64 = AtomicU64::new(0);
+/// 0 = none, 1 = GICv2, 2 = GICv3, bound from the live tree.
+static GIC_KIND: AtomicU8 = AtomicU8::new(0);
+static GIC_STRIDE: AtomicU64 = AtomicU64::new(0);
 
 const MAX_MMIO_CLAIMS: usize = 16;
 
@@ -105,6 +109,7 @@ pub fn init(dtb: Option<&[u8]>) {
             match node.kind {
                 DriverKind::Pl011 => UART_KIND_PL011,
                 DriverKind::GeniUart => UART_KIND_GENI,
+                DriverKind::Ns16550 => UART_KIND_NS16550,
             },
             Ordering::Release,
         );
@@ -130,16 +135,17 @@ pub fn init(dtb: Option<&[u8]>) {
     // describes one, that is the range drivers may be granted.
     if let Some(gic) = tree.gic() {
         GIC_BASE.store(gic.distributor, Ordering::Release);
-        let size = match gic.kind {
-            crate::fdt::GicKind::V2 => 0x1000,
-            crate::fdt::GicKind::V3 => 0x1_0000,
+        GIC_CPU_BASE.store(gic.second, Ordering::Release);
+        GIC_CPU_SIZE.store(gic.second_size, Ordering::Release);
+        GIC_STRIDE.store(gic.stride, Ordering::Release);
+        let (kind, size) = match gic.kind {
+            crate::fdt::GicKind::V2 => (1u8, 0x1000u64),
+            crate::fdt::GicKind::V3 => (2u8, 0x1_0000u64),
         };
+        GIC_KIND.store(kind, Ordering::Release);
         GIC_SIZE.store(size, Ordering::Release);
-        if gic.kind == crate::fdt::GicKind::V2 {
-            GIC_CPU_BASE.store(gic.second, Ordering::Release);
-            GIC_CPU_SIZE.store(gic.second_size, Ordering::Release);
-        }
     }
+
 }
 
 /// The console UART the live tree binds, if any: driver kind, MMIO range and
@@ -150,6 +156,7 @@ pub fn dtb_uart_node() -> Option<(DriverKind, Range, Option<u32>)> {
     let kind = match UART_KIND.load(Ordering::Acquire) {
         UART_KIND_PL011 => DriverKind::Pl011,
         UART_KIND_GENI => DriverKind::GeniUart,
+        UART_KIND_NS16550 => DriverKind::Ns16550,
         _ => return None,
     };
     let irq = UART_IRQ.load(Ordering::Acquire);
@@ -229,15 +236,35 @@ pub fn gic_bound_from_tree() -> bool {
 /// `None` means "let `gic::init` decide": either the machine uses a GICv3
 /// (system-register interface, handled by `gicv3`) or nothing has been bound.
 pub fn gic_bases() -> Option<(u64, u64)> {
+    // GICv2 exposes a distributor + CPU interface; GICv3 uses the
+    // system-register path and is dispatched by `gic::init` from `gic_is_v3`.
+    if GIC_KIND.load(Ordering::Acquire) != 1 {
+        return None;
+    }
     let dist = GIC_BASE.load(Ordering::Acquire);
     let cpu = GIC_CPU_BASE.load(Ordering::Acquire);
-    if dist != 0 && cpu != 0 {
-        return Some((dist, cpu));
-    }
-    match platform::detect() {
-        Kind::Qemu => Some((QEMU_GIC.base, QEMU_GIC.base + 0x1_0000)),
-        _ => None,
-    }
+    (dist != 0 && cpu != 0).then_some((dist, cpu))
+}
+
+/// True when the live tree describes a GICv3 (system-register interface).
+pub fn gic_is_v3() -> bool {
+    GIC_KIND.load(Ordering::Acquire) == 2
+}
+
+/// The GIC node the live tree described, when any.
+pub fn gic() -> Option<crate::fdt::GicInfo> {
+    let kind = match GIC_KIND.load(Ordering::Acquire) {
+        1 => crate::fdt::GicKind::V2,
+        2 => crate::fdt::GicKind::V3,
+        _ => return None,
+    };
+    Some(crate::fdt::GicInfo {
+        kind,
+        distributor: GIC_BASE.load(Ordering::Acquire),
+        second: GIC_CPU_BASE.load(Ordering::Acquire),
+        second_size: GIC_CPU_SIZE.load(Ordering::Acquire),
+        stride: GIC_STRIDE.load(Ordering::Acquire),
+    })
 }
 
 /// Built-in UART map for machines this kernel can boot without a device tree.

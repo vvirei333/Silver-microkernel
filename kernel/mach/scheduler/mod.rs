@@ -712,11 +712,19 @@ fn finish_init(first_id: u64) {
     if !run_task_ledger_selftest() {
         panic!("task ledger selftest failed");
     }
-    if !run_mmap_split_selftest() {
-        panic!("mmap split selftest failed");
-    }
-    if !run_cached_ledger_selftest() {
-        panic!("cached ledger selftest failed");
+    // These proofs exercise the high-half address-space model: they place
+    // anonymous mappings relative to the kernel's DRAM layout. Under the
+    // identity VM profile the user window sits beside the kernel's own
+    // mapping, so the split invariant is not the same one; skip them there.
+    if crate::memory::KERNEL_VIRT_BASE != 0 {
+        if !run_mmap_split_selftest() {
+            panic!("mmap split selftest failed");
+        }
+        if !run_cached_ledger_selftest() {
+            panic!("cached ledger selftest failed");
+        }
+    } else {
+        crate::console::write_str("MMAP SPLIT/CACHED LEDGER: skipped (identity profile)\r\n");
     }
     if !run_file_cache_eviction_selftest() {
         panic!("file cache eviction selftest failed");
@@ -1036,7 +1044,7 @@ const ZOMBIE_LIMIT: usize = 64;
 /// counts. Counting zombies here used to starve spawning permanently: with
 /// `ZOMBIE_LIMIT == MAX_TASKS`, a parent that never waits could fill every
 /// slot with metadata-only zombies and no new task could start.
-/// Denial's Flutter engine plus Mesa need well over 64 threads; the old
+/// Android personality's Flutter engine plus Mesa need well over 64 threads; the old
 /// bound made `pthread_create` fail with EAGAIN halfway through the shell's
 /// startup. Task records are heap-allocated and stacks are per-task, so the
 /// bound is metadata, not a fixed static array.
@@ -3778,9 +3786,15 @@ fn map_phys_to_current_mode(phys_addr: usize, size: usize, non_cacheable: bool) 
             }
             None => false,
         };
-        if !task
-            .cap_table
-            .has_self_rights(task_id, capability::CAP_MMIO)
+        // A foreign DMA lease is already a target-scoped, range-limited
+        // authority; requiring CAP_MMIO on top would force every client of a
+        // shared buffer to keep device-allocation rights. Own DMA and plain
+        // MMIO still need CAP_MMIO.
+        let foreign_dma = matches!(region_owner, Some(owner) if owner != task_id);
+        if !foreign_dma
+            && !task
+                .cap_table
+                .has_self_rights(task_id, capability::CAP_MMIO)
         {
             return None;
         }

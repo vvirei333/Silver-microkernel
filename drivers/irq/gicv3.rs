@@ -134,14 +134,9 @@ pub fn configure(
 }
 
 fn ensure_configured() {
-    use core::sync::atomic::Ordering;
-    if GICD_BASE_PA.load(Ordering::Relaxed) != 0 {
-        return;
-    }
-    #[cfg(feature = "fog")]
-    configure(0x0F20_0000, 0x0F30_0000, 0x2_0000, 0, 18, 363);
-    #[cfg(not(feature = "fog"))]
-    configure(0x1710_0000, 0x1718_0000, 0x4_0000, 0, 30, 494);
+    // Addresses and INTIDs must be supplied from the live device tree through
+    // `configure`. There is no per-platform built-in default: a controller the
+    // tree does not describe stays unconfigured and the driver fails closed.
 }
 
 pub fn timer_irq() -> u32 {
@@ -191,6 +186,12 @@ const GICD_CTLR_RWP: u32 = 1 << 31;
 pub fn init() {
     ensure_configured();
     TIMER_READY.store(false, Ordering::Relaxed);
+    if GICD_BASE_PA.load(Ordering::Relaxed) == 0 {
+        crate::console::write_str(
+            "GICV3: no controller described by the device tree; interrupts stay off\r\n",
+        );
+        return;
+    }
 
     // ARE_NS must be proven before any SPI configuration: this GIC ignored
     // group/config writes while it was still in legacy mode. The distributor

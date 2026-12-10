@@ -130,6 +130,8 @@ mod pci_boot;
 #[cfg(not(feature = "std"))]
 #[path = "../drivers/serial/pl011.rs"]
 mod pl011;
+#[path = "../drivers/serial/ns16550.rs"]
+mod ns16550;
 #[cfg(not(feature = "std"))]
 #[path = "../kernel/platform/platform.rs"]
 mod platform;
@@ -231,6 +233,9 @@ compile_error!("The bare-metal kernel currently supports only AArch64");
 
 #[cfg(not(feature = "std"))]
 #[no_mangle]
+
+
+#[no_mangle]
 pub extern "C" fn kernel_main() -> ! {
     // Uptime starts at kernel entry, not at the late timer init. The system
     // counter is already running from firmware, so capture it before any
@@ -266,6 +271,9 @@ pub extern "C" fn kernel_main() -> ! {
     ram_log::init();
     ram_log::log("KERNEL ENTRY");
 
+    // The gunyah-vm profile runs identity-mapped from the boot stub, so the
+    // high-half rebuild is deliberately skipped for this diagnostic build.
+    #[cfg(not(feature = "gunyah-vm"))]
     mmu::init();
 
     // Devices before the console: on a new machine the tree is what names the
@@ -274,16 +282,6 @@ pub extern "C" fn kernel_main() -> ! {
     // QEMU without a DTB keeps the fixed PL011/PCI table; fog gets the UART
     // base/size/INTID from its node. A missing/disabled node binds nothing.
     boot::console::init();
-
-    // PCIe is described by the tree, never guessed from the board. This runs
-    // before storage so the first hardware log names the host bridge and any
-    // endpoint (notably RP1) that the kernel can see.
-    #[cfg(not(feature = "fog"))]
-    {
-        let params = boot::get();
-        let dtb = params.as_ref().and_then(fog::dtb_slice);
-        pci_boot::init(dtb);
-    }
 
     #[cfg(feature = "fog")]
     {

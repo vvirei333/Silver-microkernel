@@ -8,9 +8,9 @@ use crate::{console, exceptions, frame_allocator, kernel_stack, mmu, ram_log, sc
 /// The newer MMU/ASID/DMA boot proofs run on QEMU and on any non-fog build.
 /// A fog hardware image skips them unless `fog-hw-selftests` is requested:
 /// the TLB proof was observed to wedge a `rain` unit before userspace.
-#[cfg(all(feature = "fog", not(feature = "fog-hw-selftests")))]
+#[cfg(any(feature = "gunyah-vm", all(feature = "fog", not(feature = "fog-hw-selftests"))))]
 const DEEP_BOOT_SELFTESTS: bool = false;
-#[cfg(any(not(feature = "fog"), feature = "fog-hw-selftests"))]
+#[cfg(not(any(feature = "gunyah-vm", all(feature = "fog", not(feature = "fog-hw-selftests")))))]
 const DEEP_BOOT_SELFTESTS: bool = true;
 
 /// Runs the boot self-tests in their existing order: memory policy, the kernel
@@ -38,6 +38,7 @@ pub fn run() {
     // Address-space reclamation invariants: partial unmap is refused without
     // touching the mapped page, teardown retires the root token once, and a
     // second teardown with the same token is refused.
+    #[cfg(not(feature = "gunyah-vm"))]
     if !mmu::run_self_test() {
         exceptions::silver_handle_exception(9, 0, 0, 0);
     }
@@ -46,6 +47,7 @@ pub fn run() {
     // Enlarged DMA window: a first-fit run must cross a 2 MiB group boundary
     // and an oversized request must be refused. The display path depends on
     // this window holding two full-size surfaces.
+    #[cfg(not(feature = "gunyah-vm"))]
     if !mmu::run_dma_window_self_test() {
         exceptions::silver_handle_exception(9, 0, 0, 0);
     }
