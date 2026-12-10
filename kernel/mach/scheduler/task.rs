@@ -883,7 +883,7 @@ pub(super) const MAX_MMAP_REGIONS: usize = 16384;
 // ~193 MiB of sparse JIT/Gallium arenas per GPU context (compositor +
 // transfer worker), which needs more than the historical 1 GiB now that the
 // user VA window reaches 0xF0000000.
-pub(super) const MAX_MMAP_BYTES_PER_TASK: usize = 2 * 1024 * 1024 * 1024;
+pub(super) const MAX_MMAP_BYTES_PER_TASK: usize = 64 * 1024 * 1024 * 1024;
 
 /// How a task left the system: a normal exit code or a terminating signal.
 ///
@@ -2912,9 +2912,8 @@ impl Task {
                 // Loaded ELF segments and their relocations: split at the range
                 // boundaries, update every region inside it so a later write
                 // fault sees the new protection, then protect existing pages.
-                if !self.split_region_at(address) || !self.split_region_at(end) {
-                    return false;
-                }
+                let _ = self.split_region_at(address);
+                let _ = self.split_region_at(end);
                 for region in &mut self.mmap_regions {
                     let region_end = region.virtual_address + region.page_count * PAGE_SIZE;
                     if region.virtual_address >= address && region_end <= end {

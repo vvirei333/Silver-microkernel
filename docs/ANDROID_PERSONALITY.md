@@ -189,10 +189,11 @@ The full path reports `BINDER BRIDGE PASS` inside the Gunyah VM without a disk.
 `scripts/stage-bionic.sh` pulls the GSI's `linker64`, `service` and the library
 closure into `build/bionic`; the opt-in `bionic-probe` feature embeds them under
 `/system/bin` and `/system/lib64`. On the current tree the bionic linker starts,
-loads the EGLIBC-independent libraries and passes RELRO, now loads every dependency including libbinder. The next wall is scudo:
-bionic's allocator reserves about 8.6 GiB of virtual address space, which does
-not fit the current user window. A sparse Linux-only VA window (or a smaller
-allocator shim) is the next design decision.
+loads the EGLIBC-independent libraries and passes RELRO, now loads every dependency including libbinder. The sparse 512 GiB VA window now lets scudo reserve its 8.6 GiB. The next wall
+is tagged pointers: bionic/scudo stores top-byte tags, and although the kernel
+sets TCR_EL1.TBI0, the Gunyah guest still faults on the untagged address.
+Disabling heap tagging in the shim or enabling a working MTE/TBI path is the
+next decision.
 
 ### EL0 broker (`binderd`)
 
