@@ -42,6 +42,9 @@ android-personality = []
 # Build and seed the freestanding /dev/binder probe into /bin (needs a cross
 # GCC; without one the seed is empty and the command reports it is missing).
 binder-probe = []
+# Embed the staged bionic runtime and `/system/bin/service` so an unmodified
+# AOSP libbinder client can be tried inside the VM. Needs build/bionic.
+bionic-probe = []
 # Minimal GDB remote stub on the second PL011 (QEMU -serial #2).
 gdb-stub = []
 # crosvm/Gunyah pseudo-unprotected VM profile: DRAM at 0x8060_0000's
