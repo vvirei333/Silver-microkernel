@@ -69,6 +69,7 @@ const SYS_PCI_WRITE: u64 = 69;
 const SYS_SPAWN_PATH: u64 = 70;
 /// Spawns an ELF with the AArch64 Linux syscall personality.
 const SYS_SPAWN_LINUX_PATH: u64 = 98;
+const SYS_SPAWN_LINUX_ARGS: u64 = 116;
 const SYS_POWER_OFF: u64 = 71;
 const SYS_POWER_RESET: u64 = 97;
 const SYS_MMAP: u64 = 72;
@@ -740,6 +741,26 @@ pub fn spawn_path(path: &str) -> Option<u64> {
 #[cfg(feature = "linux-abi")]
 pub fn spawn_linux_path(path: &str) -> Option<u64> {
     let cap_id = with_path(path, |ptr| unsafe { syscall1(SYS_SPAWN_LINUX_PATH, ptr) });
+    optional_id(cap_id)
+}
+
+/// `linuxrun <path> <args...>`: the extra words become argv[1..]. The kernel
+/// reads a packed NUL-separated list, so the shell never builds a pointer
+/// array.
+pub fn spawn_linux_args(path: &str, args: &[&str]) -> Option<u64> {
+    let mut packed = [0_u8; 512];
+    let mut length = 0usize;
+    for arg in args {
+        let end = length + arg.len();
+        if end + 1 > packed.len() {
+            break;
+        }
+        packed[length..end].copy_from_slice(arg.as_bytes());
+        length = end + 1;
+    }
+    let cap_id = with_path(path, |ptr| unsafe {
+        syscall3(SYS_SPAWN_LINUX_ARGS, ptr, packed.as_ptr() as u64, length as u64)
+    });
     optional_id(cap_id)
 }
 

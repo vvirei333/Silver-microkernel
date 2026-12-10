@@ -46,7 +46,7 @@ const BIONIC_BIN: [(&str, &[u8]); 2] = [
     ("/system/bin/service", bionic!("service")),
 ];
 #[cfg(feature = "bionic-probe")]
-const BIONIC_LIBS: [(&str, &[u8]); 14] = [
+const BIONIC_LIBS: [(&str, &[u8]); 15] = [
     ("/system/lib64/libc.so", bionic!("libc.so")),
     ("/system/lib64/libm.so", bionic!("libm.so")),
     ("/system/lib64/libdl.so", bionic!("libdl.so")),
@@ -61,6 +61,7 @@ const BIONIC_LIBS: [(&str, &[u8]); 14] = [
     ("/system/lib64/libapexsupport.so", bionic!("libapexsupport.so")),
     ("/system/lib64/libvndksupport.so", bionic!("libvndksupport.so")),
     ("/system/lib64/libsilverprop.so", bionic!("libsilverprop.so")),
+    ("/system/lib64/libsilverboot.so", bionic!("libsilverboot.so")),
 ];
 
 /// Built-in apps, installed into `/sfs` and launched from there by SilverHome.

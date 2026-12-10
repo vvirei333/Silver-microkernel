@@ -159,6 +159,33 @@ pub(super) fn run_linux_elf(path: &str) {
     run_elf_with(path, syscall::spawn_linux_path, false);
 }
 
+/// `linuxrun <path> [args...]`: load the ELF and pass the remaining words as
+/// argv, so tools that take a subcommand (`service list`) work unchanged.
+#[cfg(feature = "linux-abi")]
+pub(super) fn run_linux_command(rest: &str) {
+    let mut words = rest.split_whitespace();
+    let Some(path) = words.next() else {
+        syscall::print("Usage: linuxrun <path> [args...]\r\n");
+        return;
+    };
+    let mut args = [""; 16];
+    let mut count = 0usize;
+    for word in words {
+        if count == args.len() {
+            break;
+        }
+        args[count] = word;
+        count += 1;
+    }
+    let Some(cap_id) = syscall::spawn_linux_args(path, &args[..count]) else {
+        syscall::print("run: cannot load '");
+        syscall::print(path);
+        syscall::print("'\r\n");
+        return;
+    };
+    run_spawned(cap_id, false);
+}
+
 /// `linuxrun-<app>`: resolves `/sfs/apps/<app>` then `/sfs/<app>`, so a
 /// installed bundle and a plain test binary share one short command.
 #[cfg(feature = "linux-abi")]
