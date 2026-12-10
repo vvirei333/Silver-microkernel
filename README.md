@@ -37,6 +37,29 @@ See [docs/ANDROID_PERSONALITY.md](docs/ANDROID_PERSONALITY.md).
   but there is no board serial log yet (). The Redmi
   10C port stays parked ([redmi10c_poc/README.md](redmi10c_poc/README.md)).
 
+## Quick commands
+
+```sh
+scripts/dev.sh build qemu     # native console build
+scripts/dev.sh build vm       # Gunyah VM + Android personality
+scripts/dev.sh test           # host tests + both builds
+scripts/dev.sh image          # write silver-vm.img
+scripts/dev.sh qemu           # boot QEMU with the Linux ABI profile
+```
+
+On the tablet (runtime staged under `/data/local/tmp/silver`):
+
+```sh
+scripts/vm.sh up              # start the interactive VM
+scripts/vm.sh log 40          # show serial output
+scripts/vm.sh send "help"     # type one line into howl>
+scripts/vm.sh binder          # run the /dev/binder probe
+scripts/vm.sh down            # stop
+```
+
+`build_and_qemu.sh` remains as the legacy all-in-one script; `dev.sh` is the
+short path for day-to-day work.
+
 ## Documentation
 
 | Document | Contents |
