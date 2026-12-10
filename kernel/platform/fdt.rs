@@ -1590,7 +1590,9 @@ impl<'a> Visitor<'a> for UartFinder {
                     } else if text == "qcom,geni-uart" {
                         state.is_uart = true;
                         state.kind = Some(UartKind::Geni);
-                    } else if text == "arm,pl011" {
+                    } else if text == "arm,pl011" || text == "arm,sbsa-uart" {
+                        // SBSA is a PL011 subset; crosvm Gunyah exposes it with
+                        // its own compatible string.
                         state.is_uart = true;
                         state.kind = Some(UartKind::Pl011);
                     }
@@ -1871,10 +1873,12 @@ impl<'a, 'o> Visitor<'a> for DriverFinder<'o> {
             "compatible" => {
                 let mut rest = value;
                 while let Some(text) = next_string(&mut rest) {
-                    if text == "arm,pl011" {
+                    if text == "arm,pl011" || text == "arm,sbsa-uart" {
                         state.kind = Some(DriverKind::Pl011);
                     } else if text == "qcom,geni-uart" || text == "qcom,geni-debug-uart" {
                         state.kind = Some(DriverKind::GeniUart);
+                    } else if text == "ns16550a" || text == "ns16550" {
+                        state.kind = Some(DriverKind::Ns16550);
                     }
                 }
             }
@@ -2221,7 +2225,10 @@ fn plausible_reg(address: u64, size: u64) -> bool {
     address != 0
         && size != 0
         && size <= 0x1000_0000
-        && address % 0x1000 == 0
+        // Legacy ISA-style devices (a 16550 at 0x3f8, for example) are not
+        // page aligned. Require alignment only for regions that span a page;
+        // a small region's base may sit at any offset.
+        && (address % 0x1000 == 0 || size < 0x1000)
         && address.checked_add(size).is_some()
 }
 

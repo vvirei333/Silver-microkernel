@@ -289,6 +289,9 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
 }
 
 fn record(bytes: &[u8]) {
+    // Mirror every record to the unconditional diagnostic console so the smoke
+    // test is observable even when a foreground shell owns the terminal.
+    syscall::klog(bytes);
     const PATH: &str = "/sfs/android-smoke";
     let _ = syscall::fs_create(PATH);
     let flags = syscall::OPEN_WRITE | syscall::OPEN_APPEND;

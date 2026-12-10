@@ -79,6 +79,9 @@ _start:
     // stub starts using x0: the bootloader's DTB pointer and the address the
     // image was actually loaded at (PC-relative, so it works at any LMA).
     mov x22, x0
+    // crosvm's Gunyah shim starts the payload with x0 = 0 on this build. The
+    // device tree still sits in the lent boot region at the documented
+    // pseudo-unprotected offset, immediately above the shim image.
     adr x23, _head
 
     // Claim the boot path. The bootloader normally starts a single CPU, but
@@ -473,16 +476,15 @@ _start:
     str x11, [x3, #0x18]            // SCTLR_EL1 at entry
     mrs x4, mpidr_el1
     str x4, [x3, #0x20]
-    str x22, [x3, #0x28]            // dtb_pa from x0
+    str x22, [x3, #0x28]            // dtb_pa hint from x0 (may be a tag)
     ldr x4, =__kernel_link_pa
     str x4, [x3, #0x30]             // image_base
-    cbz x22, 47f
-    ldr w5, [x22, #4]               // DTB totalsize (big-endian)
-    rev w5, w5
-    str x5, [x3, #0x38]
-    b 48f
-47: str xzr, [x3, #0x38]
-48:
+    // The loader's x0 is only a hint: some hypervisor shims pass a small tag
+    // instead of an FDT address. Never dereference it here; the FDT is
+    // validated (and, if needed, discovered by its standard magic) in Rust
+    // once the MMU is up. Store zero rather than trusting x0.
+    str xzr, [x3, #0x38]            // dtb_size: discovered later
+
     adr x5, _head
     ldr x5, [x5, #0x10]             // image_size (relocated header)
     str x5, [x3, #0x40]
@@ -556,6 +558,7 @@ _start:
     // operations to EL2 and hang the kernel; a safe "preserve unrelated
     // bits" merge needs an explicit architecture-level allow-list first.
     mov x2, #(1 << 31)      // HCR_EL2.RW: EL1 is AArch64
+    orr x2, x2, #1          // HCR_EL2.VM: enable stage-1 translation at EL1
     msr hcr_el2, x2
     // CNTHCTL_EL2: allow EL1 access to the physical timer and counter, but
     // keep event-stream and other unrelated bits the firmware programmed.
@@ -608,6 +611,18 @@ _start:
     cmp x3, x4
     b.lo 2b
 3:
+    // Drop stale cache lines covering the boot tables before the Device
+    // stores below. The host mapped this window cacheably when it loaded the
+    // image; a cacheable table walk could otherwise read those old lines.
+    ldr x3, =TABLES
+    ldr x4, =__kernel_virt_base
+    sub x3, x3, x4
+    add x4, x3, #(7 * 4096)
+91: dc civac, x3
+    add x3, x3, #4
+    cmp x3, x4
+    b.lo 91b
+    dsb sy
     // TABLES layout (see mmu.rs):
     //   +0     low TTBR0 L0 (identity map during this boot stub only)
     //   +4096  high TTBR1 L0
@@ -616,8 +631,8 @@ _start:
     //   +16384 DRAM L2
     // Both L0[0] entries share the same L1, producing low and high aliases.
     ldr x5, =TABLES
-    ldr x6, =__kernel_virt_base
-    sub x5, x5, x6
+    ldr x0, =__kernel_virt_base
+    sub x5, x5, x0
     add x6, x5, #4096
     add x7, x5, #8192
     add x8, x5, #12288
@@ -628,6 +643,9 @@ _start:
     orr x10, x7, #3
     str x10, [x5]
     str x10, [x6]
+    // Diagnostic: also alias the same L1 at L0_high[0x100], the canonical
+    // 48-bit upper-half index (VA 0xFFFF_8000_...).
+    str x10, [x6, #(0x100 * 8)]
     orr x10, x8, #3
     str x10, [x7]
     // DRAM L1 slot = __dram_base >> 30 (identity alias at the right index).
@@ -658,6 +676,7 @@ _start:
     // 48-bit VAs on both halves, 4 KB granules, 40-bit PAs.
     mov x0, #0xff
     msr mair_el1, x0
+    // TTBR1 walks non-cacheable (bypass the D-cache entirely).
     ldr x0, =0x0000000200103510
     msr tcr_el1, x0
     msr ttbr0_el1, x5
@@ -665,6 +684,8 @@ _start:
     isb
     mrs x0, sctlr_el1
     orr x0, x0, #1
+    orr x0, x0, #(1 << 2)   // C: data cacheable (Linux enables this)
+    orr x0, x0, #(1 << 12)  // I: instruction cacheable
     orr x0, x0, #(1 << 22)  // PAN on: user access requires LDTR/STTR
     // EL0 access to CTR_EL0 (UCT) and to DC ZVA (DZE). glibc's memset reads
     // CTR_EL0 to decide whether it may zero a block with DC ZVA; without UCT
@@ -675,13 +696,23 @@ _start:
     orr x0, x0, #(1 << 26)
     msr sctlr_el1, x0
     isb
+    ldr x1, =TABLES
+    ldr x0, =__kernel_virt_base
+    sub x1, x1, x0
+    mov x3, x1
+    add x4, x1, #(7 * 4096)
+93: dc civac, x3
+    add x3, x3, #64
+    cmp x3, x4
+    b.lo 93b
+    dsb sy
     tlbi vmalle1
     dsb ish
     isb
 
 
-    // The identity alias is still live here, so the next fetch is safe.
-    // Jump to the linked high PC and never execute kernel code low again.
+    // The identity alias is still live here, so the next fetch is safe:
+    // jump to the linked entry PC.
     ldr x0, =8f
     br x0
 8:
@@ -690,6 +721,9 @@ _start:
     ldr x1, =exception_vectors
     msr vbar_el1, x1
     isb
+    // Hand the device tree to the kernel in x0. The Gunyah shim leaves x0=0
+    // (the DT was recovered into x22 above).
+    mov x0, x22
     bl kernel_main
 1:
     wfe
@@ -713,8 +747,9 @@ mini_vectors:
     .endr
 
 mini_handler:
-    // An early abort must park without touching memory: no ramoops address is
-    // proven to be RAM at this point on any target.
+    // An early abort must park without touching memory: no console MMIO
+    // address is proven here and any ramoops address is unverified, so the
+    // only safe action is to stop.
 9:
     wfe
     b 9b

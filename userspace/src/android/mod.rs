@@ -186,7 +186,7 @@ impl ServiceManager {
 
     pub fn run(&mut self) -> ! {
         self.pool.init();
-        syscall::print("ANDROID: SERVICEMANAGER READY\r\n");
+        syscall::klog(b"ANDROID: SERVICEMANAGER READY\r\n");
         let mut message = ipc::Message::new(0, b"");
         loop {
             if !syscall::receive(&mut message) {

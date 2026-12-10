@@ -574,18 +574,47 @@ fn copy_str(destination: &mut [u8], length: &mut usize, source: &str) {
 }
 
 pub(crate) fn dtb_slice<'a>(params: &BootParams) -> Option<&'a [u8]> {
-    let start = params.dtb_pa;
-    let size = params.dtb_size;
-    if start == 0 || size == 0 {
+    // The loader's x0 is only a hint. Firmware and hypervisor shims variously
+    // pass an FDT address, zero, or an unrelated small tag, so the value is
+    // validated against the standard flattened-device-tree magic. If it is not
+    // an FDT, the tree is located by that same magic within DRAM. This keeps
+    // the boot path independent of any one platform's fixed DTB placement.
+    let dram_start = crate::memory::DRAM_BASE as u64;
+    let dram_end = crate::memory::DRAM_END as u64;
+
+    if params.dtb_pa >= dram_start && params.dtb_pa < dram_end {
+        if let Some(table) = fdt_at(params.dtb_pa, dram_end) {
+            return Some(table);
+        }
+    }
+
+    let mut candidate = dram_start;
+    while candidate + 0x28 <= dram_end {
+        if let Some(table) = fdt_at(candidate, dram_end) {
+            return Some(table);
+        }
+        candidate += 0x1000;
+    }
+    None
+}
+
+/// The standard FDT magic (`0xd00dfeed`, stored big-endian).
+const FDT_MAGIC: u32 = 0xd00d_feed;
+
+/// Returns the FDT slice at `pa` when its header is a plausible device tree,
+/// or `None`. `limit` bounds the declared `totalsize` to mapped DRAM.
+fn fdt_at<'a>(pa: u64, limit: u64) -> Option<&'a [u8]> {
+    let pointer = crate::memory::phys_to_virt(pa as usize) as *const u8;
+    let header = unsafe { core::slice::from_raw_parts(pointer, 8) };
+    if u32::from_be_bytes([header[0], header[1], header[2], header[3]]) != FDT_MAGIC {
         return None;
     }
-    // The boot tables map the first DRAM gigabyte; a DTB outside it cannot be
-    // read without inventing a mapping, so fail closed instead.
-    let end = start.checked_add(size)?;
-    if start < crate::memory::DRAM_BASE as u64 || end > crate::memory::DRAM_END as u64 {
+    let size = u32::from_be_bytes([header[4], header[5], header[6], header[7]]) as u64;
+    // A header plus at least one structure block; never trust a size that
+    // would run past the mapped window.
+    if size < 0x28 || size > limit.saturating_sub(pa) {
         return None;
     }
-    let pointer = crate::memory::phys_to_virt(start as usize) as *const u8;
     Some(unsafe { core::slice::from_raw_parts(pointer, size as usize) })
 }
 

@@ -8,8 +8,11 @@ mod syscall;
 
 use core::panic::PanicInfo;
 
-const UART_PHYS: u64 = 0x0900_0000;
-const UART_IRQ: u64 = 33;
+/// Exit status meaning "this service is not applicable on this machine"; the
+/// supervisor disables it instead of restarting it forever.
+const NOT_APPLICABLE_STATUS: u64 = 0x7f;
+/// Console kinds reported by `SYS_UART_INFO(3)`.
+const KIND_PL011: u64 = 1;
 const UART_DR: usize = 0x00;
 const UART_FR: usize = 0x18;
 const UART_ICR: usize = 0x44;
@@ -29,10 +32,25 @@ pub extern "C" fn _start(target_task_id: u64) -> ! {
     if target_task_id == 0 {
         fail("UART DRIVER INVALID TARGET\r\n");
     }
-    let Some(base) = syscall::map_phys(UART_PHYS, 4096) else {
+    // Bind from the live console description, never a per-board constant.
+    // Only the PL011 register layout is implemented here; other consoles keep
+    // working through the kernel's polling path (Howl falls back to `SYS_READ`).
+    let kind = syscall::uart_info(3).unwrap_or(0);
+    if kind != KIND_PL011 {
+        syscall::print("UART DRIVER: no PL011 console, kernel handles input\r\n");
+        syscall::exit_with_status(NOT_APPLICABLE_STATUS);
+    }
+    let Some(phys) = syscall::uart_info(0) else {
+        fail("UART DRIVER: no console range\r\n");
+    };
+    let size = syscall::uart_info(1).unwrap_or(4096).clamp(4096, 0x10000);
+    let Some(irq) = syscall::uart_info(2) else {
+        fail("UART DRIVER: no console INTID\r\n");
+    };
+    let Some(base) = syscall::map_phys(phys, size) else {
         fail("UART DRIVER MAP FAILED\r\n");
     };
-    if !syscall::bind_irq(UART_IRQ) {
+    if !syscall::bind_irq(irq) {
         fail("UART DRIVER IRQ BIND FAILED\r\n");
     }
 

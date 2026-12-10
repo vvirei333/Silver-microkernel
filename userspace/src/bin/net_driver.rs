@@ -52,6 +52,9 @@ const QUEUE_TX: u16 = 1;
 /// Init failure stages. A failed driver exits with the stage in its status,
 /// which the kernel always prints, so failures stay visible even though this
 /// task does not own the console for long enough to rely on `print`.
+/// Exit status meaning "no such device on this machine"; SilverD disables the
+/// service instead of restarting it every backoff tick.
+const NOT_APPLICABLE_STATUS: u64 = 0x7f;
 const INIT_NOT_FOUND: u8 = 1;
 const INIT_RESET: u8 = 2;
 const INIT_BAD_VERSION: u8 = 3;
@@ -351,6 +354,10 @@ fn fail(stage: u8, message: &str) -> ! {
     syscall::print("VIRTIO-NET FAILURE STAGE ");
     syscall::print_dec_u64(u64::from(stage));
     syscall::print("\r\n");
+    if stage == INIT_NOT_FOUND {
+        // No virtio-net device exists in this VM; retrying cannot succeed.
+        syscall::exit_with_status(NOT_APPLICABLE_STATUS);
+    }
     syscall::exit_with_status(u64::from(stage))
 }
 

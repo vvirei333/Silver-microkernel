@@ -110,7 +110,7 @@ const GICC_EOIR: usize = 0x010;
 /// Shared distributor setup: runs once on the boot CPU.
 /// INTID of the non-secure physical timer for the active controller.
 pub fn timer_irq() -> u32 {
-    if platform::detect().uses_gicv3() {
+    if crate::driver_resources::gic_is_v3() {
         return gicv3::timer_irq();
     }
     let bound = TIMER_INTID.load(Ordering::Acquire);
@@ -123,7 +123,7 @@ pub fn timer_irq() -> u32 {
 
 /// INTID of the console UART for the active controller.
 pub fn uart_irq() -> u32 {
-    if platform::detect().uses_gicv3() {
+    if crate::driver_resources::gic_is_v3() {
         gicv3::uart_irq()
     } else {
         UART_IRQ
@@ -134,7 +134,7 @@ pub fn uart_irq() -> u32 {
 /// PPI. GICv2 is memory-mapped and always usable here; GICv3 depends on
 /// finding this CPU's redistributor by affinity.
 pub fn timer_available() -> bool {
-    if platform::detect().uses_gicv3() {
+    if crate::driver_resources::gic_is_v3() {
         gicv3::timer_available()
     } else {
         platform::detect() != platform::Kind::Unknown
@@ -148,7 +148,7 @@ pub fn timer_available() -> bool {
 /// device tree is what makes this driver portable. A zero base means the
 /// platform has no GICv2 this kernel can drive, and interrupts stay masked.
 pub fn init_at(distributor_pa: u64, cpu_interface_pa: u64) {
-    if platform::detect().uses_gicv3() {
+    if crate::driver_resources::gic_is_v3() {
         gicv3::init();
         return;
     }
@@ -161,7 +161,7 @@ pub fn init_at(distributor_pa: u64, cpu_interface_pa: u64) {
 }
 
 pub fn init() {
-    if platform::detect().uses_gicv3() {
+    if crate::driver_resources::gic_is_v3() {
         gicv3::init();
         return;
     }
@@ -221,7 +221,7 @@ pub fn init() {
 /// CPU, including APs. Returns false when the CPU cannot receive SGIs and
 /// therefore must not be published as online.
 pub fn cpu_init() -> bool {
-    if platform::detect().uses_gicv3() {
+    if crate::driver_resources::gic_is_v3() {
         return gicv3::cpu_init();
     }
 
@@ -254,7 +254,7 @@ pub fn diag_timer_snapshot() {
     }
     crate::smp::DIAG_SNAP.store_volatile(0, isr as u32);
     crate::smp::DIAG_SNAP.store_volatile(1, cntp_ctl as u32);
-    if platform::detect().uses_gicv3() {
+    if crate::driver_resources::gic_is_v3() {
         // GICv3 with affinity routing: PPI pending/enable live in the
         // banked GICR of THIS PE (SGI frame), located via GICR_TYPER.
         let (pend, en, ctlr, pmr) = gicv3::diag_redistributor_snapshot();
@@ -283,7 +283,7 @@ pub fn diag_timer_snapshot() {
 /// Signals `intid` (an SGI) to every CPU except the caller.
 /// GICD_SGIR filter 0b01 = "all CPUs except the writer".
 pub fn send_sgi_all_but_self(intid: u32) {
-    if platform::detect().uses_gicv3() {
+    if crate::driver_resources::gic_is_v3() {
         gicv3::send_sgi_all_but_self(intid);
         return;
     }
@@ -294,7 +294,7 @@ pub fn send_sgi_all_but_self(intid: u32) {
 /// CPU-interface bits rather than MPIDR, so it falls back to a broadcast: the
 /// extra reschedule on the other PEs is harmless.
 pub fn send_sgi_to(mpidr: u64, intid: u32) {
-    if platform::detect().uses_gicv3() {
+    if crate::driver_resources::gic_is_v3() {
         gicv3::send_sgi_to(mpidr, intid);
         return;
     }
@@ -302,7 +302,7 @@ pub fn send_sgi_to(mpidr: u64, intid: u32) {
 }
 
 pub fn enable_irq(irq: u32) {
-    if platform::detect().uses_gicv3() {
+    if crate::driver_resources::gic_is_v3() {
         gicv3::enable_irq(irq);
         return;
     }
@@ -311,7 +311,7 @@ pub fn enable_irq(irq: u32) {
 }
 
 pub fn disable_irq(irq: u32) {
-    if platform::detect().uses_gicv3() {
+    if crate::driver_resources::gic_is_v3() {
         gicv3::disable_irq(irq);
         return;
     }
@@ -323,7 +323,7 @@ pub fn disable_irq(irq: u32) {
 /// enable bit is clear. Returns false when no proven scope exists, in which
 /// case the caller must use the bounded unmaskable fallback.
 pub fn mask_irq(intid: u32) -> bool {
-    if platform::detect().uses_gicv3() {
+    if crate::driver_resources::gic_is_v3() {
         return gicv3::mask_irq(intid);
     }
     if irq_policy::mask_scope(intid) == MaskScope::Unavailable {
@@ -370,14 +370,14 @@ pub fn note_unknown_irq(intid: u32, masked: bool) -> bool {
 }
 
 pub fn acknowledge() -> u32 {
-    if platform::detect().uses_gicv3() {
+    if crate::driver_resources::gic_is_v3() {
         return gicv3::acknowledge();
     }
     read32(cpu_iface() + GICC_IAR)
 }
 
 pub fn end_interrupt(acknowledge_register: u32) {
-    if platform::detect().uses_gicv3() {
+    if crate::driver_resources::gic_is_v3() {
         gicv3::end_interrupt(acknowledge_register);
         return;
     }
@@ -386,7 +386,7 @@ pub fn end_interrupt(acknowledge_register: u32) {
 
 #[no_mangle]
 pub extern "C" fn silver_handle_irq() {
-    if platform::detect().uses_gicv3() {
+    if crate::driver_resources::gic_is_v3() {
         return gicv3::handle_irq();
     }
 

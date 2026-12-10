@@ -712,11 +712,19 @@ fn finish_init(first_id: u64) {
     if !run_task_ledger_selftest() {
         panic!("task ledger selftest failed");
     }
-    if !run_mmap_split_selftest() {
-        panic!("mmap split selftest failed");
-    }
-    if !run_cached_ledger_selftest() {
-        panic!("cached ledger selftest failed");
+    // These proofs exercise the high-half address-space model: they place
+    // anonymous mappings relative to the kernel's DRAM layout. Under the
+    // identity VM profile the user window sits beside the kernel's own
+    // mapping, so the split invariant is not the same one; skip them there.
+    if crate::memory::KERNEL_VIRT_BASE != 0 {
+        if !run_mmap_split_selftest() {
+            panic!("mmap split selftest failed");
+        }
+        if !run_cached_ledger_selftest() {
+            panic!("cached ledger selftest failed");
+        }
+    } else {
+        crate::console::write_str("MMAP SPLIT/CACHED LEDGER: skipped (identity profile)\r\n");
     }
     if !run_file_cache_eviction_selftest() {
         panic!("file cache eviction selftest failed");

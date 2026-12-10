@@ -81,6 +81,8 @@ const SYS_SPAWN_ARGSV: u64 = 84;
 const SYS_MEMINFO_V2: u64 = 85;
 const SYS_HEALTH: u64 = 86;
 const SYS_LOG_DUMP: u64 = 93;
+const SYS_KLOG: u64 = 110;
+const SYS_UART_INFO: u64 = 111;
 
 /// `prot` bits for `mmap`: read / write / execute.
 pub const PROT_READ: u64 = 1;
@@ -118,6 +120,8 @@ pub const PROGRAM_ANDROID_ECHO: u64 = 23;
 pub const PROGRAM_ANDROID_PROBE: u64 = 24;
 /// Sentinel program ID for tasks spawned from a dynamically loaded ELF.
 pub const PROGRAM_DYNAMIC: u64 = u64::MAX - 1;
+/// May lend the console and write the unconditional diagnostic channel.
+pub const CAP_CONSOLE_GRANT: u32 = 1 << 2;
 pub const CAP_MMIO: u32 = 1 << 4;
 pub const CAP_IRQ: u32 = 1 << 5;
 pub const CAP_PCI: u32 = 1 << 6;
@@ -485,8 +489,24 @@ pub fn print(text: &str) {
     print_bytes(text.as_bytes());
 }
 
+/// Unconditional diagnostic write to the console. Unlike [`print`] this is not
+/// discarded when another task owns the interactive terminal; it requires
+/// `CAP_CONSOLE_GRANT`.
+pub fn klog(bytes: &[u8]) {
+    unsafe { syscall2(SYS_KLOG, bytes.as_ptr() as u64, bytes.len() as u64) };
+}
+
 pub fn print_bytes(bytes: &[u8]) {
     unsafe { syscall2(SYS_PRINT, bytes.as_ptr() as u64, bytes.len() as u64) };
+}
+
+/// Console UART description from the live tree: `which` is 0 base, 1 size,
+/// 2 INTID, 3 kind (1 PL011, 2 GENI, 3 NS16550, 0 none). Requires CAP_MMIO.
+pub fn uart_info(which: u64) -> Option<u64> {
+    match unsafe { syscall1(SYS_UART_INFO, which) } {
+        SYSCALL_ERROR => None,
+        value => Some(value),
+    }
 }
 
 pub fn task_id() -> u64 {

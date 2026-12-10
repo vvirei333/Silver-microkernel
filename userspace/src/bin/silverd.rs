@@ -39,6 +39,10 @@ const SVC_STATUS: u8 = 0xF2;
 const TICKS_PER_SECOND: u64 = 100;
 const SUPERVISOR_POLL_MS: u64 = 1_000;
 const MAX_BACKOFF_MS: u64 = 30_000;
+/// A service that exits with this status says the hardware it needs is absent
+/// on this machine. Disable it instead of restarting forever; `svc restart`
+/// clears the disable so an operator can retry manually.
+const NOT_APPLICABLE_STATUS: u64 = 0x7f;
 /// A service that survives this long is treated as healthy again, so a later
 /// crash starts from a short retry instead of inheriting an old long backoff.
 const STABLE_TICKS: u64 = 60 * TICKS_PER_SECOND;
@@ -119,9 +123,17 @@ fn supervise(services: &mut [Service; SERVICE_COUNT]) {
         // The task is gone. Reap the zombie before dropping the capability,
         // otherwise every crash leaves a task-table slot occupied forever and
         // the 64-task limit becomes a slow denial of service.
-        reap(service.cap);
+        let status = reap(service.cap);
         service.task = 0;
         service.cap = 0;
+        if status == Some(NOT_APPLICABLE_STATUS) {
+            // Wrong machine, not a crash: park it until an explicit restart.
+            service.retry_at = u64::MAX;
+            syscall::klog(b"SILVERD: ");
+            syscall::klog(service.name.as_bytes());
+            syscall::klog(b" not present on this platform; disabled\r\n");
+            continue;
+        }
         if now.saturating_sub(service.started_at) >= STABLE_TICKS {
             service.restarts = 0;
         }
@@ -194,6 +206,9 @@ fn try_start(index: usize, services: &mut [Service; SERVICE_COUNT]) -> bool {
             services[index].cap = cap;
             services[index].started_at = now;
             services[index].retry_at = 0;
+            syscall::klog(b"SILVERD: started ");
+            syscall::klog(services[index].name.as_bytes());
+            syscall::klog(b"\r\n");
             true
         }
         None => {
@@ -207,10 +222,11 @@ fn try_start(index: usize, services: &mut [Service; SERVICE_COUNT]) -> bool {
 
 /// Reaps a killed or already-dead child. `wait` blocks until the reaper
 /// publishes the zombie, which is bounded and keeps the task table clean.
-fn reap(cap: u64) {
-    if cap != 0 {
-        let _ = syscall::wait(cap);
+fn reap(cap: u64) -> Option<u64> {
+    if cap == 0 {
+        return None;
     }
+    syscall::wait(cap)
 }
 
 fn stop_one(index: usize, services: &mut [Service; SERVICE_COUNT]) {
@@ -315,7 +331,14 @@ fn spawn_and_grant(program: u64, argument: u64, rights: u32) -> Option<(u64, u64
 }
 
 fn start_scout() -> Option<(u64, u64)> {
-    let (task, cap) = spawn_and_grant(syscall::PROGRAM_SCOUT, 0, syscall::CAP_MMIO)?;
+    // Scout signals readiness (and every android service its own readiness)
+    // back to SilverD, so it needs SilverD's task id as its start argument.
+    let (task, cap) =
+        spawn_and_grant(
+            syscall::PROGRAM_SCOUT,
+            syscall::task_id(),
+            syscall::CAP_MMIO | syscall::CAP_CONSOLE_GRANT,
+        )?;
     // Readiness is a hint: a slow Scout must not kill the boot or block the
     // supervisor forever. Its clients retry their lookups.
     if !await_scout_ready(task) {
@@ -362,11 +385,12 @@ fn start_howler(howl: u64) -> Option<(u64, u64)> {
 #[cfg(feature = "android-personality")]
 fn start_android(program: u64) -> Option<(u64, u64)> {
     let rights = if program == syscall::PROGRAM_ANDROID_INIT {
-        syscall::CAP_MMIO
+        syscall::CAP_MMIO | syscall::CAP_CONSOLE_GRANT
     } else {
-        0
+        syscall::CAP_CONSOLE_GRANT
     };
-    spawn_and_grant(program, 0, rights)
+    // `android_init` reports `ANDROID READY` to SilverD; give it our id.
+    spawn_and_grant(program, syscall::task_id(), rights)
 }
 
 /// Waits for Scout's `SCOUT READY` handshake.

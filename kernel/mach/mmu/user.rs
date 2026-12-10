@@ -118,6 +118,21 @@ pub fn create_task_space(
         write_entry(l0, 0, l1_user as u64 | DESC_TABLE);
         write_entry(l0, PRIVATE_WINDOW_L0_INDEX, l1_priv as u64 | DESC_TABLE);
         write_entry(l1_user, 1, l2_user as u64 | DESC_TABLE);
+        // Identity-profile kernel (KERNEL_VIRT_BASE == 0): the kernel runs
+        // through TTBR0, so every user root must also carry the kernel's MMIO
+        // and DRAM gigabyte slots, or the kernel would vanish the moment this
+        // root is installed. The block descriptors in those L2 tables are
+        // AP_EL1_RW, so EL0 still cannot touch kernel memory; only EL1 uses
+        // these two slots. The user image lives at 0x40000000 (slot 1), so it
+        // never overlaps the MMIO (slot 0) or DRAM (slot 2) windows.
+        if crate::memory::KERNEL_VIRT_BASE == 0 {
+            let tables = core::ptr::addr_of!(TABLES) as usize;
+            let table_bytes = core::mem::size_of::<Table>();
+            let mmio = tables + INDEX_LEVEL2_MMIO * table_bytes;
+            let dram = tables + INDEX_LEVEL2_DRAM * table_bytes;
+            write_entry(l1_user, 0, mmio as u64 | DESC_TABLE);
+            write_entry(l1_user, 2, dram as u64 | DESC_TABLE);
+        }
         write_entry(l2_user, 0, l3_image as u64 | DESC_TABLE);
         write_entry(l2_user, USER_HEAP_L2_INDEX, l3_heap as u64 | DESC_TABLE);
 

@@ -24,7 +24,7 @@ pub extern "C" fn _start(silverd_id: u64) -> ! {
     while !syscall::register(android::SERVICE_NAME) {
         attempts += 1;
         if attempts == 100 {
-            syscall::print("ANDROID: name server unavailable\r\n");
+            syscall::klog(b"ANDROID: name server unavailable\r\n");
         }
         syscall::sleep(200);
     }

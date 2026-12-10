@@ -41,6 +41,10 @@ linux-abi-trace = ["linux-abi"]
 android-personality = []
 # Minimal GDB remote stub on the second PL011 (QEMU -serial #2).
 gdb-stub = []
+# crosvm/Gunyah pseudo-unprotected VM profile: DRAM at 0x8060_0000's
+# 1 GiB window base and the canonical kernel base are supplied by the build
+# environment; this only switches the compiled DRAM constants.
+gunyah-vm = []
 fog = []
 # Bisect switch: ignore the live tree's framebuffer description and use the
 # built-in SM6225 panel. Only for diagnosing a tree-described panel.
