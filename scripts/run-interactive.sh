@@ -27,6 +27,20 @@ mkfifo "$D/cin"
 ulimit -l unlimited 2>/dev/null || ulimit -l 8388608 2>/dev/null || true
 export LD_LIBRARY_PATH="$CROSVM_LIBS"
 
+# Android 6.1 Gunyah needs /dev/gunyah_share for GH_SHARE_BLOB and the host
+# lend path; without it crosvm's shim fails right after GH_VM_START. The
+# out-of-tree module does not survive a reboot, so load the staged copies.
+if [ ! -e /dev/gunyah_share ]; then
+    for dir in "$D/usr/lib/modules/android14-6.1" "$D/modules"; do
+        [ -d "$dir" ] || continue
+        for ko in "$dir"/*.ko; do
+            [ -e "$ko" ] || continue
+            insmod "$ko" 2>/dev/null || true
+        done
+    done
+fi
+export DROIDVM_SHIM_PARCEL_MB=${DROIDVM_SHIM_PARCEL_MB:-512}
+
 BLOCK=""
 if [ -n "$DISK" ]; then
     [ -r "$DISK" ] || { echo "run-interactive: disk not found at $DISK" >&2; exit 1; }
