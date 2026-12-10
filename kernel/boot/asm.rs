@@ -677,7 +677,7 @@ _start:
     mov x0, #0xff
     msr mair_el1, x0
     // TTBR1 walks non-cacheable (bypass the D-cache entirely).
-    ldr x0, =0x0000000200103510
+    ldr x0, =0x0000002200103510
     msr tcr_el1, x0
     msr ttbr0_el1, x5
     msr ttbr1_el1, x6

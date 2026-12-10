@@ -203,6 +203,12 @@ The linker now loads every dependency (including `libbinder`). The next wall is
 scudo: it reserves about 8.6 GiB of virtual address space, which does not fit
 the current user window.
 
+### bionic status
+
+The sparse 512 GiB VA window lets scudo reserve its 8.6 GiB. The next wall is
+tagged pointers: TCR_EL1.TBI0 is set but the Gunyah guest still faults on the
+untagged address.
+
 ### EL0 broker (`binderd`)
 
 `binderd` is an ordinary supervised EL0 service. It registers as

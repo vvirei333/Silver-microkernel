@@ -671,7 +671,7 @@ pub fn protect_user_pages_at(
     // The image lives below the anonymous window (MAIN_BIAS/INTERP_BIAS);
     // `mprotect` must work there too, not only on `mmap` regions. The stack
     // sits above the guard page, so the upper bound is the stack end.
-    if virtual_address < GRANULE || end > USER_STACK_VA + USER_STACK_SIZE {
+    if virtual_address < GRANULE || end > USER_MMAP_MAX_VA {
         return false;
     }
 
@@ -739,7 +739,7 @@ pub fn protect_user_pages_at_lenient(
     let Some(end) = virtual_address.checked_add(span) else {
         return false;
     };
-    if virtual_address < GRANULE || end > USER_STACK_VA + USER_STACK_SIZE {
+    if virtual_address < GRANULE || end > USER_MMAP_MAX_VA {
         return false;
     }
 
@@ -882,7 +882,7 @@ pub fn remap_user_pages_at(
     let Some(end) = virtual_address.checked_add(span) else {
         return false;
     };
-    if virtual_address < GRANULE || end > USER_STACK_VA + USER_STACK_SIZE {
+    if virtual_address < GRANULE || end > USER_MMAP_MAX_VA {
         return false;
     }
     let root = root_of(ttbr0);
@@ -958,7 +958,7 @@ pub fn unmap_user_pages_at_lenient(
     let Some(end) = virtual_address.checked_add(span) else {
         return false;
     };
-    if end > USER_STACK_VA + USER_STACK_SIZE {
+    if end > USER_MMAP_MAX_VA {
         return false;
     }
     let root = root_of(ttbr0);
@@ -1008,7 +1008,7 @@ pub fn unmap_user_pages_at(ttbr0: usize, virtual_address: usize, page_count: usi
     let Some(end) = virtual_address.checked_add(span) else {
         return false;
     };
-    if end > USER_STACK_VA + USER_STACK_SIZE {
+    if end > USER_MMAP_MAX_VA {
         return false;
     }
     let root = root_of(ttbr0);

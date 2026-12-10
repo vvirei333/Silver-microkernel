@@ -242,10 +242,12 @@ pub fn device_window_mapped(start: usize, size: usize) -> bool {
 /// Anonymous `mmap` region: a large window between the sparse heap and the user
 /// stack where `SYS_MMAP` places kernel-chosen mappings. It spans the free
 /// `l2_user` slots, so page tables are only allocated once a mapping is placed.
-pub const USER_MMAP_VA: usize = USER_IMAGE_VA + 0xA0_0000;
+/// Mappings live above the native image and stack, in free L1 slots, so a
+/// Linux process (bionic scudo) can reserve more than the old ~3 GiB window.
+pub const USER_MMAP_VA: usize = 0x0000_0001_0000_0000;
 /// Anonymous mappings stop below the stack guard page, so they can never
 /// fill the hole that makes a stack overflow fault.
-pub const USER_MMAP_MAX_VA: usize = USER_STACK_GUARD_VA;
+pub const USER_MMAP_MAX_VA: usize = 0x0000_0080_0000_0000;
 
 /// Upper bound on the page count of a single anonymous mapping. User-supplied
 /// lengths are rejected against this before any span arithmetic.
@@ -324,7 +326,8 @@ const TCR_VALUE: u64 = 16 // T0SZ
     | (0b11 << 12) // SH0
     | (0b01 << 10) // ORGN0
     | (0b01 << 8) // IRGN0
-    | (0b010 << 32); // IPS
+    | (0b010 << 32) // IPS
+    | (1 << 37); // TBI0: EL0 tagged pointers ignore the top byte
 
 #[repr(C, align(4096))]
 struct Table {
