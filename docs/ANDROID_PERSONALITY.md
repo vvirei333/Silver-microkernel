@@ -233,12 +233,13 @@ Android 16 RPC servicemanager. Two kernel details made that possible:
 `service list` runs the whole runtime, performs real `BINDER_WRITE_READ`
 transactions against `binderd`, prints `Found 0 services:`, and exits 0. The
 external `/bin/linux-binder` probe still reports `BINDER BRIDGE PASS`. The
-remaining gap is the context object: `ProcessState::getStrongProxyForHandle(0)`
-sends a PING and treats a `DEAD_OBJECT` result as "no context manager", so
-`getContextObject(0)` returns null and `listServices` never transacts. The
-external probe exercises the same broker path and gets `status=0, count=1`,
-so the kernel bridge and broker are sound; the PING/context-manager
-interaction inside libbinder is the next thing to fix.
+`silverboot` also initialises `ProcessState` with `/dev/binder`, fetches the
+handle-0 context object and installs a C++ service-manager shim via
+`setDefaultServiceManager`, so `defaultServiceManager()` no longer builds an
+empty backend. The external probe exercises the same broker path and gets
+`status=0, count=1`, so the kernel bridge and broker are sound. `service list`
+still prints `Found 0 services` without issuing the AIDL transaction — the
+wrapper's real AIDL manager is still empty, which is the next thing to fix.
 
 ### EL0 broker (`binderd`)
 
