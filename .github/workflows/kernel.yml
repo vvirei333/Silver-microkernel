@@ -1,0 +1,29 @@
+name: kernel
+
+on:
+  push:
+    branches: [main, android-personality]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-none
+          components: clippy, rustfmt
+      - name: Build QEMU profile
+        run: >
+          cargo build --release --target aarch64-unknown-none
+          --no-default-features --features no_std
+      - name: Build Gunyah VM + Android personality
+        env:
+          SILVER_LINK_PA: "0x80600000"
+          SILVER_DRAM_BASE: "0x80000000"
+          SILVER_KERNEL_VIRT_BASE: "0"
+        run: >
+          cargo build --release --target aarch64-unknown-none
+          --no-default-features --features no_std,gunyah-vm,android-personality
