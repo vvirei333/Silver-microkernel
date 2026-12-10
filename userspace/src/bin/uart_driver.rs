@@ -8,9 +8,6 @@ mod syscall;
 
 use core::panic::PanicInfo;
 
-/// Exit status meaning "this service is not applicable on this machine"; the
-/// supervisor disables it instead of restarting it forever.
-const NOT_APPLICABLE_STATUS: u64 = 0x7f;
 /// Console kinds reported by `SYS_UART_INFO(3)`.
 const KIND_PL011: u64 = 1;
 const UART_DR: usize = 0x00;
@@ -38,7 +35,7 @@ pub extern "C" fn _start(target_task_id: u64) -> ! {
     let kind = syscall::uart_info(3).unwrap_or(0);
     if kind != KIND_PL011 {
         syscall::print("UART DRIVER: no PL011 console, kernel handles input\r\n");
-        syscall::exit_with_status(NOT_APPLICABLE_STATUS);
+        syscall::exit_with_status(syscall::STATUS_NOT_APPLICABLE);
     }
     let Some(phys) = syscall::uart_info(0) else {
         fail("UART DRIVER: no console range\r\n");
