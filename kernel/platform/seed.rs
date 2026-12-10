@@ -25,13 +25,20 @@ pub const CRASH_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/crash.elf
 #[cfg(feature = "fog-drm-test")]
 pub const DRMKMS_ELF: &[u8] = include_bytes!("../build/drmkms");
 
-/// Freestanding /dev/binder probe built by build.rs (empty when no GCC).
+/// Freestanding `/dev/binder` probe, built by `build.rs` when the
+/// `binder-probe` feature is on. An empty blob means no cross compiler was
+/// available; the seed then skips it and the shell says so.
 #[cfg(feature = "binder-probe")]
 pub const BINDER_ELF: &[u8] = include_bytes!("../../build/linux-binder");
-/// Staged bionic runtime for the opt-in `bionic-probe` image.
+
+/// The staged bionic runtime for the opt-in `bionic-probe` image. The files
+/// come from the device's GSI (`scripts/stage-bionic.sh`); an image without
+/// the feature carries none of them.
 #[cfg(feature = "bionic-probe")]
 macro_rules! bionic {
-    ($name:literal) => { include_bytes!(concat!("../../build/bionic/", $name)) };
+    ($name:literal) => {
+        include_bytes!(concat!("../../build/bionic/", $name))
+    };
 }
 #[cfg(feature = "bionic-probe")]
 const BIONIC_BIN: [(&str, &[u8]); 2] = [
@@ -39,7 +46,7 @@ const BIONIC_BIN: [(&str, &[u8]); 2] = [
     ("/system/bin/service", bionic!("service")),
 ];
 #[cfg(feature = "bionic-probe")]
-const BIONIC_LIBS: [(&str, &[u8]); 13] = [
+const BIONIC_LIBS: [(&str, &[u8]); 14] = [
     ("/system/lib64/libc.so", bionic!("libc.so")),
     ("/system/lib64/libm.so", bionic!("libm.so")),
     ("/system/lib64/libdl.so", bionic!("libdl.so")),
@@ -53,6 +60,7 @@ const BIONIC_LIBS: [(&str, &[u8]); 13] = [
     ("/system/lib64/libbinder.so", bionic!("libbinder.so")),
     ("/system/lib64/libapexsupport.so", bionic!("libapexsupport.so")),
     ("/system/lib64/libvndksupport.so", bionic!("libvndksupport.so")),
+    ("/system/lib64/libsilverprop.so", bionic!("libsilverprop.so")),
 ];
 
 /// Built-in apps, installed into `/sfs` and launched from there by SilverHome.
@@ -60,27 +68,15 @@ const BIONIC_LIBS: [(&str, &[u8]); 13] = [
 /// Installs the built-in app bundles into the mounted SFS. Called after
 /// `/sfs` is mounted; a file whose size already matches is left untouched.
 pub fn seed_apps() {
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::trace_mark(0x40);
     // One directory per install root. `mkdir` fails when it already exists,
     // which is the normal case after the first boot; a genuinely broken path
     // shows up as a failed install below.
     let _ = crate::vfs::mkdir("/", "/sfs/apps");
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::trace_mark(0x41);
     for (path, image) in [("/sfs/apps/scopeprobe.elf", SCOPEPROBE_ELF)] {
-        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-        crate::trace_mark(0x42);
         match crate::vfs::file_len("/", path) {
-            Ok(length) if length == image.len() => {
-                #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-                crate::trace_mark(0x43);
-                continue
-            }
+            Ok(length) if length == image.len() => continue,
             _ => {}
         }
-        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-        crate::trace_mark(0x44);
         if crate::vfs::seed_file("/", path, image).is_err() {
             crate::console::write_str("SEED: failed to install app into /sfs\r\n");
         }
@@ -89,8 +85,6 @@ pub fn seed_apps() {
     // The manifest is regenerated so the digest always matches the embedded
     // probe. A stale manifest would make `run` fail closed, which is visible
     // immediately and safer than trusting an old hash.
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::trace_mark(0x45);
     use core::fmt::Write as _;
     let digest = silver_microkernel::sha256::digest(SCOPEPROBE_ELF);
     let mut manifest = alloc::string::String::from(
@@ -104,19 +98,13 @@ pub fn seed_apps() {
     // boot, so booting a tracked `disk.img` mutated it even when the embedded
     // ELF had not changed (the same-length digest line showed up as a binary
     // diff in git after every run). The ELF above already skips on a size match.
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::trace_mark(0x46);
     let current = crate::vfs::read_file("/", "/sfs/apps/scopeprobe.manifest");
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::trace_mark(0x47);
     if current.as_deref() != Ok(manifest.as_bytes()) {
         if crate::vfs::seed_file("/", "/sfs/apps/scopeprobe.manifest", manifest.as_bytes()).is_err()
         {
             crate::console::write_str("SEED: failed to install scopeprobe manifest\r\n");
         }
     }
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::trace_mark(0x48);
 }
 
 /// Seeds the bootstrap files into the already-initialized VFS.
@@ -155,12 +143,6 @@ pub fn seed() {
     if crate::vfs::seed_file("/", "/bin/writeprobe", WRITEPROBE_ELF).is_err() {
         crate::console::write_str("SEED: failed to seed /bin/writeprobe\r\n");
     }
-    #[cfg(feature = "binder-probe")]
-    if !BINDER_ELF.is_empty()
-        && crate::vfs::seed_file("/", "/bin/linux-binder", BINDER_ELF).is_err()
-    {
-        crate::console::write_str("SEED: failed to seed /bin/linux-binder\r\n");
-    }
     #[cfg(feature = "bionic-probe")]
     {
         let _ = crate::vfs::mkdir("/", "/system");
@@ -173,6 +155,11 @@ pub fn seed() {
                 crate::console::write_str("\r\n");
             }
         }
+    }
+
+    #[cfg(feature = "binder-probe")]
+    if !BINDER_ELF.is_empty() && crate::vfs::seed_file("/", "/bin/linux-binder", BINDER_ELF).is_err() {
+        crate::console::write_str("SEED: failed to seed /bin/linux-binder\r\n");
     }
     #[cfg(feature = "fog-drm-test")]
     if crate::vfs::seed_file("/", "/bin/drmkms", DRMKMS_ELF).is_err() {

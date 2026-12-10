@@ -563,8 +563,6 @@ pub fn init() {
         ready: core::array::from_fn(|_| VecDeque::new()),
     });
 
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::disk_mark(0x36);
     let _idle_id = spawn_idle(None);
 
     #[cfg(not(feature = "demo-tasks"))]
@@ -673,11 +671,7 @@ pub fn init_fog() {
     });
 
     let _idle_id = spawn_idle(None);
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::disk_mark(0x37);
     let _scout_id = spawn_user(user_program::SCOUT, 0).expect("scout must start on fog");
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::disk_mark(0x38);
     let howl_id = spawn_user(user_program::HOWL, 0).expect("howl must start on fog");
     let _ = set_console_owner(howl_id);
 
@@ -715,8 +709,6 @@ fn finish_init(first_id: u64) {
     // in the middle of a selftest. With the scheduler not ready that call is a
     // no-op; otherwise it would boot the APs and run the whole SMP selftest
     // suite underneath these checks.
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::disk_mark(0x3a);
     if !run_task_ledger_selftest() {
         panic!("task ledger selftest failed");
     }
@@ -734,14 +726,10 @@ fn finish_init(first_id: u64) {
     } else {
         crate::console::write_str("MMAP SPLIT/CACHED LEDGER: skipped (identity profile)\r\n");
     }
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::disk_mark(0x3d);
     if !run_file_cache_eviction_selftest() {
         panic!("file cache eviction selftest failed");
     }
     // From here on `schedule` may run: the current index names a real task.
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::disk_mark(0x3e);
     SCHEDULER_READY.store(true, Ordering::Release);
 }
 
@@ -2143,6 +2131,58 @@ pub fn cow_fault(address: usize, esr: u64) -> bool {
 }
 
 /// Region coverage of one address in the thread-group owner's mmap list.
+/// Prints the mmap region that covers a faulting address and the PTE state
+/// around it. Called only for a fault that repeats, to expose a mapping the
+/// handler leaves read-only (a permission-fault loop).
+#[cfg(feature = "linux-abi")]
+pub fn log_fault_region(address: usize) {
+    let page = address & !(PAGE_SIZE - 1);
+    let Some(task) = scheduler_manager()
+        .and_then(|manager| manager.tasks.iter().find(|task| task.id == current_tgid()))
+    else {
+        console::write_str("  region: no-task\r\n");
+        return;
+    };
+    console::write_str("  ttbr0=0x");
+    console::write_hex_u64(task.ttbr0 as u64);
+    console::write_str(" mapped=");
+    console::write_dec_u64(if mmu::user_page_is_mapped(task.ttbr0, page) { 1 } else { 0 });
+    console::write_str("\r\n");
+    for (index, region) in task.mmap_regions.iter().enumerate() {
+        let start = region.virtual_address;
+        let end = start + region.page_count * PAGE_SIZE;
+        if page < start || page >= end {
+            continue;
+        }
+        let offset = ((page - start) / PAGE_SIZE) as u32;
+        console::write_str("  region idx=");
+        console::write_dec_u64(index as u64);
+        console::write_str(" va=0x");
+        console::write_hex_u64(start as u64);
+        console::write_str(" pages=");
+        console::write_dec_u64(region.page_count as u64);
+        console::write_str(" prot=0x");
+        console::write_hex_u64(region.prot);
+        console::write_str(" lazy=");
+        console::write_dec_u64(if region.lazy { 1 } else { 0 });
+        console::write_str(" cow_shared=");
+        console::write_dec_u64(if region.cow_shared { 1 } else { 0 });
+        console::write_str(" file=");
+        console::write_dec_u64(if region.file.is_some() { 1 } else { 0 });
+        console::write_str(" file_shared=");
+        console::write_dec_u64(if region.file_shared { 1 } else { 0 });
+        console::write_str(" base=");
+        console::write_dec_u64(if region.base.is_some() { 1 } else { 0 });
+        console::write_str(" pte_page=");
+        console::write_dec_u64(if region.pages.contains_key(&offset) { 1 } else { 0 });
+        console::write_str(" cow_page=");
+        console::write_dec_u64(if region.cow_pages.contains_key(&offset) { 1 } else { 0 });
+        console::write_str("\r\n");
+        return;
+    }
+    console::write_str("  region: none\r\n");
+}
+
 /// Returns (coverage, region prot): 0 none, 1 non-lazy, 2 lazy, 3 lazy with
 /// a zero prot (an mprotect that never reached the reservation).
 #[cfg(feature = "linux-abi")]
@@ -4345,6 +4385,8 @@ fn reap_dead_tasks(manager: &mut TaskManager) {
 /// covers) the faulting address, and the neighboring regions. Read-only, no
 /// allocation, no locks — runs in exception context.
 pub fn debug_fault_region(far: usize) {
+    // User pointers may carry a top-byte tag (bionic/scudo). Find the region
+    // by the untagged address, or the dump reports nothing useful.
     let far = far & 0x00ff_ffff_ffff_ffff;
     let Some(task) = current_task_mut() else {
         console::write_str("FAULTCTX no task\r\n");
@@ -4741,8 +4783,6 @@ fn scheduler_manager() -> Option<&'static mut TaskManager> {
 }
 
 extern "C" fn idle_task() -> ! {
-    #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-    crate::disk_mark(0x46);
     // First dispatch on a CPU enters here with the kernel lock held by the
     // dispatching `schedule` (user-mode bootstrap drops it in asm; kernel
     // entries do it here). Idle never holds the lock again: it sleeps in
@@ -4751,34 +4791,9 @@ extern "C" fn idle_task() -> ! {
         smp::bkl_release();
     }
     interrupts::enable_irq();
-    let mut heartbeat = 0u64;
     loop {
         #[cfg(all(feature = "fog", not(feature = "fog-drm-test")))]
         crate::osk::poll();
-        // Out-of-band liveness: the host watchdog reads this mark from the
-        // disk image. It must not depend on userspace, the network or the
-        // scheduler having any other task left to run.
-        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-        {
-            heartbeat = heartbeat.wrapping_add(1);
-            if heartbeat == 1 {
-                crate::trace_mark(0xE1);
-            }
-            if heartbeat == 1000 {
-                crate::trace_mark(0xE2);
-            }
-            if heartbeat % 200 == 0 {
-                crate::disk_mark(0xee);
-            }
-            #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-            if heartbeat % 400 == 0 {
-                static DUMPED: core::sync::atomic::AtomicBool =
-                    core::sync::atomic::AtomicBool::new(false);
-                if !DUMPED.swap(true, core::sync::atomic::Ordering::AcqRel) {
-                    crate::dump_denial_logs();
-                }
-            }
-        }
         interrupts::wait_for_irq();
     }
 }

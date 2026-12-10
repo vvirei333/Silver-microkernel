@@ -75,8 +75,37 @@ fn fault_ring_record(esr: u64, elr: u64, far: u64) {
 #[no_mangle]
 pub extern "C" fn silver_handle_user_fault(_frame: *mut u64, esr: u64, elr: u64, far: u64) -> u64 {
     fault_ring_record(esr, elr, far);
-    // TBI0 ignores the user top byte; region lookups must too.
+    // TBI0 is on for user translations, so hardware ignored the top byte.
+    // Software region lookups must see the same untagged address or a tagged
+    // bionic/scudo pointer finds no mapping.
     let far = far & 0x00ff_ffff_ffff_ffff;
+    // Handled faults are silent by design; a page that is remapped without
+    // dropping its fault condition would spin here forever. Log the first
+    // handful and every 256th so such a loop is visible.
+    #[cfg(feature = "bionic-probe")]
+    {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        static FAULT_LOG: AtomicUsize = AtomicUsize::new(0);
+        let n = FAULT_LOG.fetch_add(1, Ordering::Relaxed);
+        if n < 12 || n % 256 == 0 {
+            crate::console::write_str("UF task=");
+            crate::console::write_dec_u64(crate::scheduler::current_task_id());
+            crate::console::write_str(" n=");
+            crate::console::write_dec_u64(n as u64);
+            crate::console::write_str(" esr=0x");
+            crate::console::write_hex_u64(esr);
+            crate::console::write_str(" far=0x");
+            crate::console::write_hex_u64(far);
+            crate::console::write_str(" elr=0x");
+            crate::console::write_hex_u64(elr);
+            crate::console::write_str("\r\n");
+            if n >= 12 && n % 256 == 0 {
+                if (esr & (1 << 6)) != 0 {
+                    crate::scheduler::log_fault_region(far as usize);
+                }
+            }
+        }
+    }
     #[cfg(feature = "gdb-stub")]
     if crate::debug::is_watchpoint(esr) {
         crate::debug::disarm();
@@ -329,19 +358,6 @@ fn dump_user_frame(frame: *mut u64, esr: u64, elr: u64, far: u64) {
 
 #[no_mangle]
 pub extern "C" fn silver_handle_exception(kind: u64, esr: u64, elr: u64, far: u64) -> ! {
-    // Stop a nested-fault storm: the first report is the only useful one, and
-    // an exception taken again while printing would bury it.
-    #[cfg(feature = "crosvm")]
-    {
-        static ONCE: core::sync::atomic::AtomicBool =
-            core::sync::atomic::AtomicBool::new(false);
-        unsafe { core::arch::asm!("msr daifset, #2", options(nostack)) };
-        if ONCE.swap(true, core::sync::atomic::Ordering::AcqRel) {
-            loop {
-                unsafe { core::arch::asm!("wfe", options(nomem, nostack)) };
-            }
-        }
-    }
     // EL1 / kernel path: a fault from EL1 (or a boot/allocator/IRQ failure
     // reported through a synthetic kind) cannot be resumed without risking
     // kernel state. The panic module owns the banner, the code mapping, the

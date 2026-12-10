@@ -167,12 +167,6 @@ character device, but only as a *transport*:
 - `BINDER_WRITE_READ` validates the 48-byte `binder_write_read`, caps both
   buffers, and updates `write_consumed`/`read_consumed`.
 
-`binderd` attaches to a generic EL0 port (`SYS_PORT_ATTACH/FETCH/REPLY`).
-When a server is attached, `BINDER_WRITE_READ` copies the write buffer to that
-server and waits for its read buffer; the kernel never parses a command. The
-port is a single in-flight 4 KiB spool with a task id and a sequence number, so
-it is a transport, not a binder implementation.
-
 The kernel deliberately does not parse commands, own handles or deliver
 transactions. That contract is the seam for an EL0 broker built on
 `android_proto::broker`: the same uapi bytes it already parses in host tests
@@ -192,21 +186,35 @@ The full path reports `BINDER BRIDGE PASS` inside the Gunyah VM without a disk.
 
 ### bionic runtime (`bionic-probe`)
 
-`scripts/stage-bionic.sh` pulls `linker64`, `service` and the library closure
-into `build/bionic`; the opt-in `bionic-probe` feature seeds them under
-`/system`. The linker currently starts and passes RELRO, then fails to map
-`libc.so` because `mmap` lacks MAP_FIXED file-backed segments.
+`scripts/stage-bionic.sh` pulls the GSI's `linker64`, `service` and the library
+closure into `build/bionic`; the opt-in `bionic-probe` feature embeds them under
+`/system/bin` and `/system/lib64`. On the current tree the bionic linker starts,
+loads every dependency including `libbinder`, passes RELRO, and scudo reserves
+its ~8.6 GiB inside the sparse 512 GiB window. Tagged pointers work: `TCR_EL1`
+has TBI0 and the fault path unmasks FAR before region lookup, so
+`/system/bin/service list` now runs the whole runtime to completion and exits
+0.
 
-### bionic status
+Two staging shims carry it the rest of the way, both outside the kernel IPC
+architecture:
 
-The linker now loads every dependency (including `libbinder`). The next wall is
-scudo: it reserves about 8.6 GiB of virtual address space, which does not fit
-the current user window.
+- `scripts/bionic/silverprop.c` is a freestanding `LD_PRELOAD` library that
+  answers `__system_property_*`. There is no init and no property area, so
+  libbinder used to block forever waiting for `servicemanager.ready`. It
+  reports `servicemanager.installed=false` for now, which selects libbinder's
+  no-service-manager path; flip it to `true` once a real servicemanager runs.
+- `/dev/socket/logdw` is connected to a kernel log sink. liblog retries a
+  missing logd without a bound, so the sink accepts the connection and drops
+  records (bionic-probe images also mirror readable text to the console).
 
-### bionic status
-
-The sparse 512 GiB VA window lets scudo reserve its 8.6 GiB. The next wall is
-tagged pointers: handled by TCR_EL1.TBI0 plus untagging FAR in the fault path.
+The remaining wall is the Android 16 **RPC servicemanager**. This GSI's
+libbinder initialises `ProcessState` with the driver
+`/dev/socket/rpc_servicemanager` and `defaultServiceManager()` waits for a
+context object on that socket. `service list` therefore completes but lists no
+services until either (a) the real `servicemanager` is staged (it binds that
+socket and becomes the kernel context manager), or (b) an EL0 bridge speaks the
+RPC binder protocol at `/dev/socket/rpc_servicemanager` and forwards to
+`binderd`.
 
 ### EL0 broker (`binderd`)
 
@@ -229,6 +237,7 @@ native client.
 | 4 (done) | heap service | only the manager holds `CAP_MMIO`; clients map leased ranges without it |
 | 4 | AOSP libbinder shim | unmodified `libbinder` client reaches a Silver-hosted service |
 | 5 (wire done) | libbinder shim | binder-lite transactions, oneway and `BR_DEAD_REPLY` pass end to end; unmodified `libbinder` is next |
+| 6 (shim started) | uapi codec + broker + IServiceManager | uapi in both directions, handle routing and AOSP `addService`/`getService`/`listServices` parcels are host-tested; the `/dev/binder` bridge and real `libbinder` are next |
 | 6 | servicemanager + zygote bootstrap | `app_process` starts and registers |
 | 6 | HAL shims (composer, input, audio, sensors) | SurfaceFlinger presents a software-composed frame |
 
