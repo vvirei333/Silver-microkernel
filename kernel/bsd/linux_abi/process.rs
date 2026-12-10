@@ -466,6 +466,12 @@ pub(super) fn linux_rt_sigaction(signal: u64, action_pointer: u64, old_pointer: 
     if signal == 0 || signal > 64 {
         return errno(EINVAL);
     }
+    // POSIX/Linux do not permit changing SIGKILL or SIGSTOP dispositions.
+    // In particular, accepting SIG_IGN for SIGKILL would make linux_kill's
+    // ignored-disposition fast path bypass the unconditionally fatal signal.
+    if action_pointer != 0 && matches!(signal, crate::linux_signal::SIGKILL as u64 | 19) {
+        return errno(EINVAL);
+    }
     let task = scheduler::current_task_id();
     if old_pointer != 0 {
         let old = crate::linux_signal::action(task, signal as u32).unwrap_or_default();

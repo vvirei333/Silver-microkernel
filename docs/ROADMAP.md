@@ -84,10 +84,6 @@ work:
 
 - Persistent writable SFS is done; devfs-style enumeration remains.
 - Driver-process split for gpu/blk.
-- First physical board target: **Raspberry Pi 5 (BCM2712)** — a console image
-  needs only the debug UART, so the ladder is P0 boot log → P1 timer/GIC →
-  P2 console userspace from RAM → P3 root filesystem on the board → P4 power.
-  See [PI5.md](PI5.md). The P0–P3 software paths are in the tree; none has a
   board serial log, so no hardware milestone is claimed.
 - Hardware bring-up resumes after the QEMU desktop milestone: the Redmi 10C
   (`fog`, SM6225) port is PARKED, its kernel-side platform support

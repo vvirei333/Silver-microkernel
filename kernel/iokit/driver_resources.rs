@@ -248,7 +248,7 @@ pub fn gic_bases() -> Option<(u64, u64)> {
 fn default_uart_range() -> Option<Range> {
     match platform::detect() {
         Kind::Qemu => Some(QEMU_UART),
-        Kind::Fog => {
+        Kind::Fog | Kind::Kirby => {
             let base = crate::geni_uart::physical_base();
             (base != 0).then_some(Range {
                 base: base as u64,

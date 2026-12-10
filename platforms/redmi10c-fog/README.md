@@ -7,7 +7,7 @@
 > [`../docs/archive/PORTING_FOG.md`](../docs/archive/PORTING_FOG.md).
 
 > **Статус (2026-11-25): припарковано.** Активный вектор — QEMU/десктоп,
-> Linux ABI + Denial и первая физическая плата Raspberry Pi 5. Этот файл —
+> Linux ABI + Denial и платформа QEMU. Этот файл —
 > запись аппаратного bring-up Redmi 10C для более позднего возврата; не
 > активная задача.
 

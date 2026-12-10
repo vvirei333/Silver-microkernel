@@ -184,7 +184,7 @@ const PCI_ECAM_L2_INDEX: usize = ((PCI_ECAM_BASE >> 21) & 0x1FF) as usize;
 const PCI_ECAM_L2_BLOCKS: usize = PCI_ECAM_SIZE / BLOCK_2M;
 
 /// BCM2712 peripheral window. The three PCIe root complexes start at
-/// 0x10_0010_0000, and the SDHCI host used by the Pi 5 SD card is at
+/// 0x10_0010_0000, and the SDHCI host used by the BCM2712 SD card is at
 /// 0x10_00ff_f000; both are inside the first 16 MiB. This is Device memory,
 /// not RAM, and the PCIe host bridge is not ECAM: it is reached through its
 /// own index/data registers at `+0x9000` and `+0x8000`.

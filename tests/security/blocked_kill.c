@@ -3,9 +3,10 @@
  *   linuxrun /sfs/sec-blocked-kill
  *
  * The child masks every signal (the kernel must strip SIGKILL and SIGSTOP)
- * and then sleeps for four seconds. The parent sends SIGKILL and polls
- * wait4(WNOHANG) for up to five seconds. On the fixed kernel the child is
- * gone almost immediately and its status is the kernel's killed status (1);
+ * and then sleeps for four seconds. It also tries to set SIGKILL's disposition
+ * to SIG_IGN; the kernel must reject that request. The parent sends SIGKILL
+ * and polls wait4(WNOHANG) for up to five seconds. A signal death is reported
+ * in the low seven bits of wait status (SIGKILL == 9);
  * if SIGKILL were blockable the pending bit would never be delivered and the
  * child would exit normally with 42, which the parent reports as a failure.
  * The child's own deadline means the probe fails fast instead of hanging the
@@ -50,14 +51,27 @@ static void sleep_milliseconds(long milliseconds) {
 }
 
 static void child(void) {
+    /* A task cannot ignore SIGKILL. A successful sigaction would let
+       linux_kill's SIG_IGN fast path bypass the mandatory termination. */
+    struct sigaction {
+        unsigned long handler;
+        unsigned long flags;
+        unsigned long restorer;
+        unsigned long mask;
+    } action = { 1 /* SIG_IGN */, 0, 0, 0 };
+    long ignored = sys6(134 /* rt_sigaction */, 9 /* SIGKILL */, (long)&action,
+                        0, 8, 0, 0);
+    if (ignored >= 0) {
+        sys3(93 /* exit */, 78, 0, 0);
+    }
+
     /* A superset of the 64-bit signal set: SIGKILL (bit 8) and SIGSTOP
        (bit 18) are in here and must be stripped by set_blocked. */
     unsigned long all = ~0ul;
     sys6(135 /* rt_sigprocmask */, 2 /* SIG_SETMASK */, (long)&all, 0, 8, 0, 0);
 
-    /* Read the mask back. SIGKILL/SIGSTOP must not be in it: a mask that
-       still contains them is the L2 bug, even though linux_kill happens to
-       short-circuit SIGKILL today. Exiting 77 before the parent's kill makes
+    /* Read the mask back. SIGKILL/SIGSTOP must not be in it. Exiting 77 before
+       the parent's kill makes
        the regression fail deterministically instead of relying on delivery. */
     unsigned long current = 0;
     sys6(135, 0 /* how is ignored when set is NULL */, 0, (long)&current, 8, 0, 0);
@@ -102,9 +116,9 @@ void _start(void) {
     if (reaped != child_pid) {
         fail("blocked kill: child was not reaped\n", 33);
     }
-    /* The kernel reports a killed task as status 1; the child's normal exit
-       would be 42 (or anything else), which proves SIGKILL was blocked. */
-    if ((status >> 8) == 1) {
+    /* Linux wait status reports WIFSIGNALED in the low seven bits and the
+       signal number there; normal exit codes are stored starting at bit 8. */
+    if ((status & 0x7f) == 9) {
         sys3(64, 1, (long)"blocked kill ok\n", 16);
         sys3(93, 0, 0, 0);
     }

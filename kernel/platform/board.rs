@@ -102,21 +102,25 @@ pub enum Kind {
     Qemu,
     /// Xiaomi Redmi 10C (SM6225 "fog"/"khaje"): GENI UART, GICv3.
     Fog,
-    /// Raspberry Pi 5 (BCM2712, Cortex-A76): PL011 debug UART, GIC-400.
+    /// BCM2712-class platform (Cortex-A76): PL011 debug UART, GIC-400.
     ///
     /// Only the identity is wired here (from the live device tree). The console
     /// and interrupt paths for this board do not exist yet; the generic SDHCI
-    /// storage core does, but has no BCM2712 hardware log — see `docs/PI5.md`.
+    /// storage core does, but has no BCM2712 hardware log — see platform bring-up notes.
     /// A BCM2712 boot must fail closed rather than fall into another
     /// platform's MMIO map.
     Bcm2712,
+    /// Lenovo Legion Y700 Gen 3 (TB321FU, SM8650 "pineapple"/"kirby").
+    /// GENI debug UART at 0x0089_c000, GICv3, DRAM split across low and
+    /// high banks (see docs: Y700 memory map).
+    Kirby,
     /// No reliable identification. Every device path must fail closed.
     Unknown,
 }
 
 impl Kind {
     pub fn is_fog(self) -> bool {
-        matches!(self, Kind::Fog)
+        matches!(self, Kind::Fog | Kind::Kirby)
     }
 
     /// SM6225 uses a GICv3 with a system-register CPU interface; QEMU `virt`,
@@ -127,7 +131,7 @@ impl Kind {
 
     /// Whether a physical board (as opposed to an emulator) is claimed.
     pub fn is_board(self) -> bool {
-        matches!(self, Kind::Fog | Kind::Bcm2712)
+        matches!(self, Kind::Fog | Kind::Bcm2712 | Kind::Kirby)
     }
 
     /// Driver-routing label. This is *not* the chip name: the SoC is read from
@@ -137,6 +141,7 @@ impl Kind {
             Kind::Qemu => "QEMU VIRT",
             Kind::Fog => "FOG",
             Kind::Bcm2712 => "BCM2712",
+            Kind::Kirby => "KIRBY/SM8650",
             Kind::Unknown => "UNKNOWN",
         }
     }
@@ -147,6 +152,7 @@ const TAG_QEMU: u8 = 1;
 const TAG_FOG: u8 = 3;
 const TAG_UNKNOWN: u8 = 4;
 const TAG_BCM2712: u8 = 5;
+const TAG_KIRBY: u8 = 6;
 
 static KIND: AtomicU8 = AtomicU8::new(UNINITIALISED);
 
@@ -155,6 +161,7 @@ pub const fn encode(kind: Kind) -> u8 {
         Kind::Qemu => TAG_QEMU,
         Kind::Fog => TAG_FOG,
         Kind::Bcm2712 => TAG_BCM2712,
+        Kind::Kirby => TAG_KIRBY,
         Kind::Unknown => TAG_UNKNOWN,
     }
 }
@@ -164,6 +171,7 @@ pub const fn decode(tag: u8) -> Option<Kind> {
         TAG_QEMU => Some(Kind::Qemu),
         TAG_FOG => Some(Kind::Fog),
         TAG_BCM2712 => Some(Kind::Bcm2712),
+        TAG_KIRBY => Some(Kind::Kirby),
         TAG_UNKNOWN => Some(Kind::Unknown),
         _ => None,
     }
@@ -183,7 +191,7 @@ pub fn cached() -> Option<Kind> {
 /// Maps a `MIDR_EL1` part number to a platform identity.
 ///
 /// Only parts that are unambiguous in this project are recognised: `0xD08` is
-/// our QEMU `-cpu cortex-a72`. A Cortex-A76 (`0xD0B`, Raspberry Pi 5) is
+/// our QEMU `-cpu cortex-a72`. A Cortex-A76 (`0xD0B`) is
 /// deliberately *not* mapped here:
 /// the same core appears in many machines, so BCM2712 must be proved from the
 /// device tree instead of guessed from the CPU.
@@ -209,6 +217,9 @@ pub fn kind_from_compatible(compatible: &str) -> Option<Kind> {
         if entry == "brcm,bcm2712" || entry.starts_with("raspberrypi,5-") {
             return Some(Kind::Bcm2712);
         }
+        if entry == "qcom,kirby" || entry == "qcom,kirby-qrd" {
+            return Some(Kind::Kirby);
+        }
     }
     None
 }
@@ -218,7 +229,7 @@ pub fn kind_from_compatible(compatible: &str) -> Option<Kind> {
 /// Returns the identity it forced, or `None` when the compatible list names no
 /// machine this build knows. The boot path calls this once the FDT is parsed
 /// and before the console is initialised; today only the `fog` path does so,
-/// because no other physical board is supported (see `docs/PI5.md`).
+/// because no other physical board is supported (see platform bring-up notes).
 pub fn force_from_compatible(compatible: &str) -> Option<Kind> {
     let kind = kind_from_compatible(compatible)?;
     force(kind);
