@@ -24,15 +24,13 @@
 
 #![allow(dead_code)]
 
-pub const BC_TRANSACTION: u32 = 0x4040_6300;
-pub const BC_REPLY: u32 = 0x4040_6301;
-pub const BR_TRANSACTION: u32 = 0x4040_7202;
-pub const BR_REPLY: u32 = 0x4040_7203;
-pub const BR_DEAD_REPLY: u32 = 0x4040_7205;
-pub const BR_FAILED_REPLY: u32 = 0x4040_7209;
-
-pub const TF_ONE_WAY: u32 = 0x01;
-pub const TF_ACCEPT_FDS: u32 = 0x10;
+// The command words and transaction flags are the real Linux-binder uapi
+// values, so a message can be moved between the framed transport and a future
+// `BINDER_WRITE_READ` buffer without rewriting its header.
+pub use crate::binder_uapi::{
+    BC_REPLY, BC_TRANSACTION, BR_DEAD_REPLY, BR_FAILED_REPLY, BR_REPLY, BR_TRANSACTION,
+    TF_ACCEPT_FDS, TF_ONE_WAY,
+};
 
 pub const HEADER_LEN: usize = 24;
 pub const MAX_INLINE: usize = super::MAX_PAYLOAD - HEADER_LEN;
