@@ -167,6 +167,7 @@ The rest stays on the roadmap and must be reported as unproven until tested.
 | 4 (done) | heap service | only the manager holds `CAP_MMIO`; clients map leased ranges without it |
 | 4 | AOSP libbinder shim | unmodified `libbinder` client reaches a Silver-hosted service |
 | 5 (wire done) | libbinder shim | binder-lite transactions, oneway and `BR_DEAD_REPLY` pass end to end; unmodified `libbinder` is next |
+| 6 (shim started) | binder uapi codec | `binder_write_read`, `binder_transaction_data`, ioctls and command parsing are host-tested; a `/dev/binder` broker is next |
 | 6 | servicemanager + zygote bootstrap | `app_process` starts and registers |
 | 6 | HAL shims (composer, input, audio, sensors) | SurfaceFlinger presents a software-composed frame |
 
