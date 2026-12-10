@@ -27,6 +27,8 @@ pub const ANDROID_INIT: u64 = 22;
 pub const ANDROID_ECHO: u64 = 23;
 /// Android personality skeleton: phase-1 smoke test client.
 pub const ANDROID_PROBE: u64 = 24;
+/// EL0 binder broker: runs the uapi codec and the AOSP context manager.
+pub const BINDERD: u64 = 25;
 
 /// Sentinel program ID for tasks spawned from a dynamically loaded ELF (the
 /// `run <path>` path). Distinct from `u64::MAX`, which marks kernel tasks.
@@ -59,6 +61,8 @@ static ANDROID_INIT_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/andro
 static ANDROID_ECHO_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/android_echo.elf"));
 #[cfg(feature = "android-personality")]
 static ANDROID_PROBE_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/android_probe.elf"));
+#[cfg(feature = "android-personality")]
+static BINDERD_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/binderd.elf"));
 static BIGDIR_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bigdir.elf"));
 static BIGFILE_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bigfile.elf"));
 
@@ -88,6 +92,8 @@ pub fn image(program: u64) -> Option<&'static [u8]> {
         ANDROID_ECHO => Some(ANDROID_ECHO_ELF),
         #[cfg(feature = "android-personality")]
         ANDROID_PROBE => Some(ANDROID_PROBE_ELF),
+        #[cfg(feature = "android-personality")]
+        BINDERD => Some(BINDERD_ELF),
         BIGDIR => Some(BIGDIR_ELF),
         BIGFILE => Some(BIGFILE_ELF),
         _ => None,

@@ -123,6 +123,7 @@ fn main() {
         ("android_init", "android_init.elf"),
         ("android_echo", "android_echo.elf"),
         ("android_probe", "android_probe.elf"),
+        ("binderd", "binderd.elf"),
         ("silvershell", "silvershell.elf"),
         ("ls", "ls.elf"),
         ("cat", "cat.elf"),
