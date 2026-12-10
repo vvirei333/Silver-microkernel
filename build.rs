@@ -118,6 +118,19 @@ fn main() {
     if env::var_os("CARGO_FEATURE_BINDER_PROBE").is_some() {
         build_binder_probe(&root);
     }
+    if env::var_os("CARGO_FEATURE_BIONIC_PROBE").is_some() {
+        // Bionic has no init/property area in this image, so libbinder would
+        // wait forever for servicemanager. Rebuild the freestanding property
+        // shim whenever its source changes so the embedded copy is current.
+        println!("cargo:rerun-if-changed=scripts/bionic/silverprop.c");
+        let shim = root.join("build").join("bionic").join("libsilverprop.so");
+        let status = Command::new("sh")
+            .arg(root.join("scripts").join("bionic").join("build-silverprop.sh"))
+            .arg(&shim)
+            .status()
+            .expect("failed to build the silverprop shim");
+        assert!(status.success(), "silverprop shim build failed");
+    }
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     for (binary, embedded) in [

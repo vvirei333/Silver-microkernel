@@ -2131,6 +2131,58 @@ pub fn cow_fault(address: usize, esr: u64) -> bool {
 }
 
 /// Region coverage of one address in the thread-group owner's mmap list.
+/// Prints the mmap region that covers a faulting address and the PTE state
+/// around it. Called only for a fault that repeats, to expose a mapping the
+/// handler leaves read-only (a permission-fault loop).
+#[cfg(feature = "linux-abi")]
+pub fn log_fault_region(address: usize) {
+    let page = address & !(PAGE_SIZE - 1);
+    let Some(task) = scheduler_manager()
+        .and_then(|manager| manager.tasks.iter().find(|task| task.id == current_tgid()))
+    else {
+        console::write_str("  region: no-task\r\n");
+        return;
+    };
+    console::write_str("  ttbr0=0x");
+    console::write_hex_u64(task.ttbr0 as u64);
+    console::write_str(" mapped=");
+    console::write_dec_u64(if mmu::user_page_is_mapped(task.ttbr0, page) { 1 } else { 0 });
+    console::write_str("\r\n");
+    for (index, region) in task.mmap_regions.iter().enumerate() {
+        let start = region.virtual_address;
+        let end = start + region.page_count * PAGE_SIZE;
+        if page < start || page >= end {
+            continue;
+        }
+        let offset = ((page - start) / PAGE_SIZE) as u32;
+        console::write_str("  region idx=");
+        console::write_dec_u64(index as u64);
+        console::write_str(" va=0x");
+        console::write_hex_u64(start as u64);
+        console::write_str(" pages=");
+        console::write_dec_u64(region.page_count as u64);
+        console::write_str(" prot=0x");
+        console::write_hex_u64(region.prot);
+        console::write_str(" lazy=");
+        console::write_dec_u64(if region.lazy { 1 } else { 0 });
+        console::write_str(" cow_shared=");
+        console::write_dec_u64(if region.cow_shared { 1 } else { 0 });
+        console::write_str(" file=");
+        console::write_dec_u64(if region.file.is_some() { 1 } else { 0 });
+        console::write_str(" file_shared=");
+        console::write_dec_u64(if region.file_shared { 1 } else { 0 });
+        console::write_str(" base=");
+        console::write_dec_u64(if region.base.is_some() { 1 } else { 0 });
+        console::write_str(" pte_page=");
+        console::write_dec_u64(if region.pages.contains_key(&offset) { 1 } else { 0 });
+        console::write_str(" cow_page=");
+        console::write_dec_u64(if region.cow_pages.contains_key(&offset) { 1 } else { 0 });
+        console::write_str("\r\n");
+        return;
+    }
+    console::write_str("  region: none\r\n");
+}
+
 /// Returns (coverage, region prot): 0 none, 1 non-lazy, 2 lazy, 3 lazy with
 /// a zero prot (an mprotect that never reached the reservation).
 #[cfg(feature = "linux-abi")]

@@ -79,6 +79,33 @@ pub extern "C" fn silver_handle_user_fault(_frame: *mut u64, esr: u64, elr: u64,
     // Software region lookups must see the same untagged address or a tagged
     // bionic/scudo pointer finds no mapping.
     let far = far & 0x00ff_ffff_ffff_ffff;
+    // Handled faults are silent by design; a page that is remapped without
+    // dropping its fault condition would spin here forever. Log the first
+    // handful and every 256th so such a loop is visible.
+    #[cfg(feature = "bionic-probe")]
+    {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        static FAULT_LOG: AtomicUsize = AtomicUsize::new(0);
+        let n = FAULT_LOG.fetch_add(1, Ordering::Relaxed);
+        if n < 12 || n % 256 == 0 {
+            crate::console::write_str("UF task=");
+            crate::console::write_dec_u64(crate::scheduler::current_task_id());
+            crate::console::write_str(" n=");
+            crate::console::write_dec_u64(n as u64);
+            crate::console::write_str(" esr=0x");
+            crate::console::write_hex_u64(esr);
+            crate::console::write_str(" far=0x");
+            crate::console::write_hex_u64(far);
+            crate::console::write_str(" elr=0x");
+            crate::console::write_hex_u64(elr);
+            crate::console::write_str("\r\n");
+            if n >= 12 && n % 256 == 0 {
+                if (esr & (1 << 6)) != 0 {
+                    crate::scheduler::log_fault_region(far as usize);
+                }
+            }
+        }
+    }
     #[cfg(feature = "gdb-stub")]
     if crate::debug::is_watchpoint(esr) {
         crate::debug::disarm();

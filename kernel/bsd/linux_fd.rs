@@ -200,6 +200,10 @@ struct SocketState {
     ends: [SocketEnd; 2],
     refs: [usize; 2],
     stream: bool,
+    /// Kernel-owned log sink: `/dev/socket/logdw` has no EL0 logd here, and
+    /// liblog retries a refused connection forever. A sink accepts the
+    /// connection and discards records, so logging clients make progress.
+    sink: bool,
 }
 
 /// One descriptor registered with an epoll instance.
@@ -1627,6 +1631,26 @@ pub fn write(task: u64, fd: u64, buffer: u64, count: u64) -> Result<u64, u64> {
         Target::Socket { state, end, .. } => {
             let mut bytes = alloc::vec![0_u8; (count as usize).min(1 << 20)];
             user_memory::copy_from_user(buffer, &mut bytes).map_err(|_| EFAULT)?;
+            // Validate the user buffer first (EFAULT must still surface),
+            // then mirror readable log text to the kernel console so the
+            // Android runtime's diagnostics are visible without a logd.
+            if state.lock().sink {
+                use core::sync::atomic::{AtomicUsize, Ordering};
+                static ECHO: AtomicUsize = AtomicUsize::new(0);
+                let budget = ECHO.load(Ordering::Relaxed);
+                // Bring-up images mirror readable log text to the console so
+                // Android diagnostics are visible without a logd. Production
+                // images just drop it.
+                if cfg!(feature = "bionic-probe") && budget < 6000 {
+                    for &byte in bytes.iter().take(6000 - budget) {
+                        if byte == b'\n' || byte == b'\r' || (0x20..0x7f).contains(&byte) {
+                            crate::console::write_byte(byte);
+                        }
+                    }
+                    ECHO.store(budget + bytes.len().min(6000 - budget), Ordering::Relaxed);
+                }
+                return Ok(count);
+            }
             socket_send_locked(&state, end, &bytes, Vec::new())
         }
         Target::Unbound { .. } | Target::Listener { .. } => Err(ENOTCONN),
@@ -2774,6 +2798,7 @@ pub fn socketpair(task: u64, nonblock: bool) -> Result<(u64, u64), u64> {
         ends: [SocketEnd::default(), SocketEnd::default()],
         refs: [1, 1],
         stream: true,
+        sink: false,
     }));
     let first = Target::Socket {
         state: state.clone(),
@@ -2922,12 +2947,37 @@ pub fn connect(task: u64, fd: u64, path: Vec<u8>) -> Result<(), u64> {
             .cloned()
     };
     let Some(listener) = listener else {
+        if is_logd_path(&path) {
+            // No EL0 logd exists. Returning a refusal makes liblog retry for
+            // ever, so hand the client a kernel sink instead.
+            let pair = Arc::new(Mutex::new(SocketState {
+                ends: [SocketEnd::default(), SocketEnd::default()],
+                refs: [1, 0],
+                stream: true,
+                sink: true,
+            }));
+            if replace_unbound(
+                task,
+                fd,
+                Target::Socket {
+                    state: pair,
+                    end: 0,
+                    nonblock,
+                },
+            )
+            .is_err()
+            {
+                return Err(EBADF);
+            }
+            return Ok(());
+        }
         return Err(ECONNREFUSED);
     };
     let pair = Arc::new(Mutex::new(SocketState {
         ends: [SocketEnd::default(), SocketEnd::default()],
         refs: [1, 1],
         stream: true,
+        sink: false,
     }));
     {
         let mut state = listener.lock();
@@ -2959,6 +3009,13 @@ pub fn connect(task: u64, fd: u64, path: Vec<u8>) -> Result<(), u64> {
         return Err(EBADF);
     }
     Ok(())
+}
+
+/// True for the Android logging sockets. There is no logd in this image, and
+/// liblog retries a missing `/dev/socket/logdw` without a bound, so these are
+/// connected to a kernel sink that discards records.
+fn is_logd_path(path: &[u8]) -> bool {
+    path == b"/dev/socket/logdw" || path == b"/dev/socket/logd"
 }
 
 /// `accept(2)`/`accept4(2)`: pops one pending connection. Returns the new

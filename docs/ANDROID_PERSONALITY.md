@@ -189,11 +189,32 @@ The full path reports `BINDER BRIDGE PASS` inside the Gunyah VM without a disk.
 `scripts/stage-bionic.sh` pulls the GSI's `linker64`, `service` and the library
 closure into `build/bionic`; the opt-in `bionic-probe` feature embeds them under
 `/system/bin` and `/system/lib64`. On the current tree the bionic linker starts,
-loads the EGLIBC-independent libraries and passes RELRO, now loads every dependency including libbinder. The sparse 512 GiB VA window now lets scudo reserve its 8.6 GiB. The next wall
-is tagged pointers: bionic/scudo stores top-byte tags, and although the kernel
-sets TCR_EL1.TBI0, the Gunyah guest still faults on the untagged address.
-Disabling heap tagging in the shim or enabling a working MTE/TBI path is the
-next decision.
+loads every dependency including `libbinder`, passes RELRO, and scudo reserves
+its ~8.6 GiB inside the sparse 512 GiB window. Tagged pointers work: `TCR_EL1`
+has TBI0 and the fault path unmasks FAR before region lookup, so
+`/system/bin/service list` now runs the whole runtime to completion and exits
+0.
+
+Two staging shims carry it the rest of the way, both outside the kernel IPC
+architecture:
+
+- `scripts/bionic/silverprop.c` is a freestanding `LD_PRELOAD` library that
+  answers `__system_property_*`. There is no init and no property area, so
+  libbinder used to block forever waiting for `servicemanager.ready`. It
+  reports `servicemanager.installed=false` for now, which selects libbinder's
+  no-service-manager path; flip it to `true` once a real servicemanager runs.
+- `/dev/socket/logdw` is connected to a kernel log sink. liblog retries a
+  missing logd without a bound, so the sink accepts the connection and drops
+  records (bionic-probe images also mirror readable text to the console).
+
+The remaining wall is the Android 16 **RPC servicemanager**. This GSI's
+libbinder initialises `ProcessState` with the driver
+`/dev/socket/rpc_servicemanager` and `defaultServiceManager()` waits for a
+context object on that socket. `service list` therefore completes but lists no
+services until either (a) the real `servicemanager` is staged (it binds that
+socket and becomes the kernel context manager), or (b) an EL0 bridge speaks the
+RPC binder protocol at `/dev/socket/rpc_servicemanager` and forwards to
+`binderd`.
 
 ### EL0 broker (`binderd`)
 
