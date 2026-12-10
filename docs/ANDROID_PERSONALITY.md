@@ -39,6 +39,11 @@ Silver microkernel (mach core: tasks, threads, mailboxes, frames, caps)
   its own table with `SYS_CAP_FIND`. The capability id never crosses the wire,
   and an undelegated right is refused with `EPERM` (phase-3 probe covers both
   the positive and negative case).
+- Binder-lite wire types (`android-proto::binder`): `BC_*`/`BR_*` commands,
+  a 24-byte transaction header (code, flags, sender, data/offset sizes) and
+  `(member, target)` offset pairs, host-tested. This is the bytes a
+  `libbinder`-shaped caller will place inside a framed transaction; the
+  kernel never parses them.
 - Shared-memory heap (`Kind::AllocBuffer`): the manager owns one fixed DMA
   pool and is the only personality task with `CAP_MMIO`. Clients lease a
   block, map it, and the manager re-leases the same range to the destination
@@ -101,7 +106,8 @@ The rest stays on the roadmap and must be reported as unproven until tested.
 | 3 (done) | handle passing | `TransactHandle` resolves a delegated capability; undelegated rights fail with `EPERM` |
 | 4 (done) | heap service | only the manager holds `CAP_MMIO`; clients map leased ranges without it |
 | 4 | AOSP libbinder shim | unmodified `libbinder` client reaches a Silver-hosted service |
-| 5 | servicemanager + zygote bootstrap | `app_process` starts and registers |
+| 5 | libbinder shim | binder-lite wire types done; unmodified `libbinder` client reaches a Silver-hosted service next |
+| 6 | servicemanager + zygote bootstrap | `app_process` starts and registers |
 | 6 | HAL shims (composer, input, audio, sensors) | SurfaceFlinger presents a software-composed frame |
 
 Each phase is feature-gated and keeps the native configuration green. No phase

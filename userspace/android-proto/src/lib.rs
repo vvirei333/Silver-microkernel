@@ -26,6 +26,8 @@
 
 #![no_std]
 
+pub mod binder;
+
 pub const MAGIC: u8 = 0xA7;
 pub const VERSION: u8 = 1;
 pub const FRAME_LEN: usize = 32;

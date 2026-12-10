@@ -3,9 +3,10 @@
 **Silver** is a bare-metal AArch64 microkernel written in Rust, with an
 optional Linux ABI layer.
 
-**Goal:** run real Linux userspace — glibc, Wayland, Mesa, full desktop
-environments — on top of a small capability-based microkernel, without a
-Linux kernel underneath.
+**Goal:** boot **Android 16 (AOSP)** — a real Android userspace, binder, HALs
+and the Android runtime — on top of a small capability-based microkernel,
+without a Linux kernel underneath. Linux/glibc stacks remain available through
+the optional Linux ABI, but Android is the target.
 
 **Status:** the console OS works (SMP, SFS, networking, shell, native
 EL0 apps); the Linux ABI boots a real Debian arm64 stack. The active userspace
