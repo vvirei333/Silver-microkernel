@@ -39,10 +39,6 @@ const SVC_STATUS: u8 = 0xF2;
 const TICKS_PER_SECOND: u64 = 100;
 const SUPERVISOR_POLL_MS: u64 = 1_000;
 const MAX_BACKOFF_MS: u64 = 30_000;
-/// A service that exits with this status says the hardware it needs is absent
-/// on this machine. Disable it instead of restarting forever; `svc restart`
-/// clears the disable so an operator can retry manually.
-const NOT_APPLICABLE_STATUS: u64 = 0x7f;
 /// A service that survives this long is treated as healthy again, so a later
 /// crash starts from a short retry instead of inheriting an old long backoff.
 const STABLE_TICKS: u64 = 60 * TICKS_PER_SECOND;
@@ -126,7 +122,7 @@ fn supervise(services: &mut [Service; SERVICE_COUNT]) {
         let status = reap(service.cap);
         service.task = 0;
         service.cap = 0;
-        if status == Some(NOT_APPLICABLE_STATUS) {
+        if status == Some(syscall::STATUS_NOT_APPLICABLE) {
             // Wrong machine, not a crash: park it until an explicit restart.
             service.retry_at = u64::MAX;
             syscall::klog(b"SILVERD: ");
