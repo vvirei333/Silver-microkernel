@@ -51,12 +51,15 @@ const EMPTY_ENDPOINT: Endpoint = Endpoint {
 
 pub struct Broker {
     endpoints: [Endpoint; MAX_ENDPOINTS],
+    /// The AOSP context manager (binder handle 0) lives inside the broker.
+    services: crate::aosp::ServiceManager,
 }
 
 impl Broker {
     pub const fn new() -> Self {
         Self {
             endpoints: [EMPTY_ENDPOINT; MAX_ENDPOINTS],
+            services: crate::aosp::ServiceManager::new(),
         }
     }
 
@@ -128,6 +131,26 @@ impl Broker {
                         continue;
                     }
                     let handle = data.handle();
+                    if handle == 0 {
+                        // AOSP context manager: addService/getService/list.
+                        let mut output = [0_u8; crate::MAX_PAYLOAD];
+                        let reply = TransactionData {
+                            target: data.target,
+                            code: data.code,
+                            ..Default::default()
+                        };
+                        match self.services.transact(data.code, payload, &mut output) {
+                            Some(len) => {
+                                if data.flags & TF_ONE_WAY == 0 {
+                                    writer.transaction(BR_REPLY, reply, &output[..len], &[])?;
+                                }
+                            }
+                            None => {
+                                writer.status(BR_FAILED_REPLY)?;
+                            }
+                        }
+                        continue;
+                    }
                     let Some(endpoint) = self.endpoint(handle).copied() else {
                         writer.status(BR_DEAD_REPLY)?;
                         continue;
@@ -253,5 +276,51 @@ mod tests {
         assert!(broker.is_registered(1));
         assert!(broker.unregister(1));
         assert!(!broker.unregister(1));
+    }
+
+    #[test]
+    fn context_manager_returns_a_registered_service() {
+        use crate::aosp::{Name, ParcelWriter, GET_SERVICE};
+        let descriptor = Name::from_ascii(b"android.os.IServiceManager").unwrap();
+        let service = Name::from_ascii(b"android.echo").unwrap();
+
+        let mut payload = [0_u8; 160];
+        let mut parcel = ParcelWriter::new(&mut payload);
+        parcel.write_string16(&descriptor).unwrap();
+        parcel.write_string16(&service).unwrap();
+        let payload_len = parcel.len();
+
+        let mut write = [0_u8; 256];
+        write[0..4].copy_from_slice(&BC_TRANSACTION.to_le_bytes());
+        let txn = TransactionData {
+            target: 0,
+            code: GET_SERVICE,
+            data_size: payload_len as u64,
+            ..Default::default()
+        };
+        write[4..68].copy_from_slice(&txn.encode());
+        write[68..68 + payload_len].copy_from_slice(&payload[..payload_len]);
+
+        let mut broker = Broker::new();
+        assert!(broker.services.add(service, 9));
+
+        let mut read = [0_u8; 256];
+        broker
+            .write_read(&write[..68 + payload_len], &mut read)
+            .unwrap();
+        assert_eq!(
+            u32::from_le_bytes(read[0..4].try_into().unwrap()),
+            BR_TRANSACTION_COMPLETE
+        );
+        assert_eq!(u32::from_le_bytes(read[4..8].try_into().unwrap()), BR_REPLY);
+        let reply = TransactionData::decode(&read[8..72]).unwrap();
+        assert_eq!(reply.code, GET_SERVICE);
+        let parcel = &read[72..72 + reply.data_size as usize];
+        // flat_binder_object type 3 ("handle"), then handle at offset 8.
+        assert_eq!(u32::from_le_bytes(parcel[0..4].try_into().unwrap()), 3);
+        assert_eq!(
+            u64::from_le_bytes(parcel[8..16].try_into().unwrap()),
+            u64::from(9_u32)
+        );
     }
 }
