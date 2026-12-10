@@ -197,6 +197,12 @@ into `build/bionic`; the opt-in `bionic-probe` feature seeds them under
 `/system`. The linker currently starts and passes RELRO, then fails to map
 `libc.so` because `mmap` lacks MAP_FIXED file-backed segments.
 
+### bionic status
+
+The linker now loads every dependency (including `libbinder`). The next wall is
+scudo: it reserves about 8.6 GiB of virtual address space, which does not fit
+the current user window.
+
 ### EL0 broker (`binderd`)
 
 `binderd` is an ordinary supervised EL0 service. It registers as

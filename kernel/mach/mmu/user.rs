@@ -949,7 +949,7 @@ pub fn unmap_user_pages_at_lenient(
     virtual_address: usize,
     page_count: usize,
 ) -> bool {
-    if page_count == 0 || virtual_address % GRANULE != 0 || virtual_address < DRAM_BASE {
+    if page_count == 0 || virtual_address % GRANULE != 0 || virtual_address < GRANULE {
         return false;
     }
     let Some(span) = page_count.checked_mul(GRANULE) else {
@@ -999,7 +999,7 @@ pub fn unmap_user_pages_at_lenient(
 }
 
 pub fn unmap_user_pages_at(ttbr0: usize, virtual_address: usize, page_count: usize) -> bool {
-    if page_count == 0 || virtual_address % GRANULE != 0 || virtual_address < DRAM_BASE {
+    if page_count == 0 || virtual_address % GRANULE != 0 || virtual_address < GRANULE {
         return false;
     }
     let Some(span) = page_count.checked_mul(GRANULE) else {
@@ -1833,7 +1833,7 @@ pub(super) fn destroy_task_space_inner(
 /// physical address backing it (page descriptor + intra-page offset), or
 /// `None` when the page is not mapped. Diagnostic use only.
 pub fn user_physical_address(ttbr0: usize, virtual_address: usize) -> Option<usize> {
-    if virtual_address < DRAM_BASE {
+    if virtual_address < GRANULE {
         return None;
     }
     let l2_index = (virtual_address >> 21) & (ENTRIES - 1);
@@ -1869,7 +1869,7 @@ pub fn user_physical_address(ttbr0: usize, virtual_address: usize) -> Option<usi
 }
 
 pub fn user_page_is_mapped(ttbr0: usize, virtual_address: usize) -> bool {
-    if virtual_address % GRANULE != 0 || virtual_address < DRAM_BASE {
+    if virtual_address % GRANULE != 0 || virtual_address < GRANULE {
         return false;
     }
     let l2_index = (virtual_address >> 21) & (ENTRIES - 1);
