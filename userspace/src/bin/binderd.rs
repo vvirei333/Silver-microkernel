@@ -22,7 +22,10 @@ mod syscall;
 
 use core::panic::PanicInfo;
 
-use android_proto::aosp::Name;
+use android_proto::aosp::{Name, ParcelWriter, GET_SERVICE};
+use android_proto::binder_uapi::{
+    TransactionData, BC_TRANSACTION, BR_REPLY, BR_TRANSACTION_COMPLETE,
+};
 use android_proto::broker::{Broker, Handler};
 use android_proto::{Kind, Reassembler};
 
@@ -33,6 +36,55 @@ fn echo(_cookie: u64, _code: u32, input: &[u8], output: &mut [u8]) -> usize {
     let len = input.len().min(output.len());
     output[..len].copy_from_slice(&input[..len]);
     len
+}
+
+/// End-to-end context-manager check: a real uapi `BC_TRANSACTION` to handle 0
+/// asking for `android.echo`, parsed back as a `BR_REPLY` with a handle.
+fn selftest(broker: &mut Broker) -> bool {
+    let descriptor = Name::from_ascii(b"android.os.IServiceManager").unwrap_or_else(|| {
+        Name::from_units(&[b'a' as u16]).unwrap()
+    });
+    let service = Name::from_ascii(b"android.echo").unwrap_or_else(|| {
+        Name::from_units(&[b'a' as u16]).unwrap()
+    });
+    let mut parcel = [0_u8; 96];
+    let mut writer = ParcelWriter::new(&mut parcel);
+    if writer.write_string16(&descriptor).is_none() || writer.write_string16(&service).is_none() {
+        return false;
+    }
+    let parcel_len = writer.len();
+
+    let mut write = [0_u8; 192];
+    write[0..4].copy_from_slice(&BC_TRANSACTION.to_le_bytes());
+    let txn = TransactionData {
+        target: 0,
+        code: GET_SERVICE,
+        data_size: parcel_len as u64,
+        ..Default::default()
+    };
+    write[4..68].copy_from_slice(&txn.encode());
+    write[68..68 + parcel_len].copy_from_slice(&parcel[..parcel_len]);
+
+    let mut read = [0_u8; 192];
+    let Ok(used) = broker.write_read(&write[..68 + parcel_len], &mut read) else {
+        return false;
+    };
+    if used < 80 {
+        return false;
+    }
+    if u32::from_le_bytes(read[0..4].try_into().unwrap()) != BR_TRANSACTION_COMPLETE {
+        return false;
+    }
+    if u32::from_le_bytes(read[4..8].try_into().unwrap()) != BR_REPLY {
+        return false;
+    }
+    let Some(reply) = TransactionData::decode(&read[8..72]) else {
+        return false;
+    };
+    let parcel = &read[72..72 + reply.data_size as usize];
+    // flat_binder_object type 3 ("handle") with handle 1.
+    u32::from_le_bytes(parcel[0..4].try_into().unwrap()) == 3
+        && u64::from_le_bytes(parcel[8..16].try_into().unwrap()) == u64::from(ECHO_HANDLE)
 }
 
 #[no_mangle]
@@ -50,6 +102,11 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
     let _ = broker.register(ECHO_HANDLE, 0, echo as Handler);
     if let Some(name) = Name::from_ascii(b"android.echo") {
         let _ = broker.add_service(name, ECHO_HANDLE);
+    }
+    if selftest(&mut broker) {
+        syscall::klog(b"BINDERD: SELFTEST PASS\r\n");
+    } else {
+        syscall::klog(b"BINDERD: SELFTEST FAIL\r\n");
     }
 
     let mut reassembler = Reassembler::new();
