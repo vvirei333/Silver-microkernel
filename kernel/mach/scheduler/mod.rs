@@ -1918,7 +1918,9 @@ pub fn read_path_allowed(task: u64, path: &str) -> bool {
                 // nsswitch.conf); dbus-daemon needs it for its uid lookup.
                 task.personality == Personality::Linux
                     && (silver_microkernel::path_is_under(path, LINUX_SCRATCH_PREFIX)
-                        || silver_microkernel::path_is_under(path, "/etc"))
+                        || silver_microkernel::path_is_under(path, "/etc")
+                        || silver_microkernel::path_is_under(path, "/bin")
+                        || silver_microkernel::path_is_under(path, "/system"))
             }
             #[cfg(not(feature = "linux-abi"))]
             {

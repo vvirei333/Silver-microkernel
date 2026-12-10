@@ -47,6 +47,10 @@ recovery-dev = []
 # block device.
 diag-marks = []
 android-personality = []
+# Build and seed the freestanding /dev/binder probe into /bin.
+binder-probe = []
+# Embed the staged bionic runtime for the opt-in AOSP libbinder experiment.
+bionic-probe = []
 # Minimal GDB remote stub on the second PL011 (QEMU -serial #2).
 gdb-stub = []
 # crosvm/Gunyah pseudo-unprotected VM profile: DRAM at 0x8060_0000's

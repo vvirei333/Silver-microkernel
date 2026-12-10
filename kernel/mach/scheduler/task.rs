@@ -2875,9 +2875,30 @@ impl Task {
             return false;
         };
 
+        if !(address >= mmu::USER_MMAP_VA && end <= mmu::USER_MMAP_MAX_VA) {
+            let pages = length.div_ceil(PAGE_SIZE);
+            return mmu::protect_user_pages_at_lenient(self.ttbr0, address, pages, prot);
+        }
         // Anonymous/file-backed mappings use the region list so `fork` and
         // `munmap` see the updated protection.
         if address >= mmu::USER_MMAP_VA && end <= mmu::USER_MMAP_MAX_VA {
+            let mut covered = true;
+            let mut probe = address;
+            while probe < end {
+                let mut next = 0;
+                for region in &self.mmap_regions {
+                    let region_end = region.virtual_address + region.page_count * PAGE_SIZE;
+                    if probe >= region.virtual_address && probe < region_end {
+                        next = region_end; break;
+                    }
+                }
+                if next == 0 { covered = false; break; }
+                probe = next.min(end);
+            }
+            if !covered {
+                let pages = length.div_ceil(PAGE_SIZE);
+                return mmu::protect_user_pages_at_lenient(self.ttbr0, address, pages, prot);
+            }
             // Every page in the requested range must already belong to a
             // mapping; unlike Linux we do not create PROT_NONE holes
             // implicitly.
