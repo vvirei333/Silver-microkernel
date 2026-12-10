@@ -7,7 +7,7 @@ Status: research note, 2026-11-30. No hardware claim is made by this file.
 The postmarketOS wiki page for `xiaomi-fog` reports a working GNOME Mobile
 session on this phone: Adreno 610, 720x1650 panel, UFS 2.2. That proves the
 panel, GPU and storage can be driven by free software, but it does **not**
-mean a mainline DRM/KMS stack is ready for Denial:
+mean a mainline DRM/KMS stack is ready for Android personality:
 
 - `device/archived/device-xiaomi-fog` depends on `linux-xiaomi-fog` 4.19,
   a downstream Android kernel, not on mainline.
@@ -21,7 +21,7 @@ mean a mainline DRM/KMS stack is ready for Denial:
   `UFS still doesn't works`.
 
 Conclusion: the working GNOME result comes from the downstream 4.19 tree.
-It is useful for register addresses and panel data, not as a drop-in Denial
+It is useful for register addresses and panel data, not as a drop-in Android personality
 kernel.
 
 ## Local source checkouts
@@ -100,28 +100,28 @@ kernel and forbids using Linux as a VM. Therefore:
 - use the sources and freedreno UAPI only as behavioral/register reference;
 - write Silver-owned drivers and keep the MIT boundary clean.
 
-## Recommended route to a real Denial frame
+## Recommended route to a real Android personality frame
 
 1. **First frame without porting the display controller.** The bootloader
    leaves the panel scanning `cont_splash`; Silver already writes text there.
    A small Silver-owned DRM/KMS device on `/dev/dri/card0` now uses that
-   window as its primary scanout (`src/display.rs`). Denial can run with
+   window as its primary scanout (`src/display.rs`). Android personality can run with
    `--software-rendering` (Mesa llvmpipe), and a commit is a row copy into the
-   window. This proves the Denial session on real glass without SDE/DSI or
+   window. This proves the Android personality session on real glass without SDE/DSI or
    Adreno.
 2. **Storage before a full rootfs.** Prefer the microSD path (SDHCI) over UFS
-   for the first persistent Denial rootfs; UFS needs PHY, ICE and power-domain
+   for the first persistent Android personality rootfs; UFS needs PHY, ICE and power-domain
    work and is the riskier bring-up.
 3. **Input.** Add the touch controller and volume/power keys through the
    existing evdev ABI.
 4. **Adreno 610.** Only after 1-3: own a6xx command submission, MMU and
    GEM/DRM uAPI; validate every command stream. This is the long pole, not a
-   prerequisite for the first Denial frame.
-5. **Denial version.** The current image carries 0.6.7. Latest 0.6.9 adds
+   prerequisite for the first Android personality frame.
+5. **Android personality version.** The current image carries 0.6.7. Latest 0.6.9 adds
    Vulkan composition and `DENIAL_NO_VULKAN`; keep software rendering until
    a Silver GPU driver exists.
 
-## QEMU Denial bring-up (2026-11-30)
+## QEMU Android personality bring-up (2026-11-30)
 
 The earlier `Failed to open device: Resource temporarily unavailable` abort
 was not a DRM kernel bug. A minimal guest probe showed that
@@ -135,9 +135,9 @@ The actual failures were:
    Fix: `linux_readlinkat` now returns `EINVAL` for every synthetic `/dev`
    node, which is the correct answer for a real character device and lets
    `realpath` keep the path unchanged (`src/linux_abi/fs.rs`).
-2. Denial defaults to a `/dev/dri/by-path/...` alias that has no canonical
+2. Android personality defaults to a `/dev/dri/by-path/...` alias that has no canonical
    SFS entry. The QEMU harness now passes `--device /dev/dri/card0`.
-3. Denial writes settings/shortcuts under `$HOME`; the default root is
+3. Android personality writes settings/shortcuts under `$HOME`; the default root is
    read-only. The harness launches it with `HOME=/tmp`,
    `XDG_CONFIG_HOME=/tmp/.config`, and `XDG_RUNTIME_DIR=/tmp`.
 
@@ -164,7 +164,7 @@ path and input.
   remains virtio-only because there is no 3D engine behind the fog panel.
 
 A standalone static Linux probe, `tests/linux/drmkms.c` (built with bundled
-Zig as `build/drmkms`), proves the path without Denial. On QEMU it reports:
+Zig as `build/drmkms`), proves the path without Android personality. On QEMU it reports:
 
 ```
 KMS card=0 crtcs=1 connectors=1 320x200..1280x800
@@ -191,7 +191,7 @@ cargo build --release --target aarch64-unknown-none --no-default-features `
 ```
 
 A photo or the exact on-screen lines is still required before claiming the
-real panel path is proven. The next blockers for an actual Denial session are
+real panel path is proven. The next blockers for an actual Android personality session are
 storage (rootfs), input, and then a real GPU driver.
 
 ## Live platform and SDHCI on the Redmi (2026-11-30)

@@ -1,7 +1,7 @@
 # Contributing to WerewolfOS
 
 WerewolfOS is a console-first microkernel: the kernel, drivers, filesystem,
-network stack and Howl stay native, while Linux applications (the Denial
+network stack and Howl stay native, while Linux applications (the Android personality
 desktop) run through the optional `linux-abi` module. The project direction
 and milestone plan are in [`docs/VECTOR.md`](docs/VECTOR.md) and
 [`docs/ROADMAP.md`](docs/ROADMAP.md).
@@ -34,7 +34,7 @@ rustup target add aarch64-unknown-none
 ./build_and_qemu.sh --no-viewer     # console only
 ./build_and_qemu.sh --linux-tests   # install the Linux ABI test programs
 ./build_and_qemu.sh --no-linux      # build without the Linux module
-./build_and_qemu.sh --gpu           # add virtio-gpu for the Denial track
+./build_and_qemu.sh --gpu           # add virtio-gpu for the Android personality track
 ```
 
 The host window viewer is built by the script (Qt6 + cmake); without it the
@@ -52,7 +52,7 @@ tools/security_test.py --fuzz       # boundary regressions + HTTP fuzzer
 The Linux ABI matrix and the expected strings are listed in
 [`docs/STATUS.md`](docs/STATUS.md). A change is ready when the matrix is green
 and `health` reports 0 zombies, 0 open files and 0 DMA leaks. The Mobile
-image is built by `tools/build_glibc_denial.py`; it boots into deniald rather
+image is built by `tools/build_glibc_legacy.py`; it boots into deniald rather
 than the `howl>` prompt.
 
 ## Style

@@ -138,7 +138,7 @@ software composer. Детали и границы — в
   ([`PORTING_FOG.md`](archive/PORTING_FOG.md)), но активная работа — сначала
   QEMU/десктоп и Linux ABI/Android personality.
 - **Phosh/phoc и Smithay+Flutter-десктоп**: исторические эксперименты,
-  запаркованы; состояние сохранено в [`DENIAL.md`](DENIAL.md).
+  запаркованы; состояние сохранено в [`HISTORY_DESKTOP.md`](HISTORY_DESKTOP.md).
 - **Свой нативный композитор/окно**: удалены; DRM/KMS UAPI в ядре остаётся
   generic-путём для графической личности, а не отдельной подсистемой.
 

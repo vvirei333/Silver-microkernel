@@ -34,7 +34,7 @@ See [docs/ANDROID_PERSONALITY.md](docs/ANDROID_PERSONALITY.md).
 | [docs/USERSPACE.md](docs/USERSPACE.md) | Native userspace: silverd, Howl, net_server, toolbox |
 | [docs/CONFIGURATIONS.md](docs/CONFIGURATIONS.md) | Console/IoT and Mobile configurations |
 | [docs/LINUX_ABI.md](docs/LINUX_ABI.md) | Linux compatibility layer: what runs, what is missing |
-| [docs/DENIAL.md](docs/DENIAL.md) | History: the parked Denial WM experiment |
+| [docs/HISTORY_DESKTOP.md](docs/HISTORY_DESKTOP.md) | History: the parked Android personality experiment |
 | [docs/ANDROID_PERSONALITY.md](docs/ANDROID_PERSONALITY.md) | Android 16 userspace over Silver: phases, boundary, protocol |
 | [docs/FILESYSTEMS.md](docs/FILESYSTEMS.md) | SFS, scratch tree, synthetic /proc /sys /dev |
 | [docs/SECURITY.md](docs/SECURITY.md) | Security model, trust boundaries, disclosure |
@@ -78,8 +78,8 @@ screen, unlock, the app grid, type-ahead search, launching the GTK Terminal
 and running `ls /sfs`. The frames are the pixels the kernel published into the
 host window (software rendering, 1024×768); `tools/demo.py` reproduces the run
 and re-records it. A higher-quality [MP4](assets/demo-0.1.2.mp4) and a
-[still](assets/demo-0.1.2-terminal.png) are in `assets/`. The later Denial
-experiment is parked and documented as history in `docs/DENIAL.md`.
+[still](assets/demo-0.1.2-terminal.png) are in `assets/`. The later Android personality
+experiment is parked and documented as history in `docs/HISTORY_DESKTOP.md`.
 
 ## Screenshot
 

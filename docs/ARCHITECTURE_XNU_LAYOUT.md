@@ -64,7 +64,7 @@ mach core: task, thread, port, memory object, scheduler
   fd → capability/port. `dup`, `SCM_RIGHTS` and `fork` become handle
   operations.
 * **Linux ABI stays** as a second personality (`src/linux_abi`), because the
-  Denial/glibc stack depends on it. Native POSIX and Linux ABI share the same
+  Android personality/glibc stack depends on it. Native POSIX and Linux ABI share the same
   mach core and VFS; only the syscall surface differs.
 * **VFS/sockets live in the BSD layer**, not in the microkernel core. SFS,
   RamFs, procfs/sysfs are backends behind the VFS interface.
@@ -129,7 +129,7 @@ Add the XNU-shaped surface:
    run the native POSIX tests and the existing `tests/linux` suite.
 3. **iokit/**: device registry and user-client API; move virtio-net onto it;
    then gpu/blk with UAPI shims.
-4. **libsystem**: expose POSIX/Darwin shims to native apps; Denial continues
+4. **libsystem**: expose POSIX/Darwin shims to native apps; Android personality continues
    to use the Linux ABI path.
 5. **Optional posix_server**: measure IPC cost; move only services that
    benefit.

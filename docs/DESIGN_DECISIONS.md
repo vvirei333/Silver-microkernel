@@ -108,4 +108,4 @@ without a license check. Current evaluation table:
 The phosh/phoc attempt and the later Smithay+Flutter desktop were parked:
 both proved heavier or less stable than the goal, and neither reached a
 first frame. The active userspace direction is the Android 16 personality;
-the earlier work is kept only as history in [DENIAL.md](DENIAL.md).
+the earlier work is kept only as history in [HISTORY_DESKTOP.md](HISTORY_DESKTOP.md).

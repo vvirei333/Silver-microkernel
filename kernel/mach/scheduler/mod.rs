@@ -1036,7 +1036,7 @@ const ZOMBIE_LIMIT: usize = 64;
 /// counts. Counting zombies here used to starve spawning permanently: with
 /// `ZOMBIE_LIMIT == MAX_TASKS`, a parent that never waits could fill every
 /// slot with metadata-only zombies and no new task could start.
-/// Denial's Flutter engine plus Mesa need well over 64 threads; the old
+/// Android personality's Flutter engine plus Mesa need well over 64 threads; the old
 /// bound made `pthread_create` fail with EAGAIN halfway through the shell's
 /// startup. Task records are heap-allocated and stacks are per-task, so the
 /// bound is metadata, not a fixed static array.

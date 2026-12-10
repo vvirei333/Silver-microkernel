@@ -30,7 +30,7 @@ pub fn run_self_test() -> bool {
     let unmapped = mapped && unmap_user_pages_at(root, va, 1);
     let gone = mapped && !user_page_is_mapped(root, va);
 
-    // Exercise both sides of the 1 GiB L1 boundary and the former Denial
+    // Exercise both sides of the 1 GiB L1 boundary and the former Android personality
     // fault address. Each mapping must be independently visible and removable.
     let mut wide_ok = true;
     for high_va in [0x7fff_f000, 0x8000_0000, 0x8122_f000, 0xc000_0000] {

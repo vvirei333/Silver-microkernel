@@ -47,7 +47,7 @@ These are kernel-served, not stored on disk:
 
 Linux tasks see the SFS root as `/` (the kernel maps user paths onto the
 mount). Alpine (boot chain) and Debian trixie (glibc runtime) trees are
-staged into one SFS image by `tools/build_glibc_denial.py`; the layout is a
+staged into one SFS image by `tools/build_glibc_legacy.py`; the layout is a
 normal Linux rootfs with `/lib/ld-linux-aarch64.so.1` wired to the Debian
 loader.
 

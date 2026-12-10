@@ -391,7 +391,7 @@ writes no UART output. A Rust panic adds `panic at file:line` and
 
 The phosh/phoc stack (above) and the later Smithay+Flutter attempt were
 desktop experiments on the Linux ABI. Both are parked; their state is kept in
-[DENIAL.md](DENIAL.md) as history. The active userspace direction is the
+[HISTORY_DESKTOP.md](HISTORY_DESKTOP.md) as history. The active userspace direction is the
 Android personality.
 
 ### D-Bus
