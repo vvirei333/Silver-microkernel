@@ -2,7 +2,7 @@ name: kernel
 
 on:
   push:
-    branches: [main, android-personality]
+    branches: [main, android-personality, bringup]
   pull_request:
   workflow_dispatch:
 
@@ -15,15 +15,25 @@ jobs:
         with:
           targets: aarch64-unknown-none
           components: clippy, rustfmt
+
       - name: Build QEMU profile
-        run: >
-          cargo build --release --target aarch64-unknown-none
-          --no-default-features --features no_std
+        run: |
+          set -o pipefail
+          cargo build --release --target aarch64-unknown-none \
+            --no-default-features --features no_std 2>&1 | tee build-qemu.log
+
       - name: Build Gunyah VM + Android personality
-        env:
-          SILVER_LINK_PA: "0x80600000"
-          SILVER_DRAM_BASE: "0x80000000"
-          SILVER_KERNEL_VIRT_BASE: "0"
-        run: >
-          cargo build --release --target aarch64-unknown-none
-          --no-default-features --features no_std,gunyah-vm,android-personality
+        run: |
+          set -o pipefail
+          SILVER_LINK_PA=0x80600000 SILVER_DRAM_BASE=0x80000000 SILVER_KERNEL_VIRT_BASE=0 \
+          cargo build --release --target aarch64-unknown-none \
+            --no-default-features --features no_std,gunyah-vm,android-personality 2>&1 | tee build-vm.log
+
+      - name: Surface build failure
+        if: failure()
+        run: |
+          log=build-qemu.log
+          [ -s build-vm.log ] && log=build-vm.log
+          msg=$(grep -m 8 -E 'error(\[|:)|panicked at|cannot|FAILED|No such file' "$log" | tr '\n' ' ' | head -c 3500)
+          [ -n "$msg" ] || msg=$(tail -8 "$log" | tr '\n' ' ')
+          echo "::error::$msg"
