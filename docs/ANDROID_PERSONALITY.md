@@ -185,7 +185,7 @@ and keeps binder semantics out of the microkernel.
 | 4 (done) | heap service | only the manager holds `CAP_MMIO`; clients map leased ranges without it |
 | 4 | AOSP libbinder shim | unmodified `libbinder` client reaches a Silver-hosted service |
 | 5 (wire done) | libbinder shim | binder-lite transactions, oneway and `BR_DEAD_REPLY` pass end to end; unmodified `libbinder` is next |
-| 6 (shim started) | binder uapi codec + broker core | `binder_write_read`/`binder_transaction_data` in both directions and a handle-routing broker are host-tested; the `/dev/binder` transport bridge is next |
+| 6 (shim started) | uapi codec + broker + IServiceManager | uapi in both directions, handle routing and AOSP `addService`/`getService`/`listServices` parcels are host-tested; the `/dev/binder` bridge and real `libbinder` are next |
 | 6 | servicemanager + zygote bootstrap | `app_process` starts and registers |
 | 6 | HAL shims (composer, input, audio, sensors) | SurfaceFlinger presents a software-composed frame |
 
