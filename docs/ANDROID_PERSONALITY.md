@@ -189,9 +189,10 @@ The full path reports `BINDER BRIDGE PASS` inside the Gunyah VM without a disk.
 `scripts/stage-bionic.sh` pulls the GSI's `linker64`, `service` and the library
 closure into `build/bionic`; the opt-in `bionic-probe` feature embeds them under
 `/system/bin` and `/system/lib64`. On the current tree the bionic linker starts,
-loads the EGLIBC-independent libraries and passes RELRO, then fails to map
-`libc.so` because the Linux ABI's `mmap` does not yet support `MAP_FIXED`
-file-backed segments. That is the next kernel/ABI step, not a glibc issue.
+loads the EGLIBC-independent libraries and passes RELRO, reaches linker relocation. `MAP_FIXED` over free ranges now works, and
+mprotect updates partial regions, but the linker then hits a write fault on a
+library data page whose private file mapping is still read-only. That
+file-COW/protection edge is the next Linux ABI step.
 
 ### EL0 broker (`binderd`)
 

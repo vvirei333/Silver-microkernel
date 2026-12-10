@@ -299,6 +299,17 @@ pub(super) fn linux_mmap(
             shared,
             may_write,
         );
+        if placed.is_none() {
+            crate::console::write_str("LINUX: file mmap failed fixed=");
+            crate::console::write_hex_u64(fixed.unwrap_or(0) as u64);
+            crate::console::write_str(" len=0x");
+            crate::console::write_hex_u64(length);
+            crate::console::write_str(" off=0x");
+            crate::console::write_hex_u64(offset);
+            crate::console::write_str(" prot=0x");
+            crate::console::write_hex_u64(prot);
+            crate::console::write_str("\r\n");
+        }
         scheduler::mmap_ring_record(1, placed.unwrap_or(0), length as usize, prot | flags);
         return placed.map(|placed| placed as u64).unwrap_or(errno(ENOMEM));
     }

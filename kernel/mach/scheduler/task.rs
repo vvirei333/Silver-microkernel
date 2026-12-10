@@ -1498,10 +1498,9 @@ impl Task {
                 // Linux `MAP_FIXED` replaces whatever was mapped in the range.
                 // The dynamic loader relies on this after reserving a whole
                 // library span with `PROT_NONE` and mapping each segment over
-                // it. Unmapping first also keeps the region list sorted.
-                if !self.munmap_range(address, span) {
-                    return None;
-                }
+                // it. A range that is already free is equally valid; failure
+                // here must not reject the mapping.
+                let _ = self.munmap_range(address, span);
                 (address, page_count)
             }
             None => silver_microkernel::mmap_place(
@@ -2909,6 +2908,18 @@ impl Task {
                 probe = next.min(end);
             }
             if !covered {
+                // Loaded ELF segments and their relocations: split at the range
+                // boundaries, update every region inside it so a later write
+                // fault sees the new protection, then protect existing pages.
+                if !self.split_region_at(address) || !self.split_region_at(end) {
+                    return false;
+                }
+                for region in &mut self.mmap_regions {
+                    let region_end = region.virtual_address + region.page_count * PAGE_SIZE;
+                    if region.virtual_address >= address && region_end <= end {
+                        region.prot = prot;
+                    }
+                }
                 let pages = length.div_ceil(PAGE_SIZE);
                 return mmu::protect_user_pages_at_lenient(self.ttbr0, address, pages, prot);
             }
