@@ -25,7 +25,10 @@ and [ROADMAP.md](ROADMAP.md).
 | Linux ABI core (exec, mmap, fds, epoll, futex, signals, AF_UNIX) | IMPLEMENTED | tests/linux suite, glibc stacks boot |
 | Wall clock (PL031 RTC → `CLOCK_REALTIME`) | IMPLEMENTED (QEMU) | `RTC=PL031 epoch=...` at boot; `linux-clock` reports `rt=1795700784 mono=4` |
 | Mesa llvmpipe over DRM/KMS + udmabuf + syncobj fencing | IMPLEMENTED | a glibc/Wayland test stack reaches GPU-transfer/TEST_ONLY stages |
-| Android service manager + framed IPC + shared buffers | IMPLEMENTED (QEMU) | `ANDROID: SMOKE PASS` for phases 1-4 |
+| Android service manager + framed IPC + shared buffers | IMPLEMENTED (QEMU + Gunyah VM) | `ANDROID: SMOKE PASS` for phases 1-5 inside the Y700 Gunyah VM; interactive `howl>` over crosvm serial |
+| Identity VM profile (`KERNEL_VIRT_BASE == 0`) | IMPLEMENTED (Gunyah VM) | user roots carry the kernel identity slots; userland, scheduler and shell run at EL0 with the kernel through TTBR0 |
+| Policy for hardware absent from a machine | IMPLEMENTED | a service exits `0x7F`; SilverD parks it instead of restarting forever (`net_driver`/non-PL011 `uart_driver` on the VM) |
+| Boot/diagnostic console channel | IMPLEMENTED | `SYS_KLOG` (gated by `CAP_CONSOLE_GRANT`) reports readiness and smoke records while a foreground shell owns the terminal |
 | Android surface pipeline (SurfaceFlinger/composer) | PLANNED | next personality phase |
 | evdev input (`/dev/input/event0..1`) | IMPLEMENTED (keyboard + absolute pointer) | two virtio-input devices, evdev ioctls (`EVIOCGVERSION/GID/GNAME/GBIT/GPROP/GKEY/GABS`) and `/dev/input` listing verified in QEMU; the real systemd 257 `libudev` enumerates both devices from `/sys/class/input` + `uevent` with `ID_INPUT=1` / `ID_SEAT=seat0` (`linuxrun /sfs/udev-test`); real libinput 1.28 with its udev backend adds a keyboard and a pointer and delivers a `KEY_A` press as `LIBINPUT_EVENT_KEYBOARD_KEY` (`linuxrun /sfs/libinput-test`) |
 | Package manager (in-OS) | PLANNED | host-side builders only |
@@ -521,9 +524,10 @@ contains the current test image.
 
 ## Next
 
-0. **Android personality: binder wire ABI**: implement
-   `BC_TRANSACTION`/`BR_TRANSACTION` over the framed IPC, then bootstrap
-   servicemanager, zygote and ART.
+0. **Android personality: servicemanager + zygote**: the binder wire ABI
+   (`BC_TRANSACTION`/`BR_TRANSACTION`, oneway, `BR_DEAD_REPLY`) is done end to
+   end; the next step is the AOSP libbinder shim, servicemanager and an
+   `app_process` bootstrap.
 1. **Android input HAL**: route the existing evdev devices through the Linux
    ABI into an Android input service.
    BCM2712 SDHCI path with a real card. The software path is ready; no board
@@ -532,6 +536,23 @@ contains the current test image.
 4. **SFS crash consistency**: journal or copy-on-write metadata; persistence
    across reboot already works.
 
+
+## 2026-12-10 — identity VM userland and Android smoke
+
+- The Gunyah VM boots the identity profile (`KERNEL_VIRT_BASE == 0`): the
+  kernel runs through TTBR0 and every user root carries the kernel's MMIO/DRAM
+  gigabyte slots (EL1-only). The user image lives at `0x4000_0000` in a free
+  L1 slot, and `USER_MMIO_VA` moved to `0xC000_0000` so DMA leases never overlap
+  the kernel window.
+- `UART`, `GIC` and the timer are selected only from the live FDT;
+  `SYS_UART_INFO` lets the userspace console driver bind the same description
+  instead of hard-coded addresses.
+- The Android personality reports `ANDROID: SMOKE PASS` inside the VM
+  (shared buffers, capability hand-off, binder-lite transaction, oneway and
+  `BR_DEAD_REPLY`), and `howl>` is interactive over crosvm
+  `type=stdout,stdin` with a FIFO.
+- Services that need hardware the VM does not expose exit `0x7F`; SilverD
+  disables them, so the serial log no longer fills with restart loops.
 
 ## 2026-12-08 — crosvm/Gunyah (Lenovo Y700) bring-up status
 
