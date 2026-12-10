@@ -137,6 +137,9 @@ pub const OPEN_APPEND: u64 = 2;
 pub const DIR_NAME_CAPACITY: usize = 256;
 pub const PATH_LIMIT: usize = 191;
 const SYSCALL_ERROR: u64 = u64::MAX;
+/// Exit status a service returns when the hardware it needs is absent on this
+/// machine. The supervisor parks it (no restart loop); `svc restart` retries.
+pub const STATUS_NOT_APPLICABLE: u64 = 0x7f;
 const SYSCALL_TIMEOUT: u64 = u64::MAX - 1;
 const SYSCALL_STOPPED: u64 = u64::MAX - 2;
 const SYSCALL_ECHILD: u64 = u64::MAX - 3;
