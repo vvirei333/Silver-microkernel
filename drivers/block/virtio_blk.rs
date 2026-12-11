@@ -14,7 +14,7 @@
 //! BAR+0x3000). BAR4 is programmed to `BAR4_PA`, inside the first 1 GiB the
 //! kernel maps Device-nGnRnE.
 
-use core::sync::atomic::{compiler_fence, AtomicBool, Ordering};
+use core::sync::atomic::{compiler_fence, AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
 use crate::console;
 use crate::frame_allocator;
@@ -29,6 +29,30 @@ const PCI_DEVICE_BLOCK_TRANSITIONAL: u16 = 0x1001;
 /// `qemu virt` leaves BAR4 unassigned; the EL0 driver already used this
 /// window, so the kernel claims the same one.
 const BAR4_PA: usize = 0x1010_0000;
+
+/// Modern virtio-pci layouts come from the capability list. QEMU's BAR4
+/// offsets are only the fallback when the device exposes no capabilities.
+static COMMON_BASE: AtomicUsize = AtomicUsize::new(BAR4_PA);
+static NOTIFY_BASE: AtomicUsize = AtomicUsize::new(BAR4_PA + NOTIFY_OFF);
+static DEVICE_BASE: AtomicUsize = AtomicUsize::new(BAR4_PA + DEVICE_CFG_OFF);
+
+/// ECAM window and bus range from the live device tree. QEMU's fixed high
+/// window stays the default; crosvm/Gunyah describes a low ECAM node and a
+/// much smaller bus range.
+static ECAM_BASE: AtomicUsize = AtomicUsize::new(crate::mmu::PCI_ECAM_BASE);
+static BUS_START: AtomicU8 = AtomicU8::new(0);
+static BUS_END: AtomicU8 = AtomicU8::new(u8::MAX);
+
+/// ECAM window selected at boot (low crosvm window or QEMU's high default).
+pub fn ecam_base() -> usize {
+    ECAM_BASE.load(Ordering::Acquire)
+}
+
+pub fn configure(ecam_base: u64, bus_start: u8, bus_end: u8) {
+    ECAM_BASE.store(ecam_base as usize, Ordering::Release);
+    BUS_START.store(bus_start, Ordering::Release);
+    BUS_END.store(bus_end, Ordering::Release);
+}
 const NOTIFY_OFF: usize = 0x3000;
 const DEVICE_CFG_OFF: usize = 0x2000;
 
@@ -65,7 +89,7 @@ fn pci_address(bus: u8, device: u8, function: u8, offset: usize) -> Option<usize
         return None;
     }
     Some(crate::memory::phys_to_virt(
-        crate::mmu::PCI_ECAM_BASE
+        ECAM_BASE.load(Ordering::Acquire)
             + ((bus as usize) << 20)
             + ((device as usize) << 15)
             + ((function as usize) << 12)
@@ -109,7 +133,15 @@ unsafe fn invalidate(address: usize, length: usize) {
 }
 
 fn common(offset: usize) -> usize {
-    phys_to_virt(BAR4_PA) + offset
+    phys_to_virt(COMMON_BASE.load(Ordering::Acquire)) + offset
+}
+
+fn device_config(offset: usize) -> usize {
+    phys_to_virt(DEVICE_BASE.load(Ordering::Acquire)) + offset
+}
+
+fn notify_config(offset: usize) -> usize {
+    phys_to_virt(NOTIFY_BASE.load(Ordering::Acquire)) + offset
 }
 
 unsafe fn read8(offset: usize) -> u8 {
@@ -141,7 +173,9 @@ unsafe fn write64(offset: usize, value: u64) {
 }
 
 fn find_device() -> Option<(u8, u8, u8)> {
-    for bus in 0..=u8::MAX {
+    let first = BUS_START.load(Ordering::Acquire);
+    let last = BUS_END.load(Ordering::Acquire);
+    for bus in first..=last {
         for device in 0..32 {
             for function in 0..8 {
                 let Some(id) = pci_read32(bus, device, function, 0x00) else {
@@ -160,12 +194,79 @@ fn find_device() -> Option<(u8, u8, u8)> {
     None
 }
 
+fn bar_base(bus: u8, device: u8, function: u8, bar: u8) -> Option<usize> {
+    if bar > 5 {
+        return None;
+    }
+    let value = pci_read32(bus, device, function, 0x10 + bar as usize * 4)?;
+    Some((value & !0xF) as usize)
+}
+
+/// Walks the PCI capability list for the three modern virtio regions.
+fn virtio_caps(bus: u8, device: u8, function: u8) -> Option<(usize, usize, usize)> {
+    // Status register is the upper half of the 32-bit word at 0x04.
+    let status = pci_read32(bus, device, function, 0x04)? >> 16;
+    if status & 0x10 == 0 {
+        return None;
+    }
+    let mut pointer = (pci_read32(bus, device, function, 0x34)? & 0xfc) as usize;
+    let mut common = None;
+    let mut notify = None;
+    let mut config = None;
+    for _ in 0..48 {
+        if pointer < 0x40 || pointer >= 0x100 {
+            break;
+        }
+        let word = pci_read32(bus, device, function, pointer & !3)?;
+        let id = (word & 0xff) as u8;
+        let next = ((word >> 8) & 0xff) as usize;
+        let length = ((word >> 16) & 0xff) as usize;
+        if id == 0x09 && length >= 16 {
+            let byte = |offset: usize| -> u8 {
+                let at = pointer + offset;
+                let word = pci_read32(bus, device, function, at & !3).unwrap_or(0);
+                ((word >> ((at & 3) * 8)) & 0xff) as u8
+            };
+            let kind = byte(3);
+            let bar = byte(4);
+            let offset = pci_read32(bus, device, function, pointer + 8).unwrap_or(0) as usize;
+            if let Some(base) = bar_base(bus, device, function, bar) {
+                let address = base + offset;
+                match kind {
+                    1 => common = Some(address),
+                    2 => notify = Some(address),
+                    4 => config = Some(address),
+                    _ => {}
+                }
+            }
+        }
+        if next == 0 {
+            break;
+        }
+        pointer = next;
+    }
+    Some((common?, notify?, config?))
+}
+
 fn claim_device(bus: u8, device: u8, function: u8) -> bool {
     let Some(command) = pci_read32(bus, device, function, 0x04) else {
         return false;
     };
     if !pci_write32(bus, device, function, 0x04, command | 0x6) {
         return false;
+    }
+    if let Some((common, notify, device_cfg)) = virtio_caps(bus, device, function) {
+        COMMON_BASE.store(common, Ordering::Release);
+        NOTIFY_BASE.store(notify, Ordering::Release);
+        DEVICE_BASE.store(device_cfg, Ordering::Release);
+        console::write_str("VIRTIO: caps common=0x");
+        console::write_hex_u64(common as u64);
+        console::write_str(" notify=0x");
+        console::write_hex_u64(notify as u64);
+        console::write_str(" device=0x");
+        console::write_hex_u64(device_cfg as u64);
+        console::write_str("\r\n");
+        return true;
     }
     let Some(bar4) = pci_read32(bus, device, function, 0x20) else {
         return false;
@@ -176,6 +277,9 @@ fn claim_device(bus: u8, device: u8, function: u8) -> bool {
         // in it, so there is nothing to drive.
         return false;
     }
+    console::write_str("VIRTIO: BAR4=0x");
+    console::write_hex_u64(u64::from(base));
+    console::write_str("\r\n");
     if base != BAR4_PA as u32 {
         // The MMIO helpers are compiled against `BAR4_PA`. Move the BAR there
         // (nothing else in this kernel drives the device) and verify the
@@ -259,7 +363,7 @@ unsafe fn init_device() -> Option<Queue> {
         descriptors: ring_va,
         available: phys_to_virt(available_pa),
         used: phys_to_virt(used_pa),
-        notify: phys_to_virt(BAR4_PA) + NOTIFY_OFF,
+        notify: notify_config(0),
         last_used: 0,
         request: request_va,
         request_pa,
@@ -268,8 +372,8 @@ unsafe fn init_device() -> Option<Queue> {
 
 pub fn sector_count() -> u64 {
     unsafe {
-        let low = read32(DEVICE_CFG_OFF) as u64;
-        let high = read32(DEVICE_CFG_OFF + 4) as u64;
+        let low = core::ptr::read_volatile(device_config(0) as *const u32) as u64;
+        let high = core::ptr::read_volatile(device_config(4) as *const u32) as u64;
         (high << 32) | low
     }
 }
@@ -405,7 +509,9 @@ pub fn init() -> bool {
     // non-QEMU: probing it takes a synchronous external abort before the first
     // config read can fail. Only the QEMU platform may touch PCI config space;
     // a phone port gets its storage from an eMMC/UFS driver instead.
-    if crate::platform::detect() != crate::platform::Kind::Qemu {
+    // QEMU's ECAM is the built-in default; the identity Gunyah profile uses
+    // the low ECAM node crosvm puts in the FDT and configures at boot.
+    if !cfg!(feature = "gunyah-vm") && crate::platform::detect() != crate::platform::Kind::Qemu {
         return false;
     }
     let Some((bus, device, function)) = find_device() else {

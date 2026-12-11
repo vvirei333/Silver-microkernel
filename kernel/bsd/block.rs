@@ -37,6 +37,9 @@ pub fn init(dtb: Option<&[u8]>) -> bool {
             return true;
         }
     }
+    if let Some((ecam, bus_start, bus_end)) = ecam_host(dtb) {
+        crate::virtio_blk::configure(ecam, bus_start, bus_end);
+    }
     if ecam_available(dtb) && crate::virtio_blk::init() {
         install(Device {
             name: "virtio-blk",
@@ -90,17 +93,22 @@ pub fn write_sector(sector: u64, buffer: &[u8; SECTOR_SIZE]) -> bool {
         .unwrap_or(false)
 }
 
-/// True when QEMU's fixed ECAM window is safe to probe.
-fn ecam_available(dtb: Option<&[u8]>) -> bool {
-    let Some(data) = dtb else {
-        return true;
-    };
-    let Some(tree) = Fdt::new(data) else {
-        return false;
-    };
+/// ECAM window and bus range named by the tree, if any.
+fn ecam_host(dtb: Option<&[u8]>) -> Option<(u64, u8, u8)> {
+    let data = dtb?;
+    let tree = Fdt::new(data)?;
     let mut hosts = [PciHost::new(PciHostKind::Ecam, 0, 0, 0, 0); 4];
     let count = tree.pci_hosts(&mut hosts);
     hosts[..count]
         .iter()
-        .any(|host| host.kind == PciHostKind::Ecam)
+        .find(|host| host.kind == PciHostKind::Ecam)
+        .map(|host| (host.base, host.bus_start, host.bus_end))
+}
+
+/// True when an ECAM window is safe to probe.
+fn ecam_available(dtb: Option<&[u8]>) -> bool {
+    match dtb {
+        None => true,
+        Some(_) => ecam_host(dtb).is_some(),
+    }
 }

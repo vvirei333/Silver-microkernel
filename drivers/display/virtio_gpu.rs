@@ -125,7 +125,7 @@ fn pci_address(bus: u8, device: u8, function: u8, offset: usize) -> Option<usize
         return None;
     }
     Some(crate::memory::phys_to_virt(
-        crate::mmu::PCI_ECAM_BASE
+        crate::virtio_blk::ecam_base()
             + ((bus as usize) << 20)
             + ((device as usize) << 15)
             + ((function as usize) << 12)
@@ -143,7 +143,7 @@ fn pci_read8(bus: u8, device: u8, function: u8, offset: usize) -> Option<u8> {
         return None;
     }
     let address = crate::memory::phys_to_virt(
-        crate::mmu::PCI_ECAM_BASE
+        crate::virtio_blk::ecam_base()
             + ((bus as usize) << 20)
             + ((device as usize) << 15)
             + ((function as usize) << 12)
