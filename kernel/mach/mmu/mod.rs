@@ -247,11 +247,12 @@ pub fn device_window_mapped(start: usize, size: usize) -> bool {
 /// stack guard, which capped a Linux process at ~3 GiB of address space; the
 /// bionic allocator reserves about 8.6 GiB before it runs.
 pub const USER_MMAP_VA: usize = 0x0000_0001_0000_0000;
-/// Lowest address a user mapping or PTE may occupy. The first GiB is the
-/// kernel's identity-MMIO slot; the ELF loader has always placed the main
-/// image at 1 GiB (MAIN_BIAS), and ART maps its boot image at ~1.9 GiB, so
-/// both sides of the mmap window must accept fixed mappings from here up.
-pub const USER_MAP_VA_MIN: usize = 0x0000_0000_4000_0000;
+/// Lowest address a user mapping or PTE may occupy. ART's low-4GB allocator
+/// probes from 64 KiB and expects to place its heap there; refusing that made
+/// it rescan the whole address space forever. Kernel MMIO descriptors are not
+/// translation tables, so a collision fails in map_user_pages_at instead of
+/// silently remapping device memory.
+pub const USER_MAP_VA_MIN: usize = 0x0000_0000_0001_0000;
 /// 512 GiB is the most an AArch64 48-bit L1 table can index (512 entries of
 /// 1 GiB). Pages and page tables are still allocated lazily on fault.
 pub const USER_MMAP_MAX_VA: usize = 0x0000_0080_0000_0000;
