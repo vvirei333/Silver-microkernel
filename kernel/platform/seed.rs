@@ -164,7 +164,10 @@ pub fn seed() {
         crate::console::write_str("SEED: failed to seed /bin/writeprobe\r\n");
     }
     #[cfg(feature = "bionic-probe")]
-    {
+    // A disk image that already carries /system/lib64/libc.so is a complete
+    // Android root; seeding the closure into RamFS would only duplicate ~85 MiB
+    // of libraries and exhaust the kernel heap.
+    if crate::vfs::file_len("/", "/system/lib64/libc.so").is_err() {
         let _ = crate::vfs::mkdir("/", "/system");
         let _ = crate::vfs::mkdir("/", "/system/bin");
         let _ = crate::vfs::mkdir("/", "/system/bin/bootstrap");

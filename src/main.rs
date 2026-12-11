@@ -367,14 +367,25 @@ pub extern "C" fn kernel_main() -> ! {
     // still fire if the touch controller wedges the CPU.
 
     vfs::init();
-    seed::seed();
-    // The kernel streams SFS reads from the selected block device. Mutations
-    // are disabled in this slice; /tmp is the writable filesystem.
+    // The kernel streams SFS reads from the selected block device. Mount the
+    // image before seeding so an image that already carries the Android
+    // runtime can suppress the RamFS copy.
     if sfs::loaded() {
         let _ = vfs::mkdir("/", "/sfs");
         if vfs::mount("/", "/sfs", "sfs", "", 0, |_| false).is_ok() {
             crate::log_info_why!("vfs", "kernel image is readable", "mounted /sfs");
             ram_log::log("KSFS mounted");
+            // The same image also provides the Android root: image `lib64/`
+            // appears at /system/lib64 and image `com.android.runtime/` at
+            // /apex/com.android.runtime.
+            let _ = vfs::mkdir("/", "/system");
+            if vfs::mount("/", "/system", "sfs", "", 0, |_| false).is_ok() {
+                ram_log::log("KSFS /system");
+            }
+            let _ = vfs::mkdir("/", "/apex");
+            if vfs::mount("/", "/apex", "sfs", "", 0, |_| false).is_ok() {
+                ram_log::log("KSFS /apex");
+            }
             // Service state belongs in RAM, not on the image: OpenRC writes
             // `/run/openrc` and `/var/log` on every boot.
             for point in ["/sfs/run", "/sfs/var"] {
@@ -397,6 +408,7 @@ pub extern "C" fn kernel_main() -> ! {
             }
         }
     }
+    seed::seed();
     #[cfg(not(feature = "fog"))]
     vfs::run_self_test();
     crate::log_info!("vfs", "seed complete");
