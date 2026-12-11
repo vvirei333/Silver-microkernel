@@ -612,10 +612,14 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
                     return errno(EFAULT);
                 }
                 let inlined = binder_inline_write_request(&request, write_buffer);
-                let Some(seq) = crate::port::submit(&inlined) else {
+                let Some(seq) = crate::port::submit(crate::scheduler::current_task_id(), &inlined)
+                else {
                     return errno(EAGAIN);
                 };
                 if !crate::port::wait_done(seq) {
+                    // A deferred looper read never answers; release its slot so
+                    // the next retry does not exhaust the queue.
+                    crate::port::abandon(seq);
                     return errno(EAGAIN);
                 }
                 let mut reply = alloc::vec![0_u8; crate::port::MAX_BUFFER];
