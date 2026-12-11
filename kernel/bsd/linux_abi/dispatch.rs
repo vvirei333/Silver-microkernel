@@ -14,6 +14,7 @@ const SYS_EVENTFD2: u64 = 19;
 const SYS_POLL: u64 = 7;
 const SYS_FUTEX: u64 = 98;
 const SYS_MEMFD_CREATE: u64 = 279;
+const SYS_MEMBARRIER: u64 = 283;
 const SYS_IOCTL: u64 = 29;
 const SYS_FCNTL: u64 = 25;
 const SYS_STATX: u64 = 291;
@@ -256,6 +257,13 @@ fn dispatch_inner(
             args[1] & 0x800 != 0,
         )),
         SYS_MEMFD_CREATE => finish(linux_fd::memfd(scheduler::current_task_id())),
+        // ART's fault handler registers private expedited barriers before it
+        // can start the GC threads. The kernel keeps memory coherent across
+        // the two vCPUs, so every command is a successful no-op; QUERY reports
+        // the subset that uses only register/expedite semantics.
+        SYS_MEMBARRIER => {
+            if args[0] == 0 { 0x7f } else { 0 }
+        }
         SYS_FTRUNCATE => {
             finish(linux_fd::truncate(scheduler::current_task_id(), args[0], args[1]).map(|_| 0))
         }
@@ -493,6 +501,9 @@ fn dispatch_inner(
         // glibc probes rseq and falls back when it is unsupported.
         SYS_RSEQ => errno(ENOSYS),
         _ => {
+            if number == 283 {
+                crate::console::write_str("MB MISS 283\r\n");
+            }
             #[cfg(feature = "linux-abi-trace")]
             trace_unsupported(number);
             errno(ENOSYS)

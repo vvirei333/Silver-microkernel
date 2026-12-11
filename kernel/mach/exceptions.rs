@@ -278,28 +278,30 @@ fn dump_user_frame(frame: *mut u64, esr: u64, elr: u64, far: u64) {
         "x14", "x15", "x16", "x17", "x18", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26",
         "x27", "x28", "x29", "x30",
     ];
-    let mut line = [0_u8; 4096];
+    // Heap, not the 16 KiB kernel stack: the map/alias diagnostics below
+    // call back into the allocator and scheduler while this buffer is live.
+    let mut line = alloc::vec![0_u8; 4096];
     let mut length = 0_usize;
 
-    push_bytes(&mut line, &mut length, b"FAULT task=");
+    push_bytes(&mut line[..], &mut length, b"FAULT task=");
     push_number(&mut line, &mut length, crate::scheduler::current_task_id());
-    push_bytes(&mut line, &mut length, b" esr=0x");
-    push_hex(&mut line, &mut length, esr);
-    push_bytes(&mut line, &mut length, b" far=0x");
-    push_hex(&mut line, &mut length, far);
-    push_bytes(&mut line, &mut length, b" elr=0x");
-    push_hex(&mut line, &mut length, elr);
+    push_bytes(&mut line[..], &mut length, b" esr=0x");
+    push_hex(&mut line[..], &mut length, esr);
+    push_bytes(&mut line[..], &mut length, b" far=0x");
+    push_hex(&mut line[..], &mut length, far);
+    push_bytes(&mut line[..], &mut length, b" elr=0x");
+    push_hex(&mut line[..], &mut length, elr);
     // Identify the program: which binary faulted (busybox applet, openrc,
     // phoc, ...) decides the whole investigation path.
-    push_bytes(&mut line, &mut length, b" argv=");
+    push_bytes(&mut line[..], &mut length, b" argv=");
     let mut argv = [0_u8; 96];
     let argv_length = crate::scheduler::current_task_argv_prefix(&mut argv);
-    push_bytes(&mut line, &mut length, &argv[..argv_length]);
-    push_bytes(&mut line, &mut length, b"\r\n");
+    push_bytes(&mut line[..], &mut length, &argv[..argv_length]);
+    push_bytes(&mut line[..], &mut length, b"\r\n");
     for (index, name) in names.iter().enumerate() {
-        push_bytes(&mut line, &mut length, name.as_bytes());
-        push_bytes(&mut line, &mut length, b"=0x");
-        push_hex(&mut line, &mut length, unsafe { *frame.add(index) });
+        push_bytes(&mut line[..], &mut length, name.as_bytes());
+        push_bytes(&mut line[..], &mut length, b"=0x");
+        push_hex(&mut line[..], &mut length, unsafe { *frame.add(index) });
         push_bytes(
             &mut line,
             &mut length,
@@ -310,14 +312,14 @@ fn dump_user_frame(frame: *mut u64, esr: u64, elr: u64, far: u64) {
     unsafe {
         core::arch::asm!("mrs {}, sp_el0", out(reg) sp);
     }
-    push_bytes(&mut line, &mut length, b"SP_EL0=0x");
-    push_hex(&mut line, &mut length, sp);
-    push_bytes(&mut line, &mut length, b"\r\n");
+    push_bytes(&mut line[..], &mut length, b"SP_EL0=0x");
+    push_hex(&mut line[..], &mut length, sp);
+    push_bytes(&mut line[..], &mut length, b"\r\n");
     {
         let mut diag = [0_u8; 160];
         let diag_length = crate::scheduler::cow_diagnostic(far as usize, &mut diag);
-        push_bytes(&mut line, &mut length, &diag[..diag_length]);
-        push_bytes(&mut line, &mut length, b"\r\n");
+        push_bytes(&mut line[..], &mut length, &diag[..diag_length]);
+        push_bytes(&mut line[..], &mut length, b"\r\n");
     }
     // Hex-dump the memory around x19 (frame[19]): for corrupted-object faults
     // the shape of the neighborhood (pointer-like? protocol bytes?) says
@@ -331,21 +333,21 @@ fn dump_user_frame(frame: *mut u64, esr: u64, elr: u64, far: u64) {
         // Only probe plausibly-user pointers: a kernel VA here (a wild
         // register at fault time) must not drive any page-table walk.
         if start < (1_u64 << 48) && crate::user_memory::copy_from_user(start, &mut dump).is_ok() {
-            push_bytes(&mut line, &mut length, b"MEM x19-96:\r\n");
+            push_bytes(&mut line[..], &mut length, b"MEM x19-96:\r\n");
             for word in dump.chunks_exact(8) {
-                push_bytes(&mut line, &mut length, b"  0x");
+                push_bytes(&mut line[..], &mut length, b"  0x");
                 push_hex(
                     &mut line,
                     &mut length,
                     start + (word.as_ptr() as usize - dump.as_ptr() as usize) as u64,
                 );
-                push_bytes(&mut line, &mut length, b"=0x");
+                push_bytes(&mut line[..], &mut length, b"=0x");
                 push_hex(
                     &mut line,
                     &mut length,
                     u64::from_le_bytes(word.try_into().unwrap()),
                 );
-                push_bytes(&mut line, &mut length, b"\r\n");
+                push_bytes(&mut line[..], &mut length, b"\r\n");
             }
         }
     }
@@ -356,12 +358,12 @@ fn dump_user_frame(frame: *mut u64, esr: u64, elr: u64, far: u64) {
         let mut code = [0_u8; 16];
         let base = elr.saturating_sub(16) & !0x3;
         if crate::user_memory::copy_from_user(base, &mut code).is_ok() {
-            push_bytes(&mut line, &mut length, b"CODE elr-16=0x");
-            push_hex(&mut line, &mut length, base);
-            push_bytes(&mut line, &mut length, b":");
+            push_bytes(&mut line[..], &mut length, b"CODE elr-16=0x");
+            push_hex(&mut line[..], &mut length, base);
+            push_bytes(&mut line[..], &mut length, b":");
             for word in code.chunks_exact(4) {
                 let insn = u32::from_le_bytes(word.try_into().unwrap());
-                push_bytes(&mut line, &mut length, b" ");
+                push_bytes(&mut line[..], &mut length, b" ");
                 let mut digits = [0_u8; 8];
                 for (index, byte) in digits.iter_mut().enumerate() {
                     let nibble = ((insn >> (28 - 4 * index)) & 0xF) as u8;
@@ -371,9 +373,9 @@ fn dump_user_frame(frame: *mut u64, esr: u64, elr: u64, far: u64) {
                         b'a' + nibble - 10
                     };
                 }
-                push_bytes(&mut line, &mut length, &digits);
+                push_bytes(&mut line[..], &mut length, &digits);
             }
-            push_bytes(&mut line, &mut length, b"\r\n");
+            push_bytes(&mut line[..], &mut length, b"\r\n");
         }
     }
     // Physical backing of the faulting page and of x19's page: if far's
@@ -383,11 +385,11 @@ fn dump_user_frame(frame: *mut u64, esr: u64, elr: u64, far: u64) {
     for (label, address) in [("far", far), ("x19", unsafe { *frame.add(19) })] {
         if let Some(physical) = crate::mmu::user_physical_address(ttbr0, address as usize & !0xFFF)
         {
-            push_bytes(&mut line, &mut length, b"PHYS ");
-            push_bytes(&mut line, &mut length, label.as_bytes());
-            push_bytes(&mut line, &mut length, b" page=0x");
-            push_hex(&mut line, &mut length, physical as u64 & !0xFFF);
-            push_bytes(&mut line, &mut length, b"\r\n");
+            push_bytes(&mut line[..], &mut length, b"PHYS ");
+            push_bytes(&mut line[..], &mut length, label.as_bytes());
+            push_bytes(&mut line[..], &mut length, b" page=0x");
+            push_hex(&mut line[..], &mut length, physical as u64 & !0xFFF);
+            push_bytes(&mut line[..], &mut length, b"\r\n");
         }
     }
     console::write_bytes(&line[..length]);

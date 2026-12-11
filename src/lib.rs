@@ -315,6 +315,13 @@ where
     let mut cursor = min_va;
     for (virtual_address, region_pages) in regions {
         let region_end = virtual_address.checked_add(region_pages.checked_mul(page_size)?)?;
+        // The list can hold regions below the window (the caller maps the
+        // stack, the ELF image and fixed hints at lower VAs). Letting one of
+        // those assign `cursor` would move the first-fit below `min_va`, and
+        // later mappings then land in the stack window.
+        if region_end <= cursor {
+            continue;
+        }
         if cursor.checked_add(span)? <= virtual_address {
             break;
         }
