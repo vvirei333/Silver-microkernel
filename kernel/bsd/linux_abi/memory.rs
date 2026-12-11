@@ -157,7 +157,7 @@ pub(super) fn linux_mmap(
         return errno(EINVAL);
     }
     let fixed_bits = MAP_FIXED | MAP_FIXED_NOREPLACE;
-    let fixed = if flags & fixed_bits != 0 {
+    let mut fixed = if flags & fixed_bits != 0 {
         if address == 0 || address % PAGE_SIZE != 0 {
             return errno(EINVAL);
         }
@@ -168,8 +168,20 @@ pub(super) fn linux_mmap(
         }
         Some(address as usize)
     } else {
-        // A hint without MAP_FIXED is advisory; first-fit ignores it.
-        None
+        // A hint without MAP_FIXED is advisory, but Linux honours it when the
+        // range is free. ART maps the boot image at its recorded address with
+        // such a hint and treats a different placement as a failure.
+        let span = length.div_ceil(PAGE_SIZE) * PAGE_SIZE;
+        if address != 0
+            && address % PAGE_SIZE == 0
+            && address as usize >= crate::mmu::USER_MAP_VA_MIN
+            && address.checked_add(span).is_some()
+            && scheduler::mmap_range_is_free(address as usize, span as usize)
+        {
+            Some(address as usize)
+        } else {
+            None
+        }
     };
 
     if flags & MAP_ANONYMOUS != 0 {
