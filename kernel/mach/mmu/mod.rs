@@ -73,6 +73,24 @@ pub use user::{
     valid_user_slice_mut, SPACE_TABLE_FRAMES,
 };
 
+/// Drops I-cache lines for a freshly mapped executable page. File-backed
+/// pages are published lazily; the same VA may have held another process's
+/// code earlier, and an I-cache line tagged with that VA would otherwise be
+/// reused for the new physical frame. `ic ivau` is per-VA and cheap enough
+/// for the fault path; the caller must run with the target TTBR0 installed.
+#[inline]
+pub(crate) fn invalidate_icache_range(mut address: usize, length: usize) {
+    let line = 64;
+    let end = address.saturating_add(length);
+    unsafe {
+        while address < end {
+            core::arch::asm!("ic ivau, {}", in(reg) address, options(nostack));
+            address += line;
+        }
+        core::arch::asm!("dsb ish", "isb", options(nostack));
+    }
+}
+
 const ENTRIES: usize = 512;
 const GRANULE: usize = 4096;
 const TABLE_BYTES: usize = ENTRIES * 8;
@@ -160,7 +178,7 @@ const USER_HEAP_L2_INDEX: usize = (USER_HEAP_VA - USER_IMAGE_VA) / BLOCK_2M;
 pub const USER_STACK_GUARD_VA: usize = USER_IMAGE_VA + 0xB000_0000;
 /// Every task's own stack appears at this user VA, backed by different PAs.
 pub const USER_STACK_VA: usize = USER_STACK_GUARD_VA + GRANULE;
-pub const USER_STACK_PAGES: usize = 64;
+pub const USER_STACK_PAGES: usize = 496;
 pub const USER_STACK_SIZE: usize = USER_STACK_PAGES * GRANULE;
 /// L1 slot of the stack's 1 GiB block.
 const USER_STACK_L1_INDEX: usize = (USER_STACK_VA >> 30) & 0x1FF;
