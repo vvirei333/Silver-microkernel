@@ -50,9 +50,14 @@ fails closed rather than allowing a policy daemon to resume at address zero.
 | 122 | `SYS_POWER_CHARGE` | global `CAP_POWER` | request a charge rate |
 | 123 | `SYS_POWER_SUSPEND` | global `CAP_POWER` | `0` shallow standby, `1` reserved |
 | 124 | `SYS_PM_STATS` | — | freeze/thaw/kill event totals |
+| 125 | `SYS_TASK_FREEZE_ID` | global `CAP_POLICY` | freeze any live task by id |
+| 126 | `SYS_TASK_THAW_ID` | global `CAP_POLICY` | thaw any frozen task by id |
 
 `CAP_FREEZE` is deliberately separate from `CAP_KILL`: a memory policy daemon
 must be able to suspend a background app without being able to destroy it.
+`CAP_POLICY` is the global counterpart used by `dragon` itself: it may freeze
+or thaw any task by id, but it is outside `CAP_ALL`, so it is never inherited
+through a spawn handle. The shell holds it only to delegate it to `dragon`.
 Both live in `CAP_TARGET_BITS` and are delegated by an ordinary spawn handle,
 so a supervisor can hand `dragon` exactly the tasks it may freeze.
 
@@ -103,6 +108,8 @@ thresholds are policy constants in `dragon`, not kernel code.
 ```
 power                 # state, battery, charger, negotiated/effective current, temperature
 dragon status         # RAM free, live task states, froze/thawed/killed totals, suspended list
+dragon reclaim        # run one Jetsam pass now (freeze the newest eligible app)
+dragon thaw           # resume every task dragon suspended
 chimera battlevel     # "chimera battlevel - 84%" (also accepts -battlevel)
 freeze <cap>          # CAP_FREEZE on the target
 thaw <cap>
@@ -119,8 +126,17 @@ just to be inspected.
 1. the frame allocator publishes `normal` / `warning` / `critical`;
 2. `dragon` reacts according to its own policy (the skeleton logs a reclaim
    request and leaves victim selection explicit);
-3. a victim is suspended with `SYS_TASK_FREEZE`, not killed: its pages stay
+3. a victim is suspended with `SYS_TASK_FREEZE_ID`, not killed: its pages stay
    resident, so a foreground return is instant;
+
+Victim selection is an **allowlist** of app-like programs (`ls`, `cat`, `echo`,
+`say`, `sl`, `utils`, `wolfser`, `bigdir`, `bigfile`, dynamically loaded
+apps). Kernel tasks, idle contexts, supervisors, the shell, drivers, the
+binder broker and the two power daemons are never candidates, even if their
+state looks runnable. Newest-first is a policy choice: background apps are
+spawned after the boot services. `dragon` keeps the id of everything it froze
+so `dragon thaw` can restore exactly that set; thawing is explicit, not driven
+by pressure easing.
 4. if memory stays critical, the supervisor may reclaim with `SYS_KILL` or
    terminate through the normal exit path.
 

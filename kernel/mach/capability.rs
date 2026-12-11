@@ -30,6 +30,11 @@ pub const CAP_DMA_SHARE: u32 = 1 << 10;
 /// resource; the right is deliberately separate from `CAP_KILL` so a memory
 /// policy daemon can suspend without being able to destroy.
 pub const CAP_FREEZE: u32 = 1 << 11;
+/// Global policy privilege: freeze/thaw *any* live task by id
+/// (`SYS_TASK_FREEZE_ID` / `SYS_TASK_THAW_ID`). Held by the memory-policy
+/// daemon, never by a device driver. Deliberately outside `CAP_ALL`: a spawn
+/// handle over one child must not become authority over the whole system.
+pub const CAP_POLICY: u32 = 1 << 12;
 
 /// Rights that describe authority over a specific `target_task`. They are
 /// only meaningful together with a target and are checked with
@@ -41,7 +46,7 @@ pub const CAP_TARGET_BITS: u32 =
 /// right is held only by a self-capability (`target_task == own id`), never by
 /// a handle on another task.
 pub const CAP_GLOBAL_BITS: u32 =
-    CAP_MMIO | CAP_IRQ | CAP_PCI | CAP_MOUNT | CAP_POWER | CAP_FS_WRITE;
+    CAP_MMIO | CAP_IRQ | CAP_PCI | CAP_MOUNT | CAP_POWER | CAP_FS_WRITE | CAP_POLICY;
 
 pub const CAP_ALL: u32 = CAP_KILL
     | CAP_WAIT

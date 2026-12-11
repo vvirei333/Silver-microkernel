@@ -191,6 +191,8 @@ pub fn execute(command: &str) {
             syscall::print("  thaw <cap>   Resume a frozen task where it left off\r\n");
             syscall::print("  power      Power state, battery, charger and charge mode\r\n");
             syscall::print("  dragon status  RAM, task states and freeze/thaw/kill totals\r\n");
+            syscall::print("  dragon reclaim Suspend the newest background task (Jetsam pass)\r\n");
+            syscall::print("  dragon thaw    Resume every task dragon suspended\r\n");
             syscall::print("  chimera battlevel  Battery percentage from the power daemon\r\n");
             syscall::print("  wait <cap> Wait for a task and print its exit status\r\n");
             syscall::print("  svc [ | restart <name>]\r\n");
@@ -249,8 +251,8 @@ pub fn execute(command: &str) {
         }
         Some("du") => show_usage(words.next()),
         Some("ps") => show_tasks(),
-        Some("spawn") => spawn_program(words.next(), words.next(), false),
-        Some("bg") => spawn_program(words.next(), words.next(), true),
+        Some("spawn") => spawn_command(command, false),
+        Some("bg") => spawn_command(command, true),
         Some("secprobe") => secprobe_command(words.next()),
         Some("fg") => foreground_task(words.next()),
         Some("kill") => kill_task(words.next()),
