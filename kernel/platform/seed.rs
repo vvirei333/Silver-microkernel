@@ -45,12 +45,14 @@ macro_rules! bionic {
     };
 }
 #[cfg(feature = "bionic-probe")]
-const BIONIC_BIN: [(&str, &[u8]); 2] = [
+const BIONIC_BIN: [(&str, &[u8]); 4] = [
     ("/system/bin/linker64", bionic!("linker64")),
+    ("/system/bin/bootstrap/linker64", bionic!("linker64")),
     ("/system/bin/service", bionic!("service")),
+    ("/system/bin/servicemanager", bionic!("servicemanager")),
 ];
 #[cfg(feature = "bionic-probe")]
-const BIONIC_LIBS: [(&str, &[u8]); 15] = [
+const BIONIC_LIBS: [(&str, &[u8]); 22] = [
     ("/system/lib64/libc.so", bionic!("libc.so")),
     ("/system/lib64/libm.so", bionic!("libm.so")),
     ("/system/lib64/libdl.so", bionic!("libdl.so")),
@@ -64,6 +66,13 @@ const BIONIC_LIBS: [(&str, &[u8]); 15] = [
     ("/system/lib64/libbinder.so", bionic!("libbinder.so")),
     ("/system/lib64/libapexsupport.so", bionic!("libapexsupport.so")),
     ("/system/lib64/libvndksupport.so", bionic!("libvndksupport.so")),
+    ("/system/lib64/libvintf.so", bionic!("libvintf.so")),
+    ("/system/lib64/libtinyxml2.so", bionic!("libtinyxml2.so")),
+    ("/system/lib64/libz.so", bionic!("libz.so")),
+    ("/system/lib64/libselinux.so", bionic!("libselinux.so")),
+    ("/system/lib64/libperfetto_c.so", bionic!("libperfetto_c.so")),
+    ("/system/lib64/libpcre2.so", bionic!("libpcre2.so")),
+    ("/system/lib64/libpackagelistparser.so", bionic!("libpackagelistparser.so")),
     ("/system/lib64/libsilverprop.so", bionic!("libsilverprop.so")),
     ("/system/lib64/libsilverboot.so", bionic!("libsilverboot.so")),
 ];
@@ -158,6 +167,7 @@ pub fn seed() {
     {
         let _ = crate::vfs::mkdir("/", "/system");
         let _ = crate::vfs::mkdir("/", "/system/bin");
+        let _ = crate::vfs::mkdir("/", "/system/bin/bootstrap");
         let _ = crate::vfs::mkdir("/", "/system/lib64");
         for (path, image) in BIONIC_BIN.iter().chain(BIONIC_LIBS.iter()) {
             if crate::vfs::seed_file("/", path, image).is_err() {

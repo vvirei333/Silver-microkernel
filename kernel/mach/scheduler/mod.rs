@@ -2577,6 +2577,18 @@ fn cow_copy_run(
 }
 
 /// Unmaps an anonymous region previously returned by `mmap_anonymous`.
+/// `mremap` with `MREMAP_FIXED|MREMAP_MAYMOVE` and an unchanged size.
+#[cfg(feature = "linux-abi")]
+pub fn mremap_fixed(
+    old_address: usize,
+    old_size: usize,
+    new_size: usize,
+    new_address: usize,
+) -> Option<usize> {
+    with_group_owner(|task| task.mremap_fixed(old_address, old_size, new_size, new_address))
+        .and_then(|moved| moved.then_some(new_address))
+}
+
 pub fn munmap(address: usize, length: usize) -> bool {
     with_group_owner(|task| task.munmap(address, length)).unwrap_or(false)
 }

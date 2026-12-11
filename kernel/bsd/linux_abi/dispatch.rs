@@ -88,6 +88,7 @@ const SYS_GETTID: u64 = 178;
 const SYS_SCHED_YIELD: u64 = 124;
 const SYS_BRK: u64 = 214;
 const SYS_MUNMAP: u64 = 215;
+const SYS_MREMAP: u64 = 216;
 const SYS_MMAP: u64 = 222;
 const SYS_MPROTECT: u64 = 226;
 const SYS_MSYNC: u64 = 227;
@@ -428,6 +429,7 @@ fn dispatch_inner(
         SYS_PRCTL => 0,
         SYS_BRK => linux_brk(args[0]),
         SYS_MUNMAP => linux_munmap(args[0], args[1]),
+        SYS_MREMAP => linux_mremap(args[0], args[1], args[2], args[3], args[4]),
         SYS_MMAP => linux_mmap(args[0], args[1], args[2], args[3], args[4], args[5]),
         SYS_MPROTECT => linux_mprotect(args[0], args[1], args[2]),
         SYS_MSYNC => linux_msync(args[0], args[1], args[2]),
