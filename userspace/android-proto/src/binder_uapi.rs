@@ -254,10 +254,13 @@ impl Version {
 // flat_binder_object
 // ---------------------------------------------------------------------------
 
-pub const FLAT_TYPE_BINDER: u32 = 1;
-pub const FLAT_TYPE_WEAK_BINDER: u32 = 2;
-pub const FLAT_TYPE_HANDLE: u32 = 3;
-pub const FLAT_TYPE_FD: u32 = 4;
+// `B_PACK_CHARS(c1, c2, c3, B_TYPE_LARGE)` from <linux/android/binder.h>.
+// These are four-character tags, not small enums: libbinder validates them.
+pub const FLAT_TYPE_BINDER: u32 = 0x7362_2a85; // 's','b','*',0x85
+pub const FLAT_TYPE_WEAK_BINDER: u32 = 0x7762_2a85; // 'w','b','*',0x85
+pub const FLAT_TYPE_HANDLE: u32 = 0x7368_2a85; // 's','h','*',0x85
+pub const FLAT_TYPE_WEAK_HANDLE: u32 = 0x7768_2a85; // 'w','h','*',0x85
+pub const FLAT_TYPE_FD: u32 = 0x6664_2a85; // 'f','d','*',0x85
 pub const FLAT_TYPE_CLEAR_BUF: u32 = 5;
 
 /// `struct flat_binder_object`, 24 bytes on arm64. The two unions share their

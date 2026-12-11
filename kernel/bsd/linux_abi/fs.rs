@@ -450,7 +450,11 @@ fn binder_fixup_reply(
                 break;
             }
             let data_size = u64_at(src + 4 + 32) as usize;
-            src = src.saturating_add(68).saturating_add(data_size);
+            let offsets_size = u64_at(src + 4 + 40) as usize;
+            src = src
+                .saturating_add(68)
+                .saturating_add(data_size)
+                .saturating_add(offsets_size);
             command_bytes += 68;
         } else {
             let size = ((command >> 16) & 0x3fff) as usize;
@@ -475,27 +479,57 @@ fn binder_fixup_reply(
                 break;
             }
             let data_size = u64_at(src + 4 + 32) as usize;
+            let offsets_size = u64_at(src + 4 + 40) as usize;
             let inline_at = src + 68;
+            let offsets_at = inline_at + data_size;
             out[command_at..command_at + 68].copy_from_slice(&reply[src..src + 68]);
-            if data_size != 0 && inline_at + data_size <= reply.len() {
-                if scratch + data_size > read_size {
-                    return None;
+            if (data_size != 0 || offsets_size != 0)
+                && offsets_at.saturating_add(offsets_size) <= reply.len()
+            {
+                let mut at = scratch;
+                if data_size != 0 {
+                    if at + data_size > read_size {
+                        return None;
+                    }
+                    out[at..at + data_size]
+                        .copy_from_slice(&reply[inline_at..inline_at + data_size]);
+                    let user_ptr = read_buffer.wrapping_add(at as u64);
+                    out[command_at + 4 + 48..command_at + 4 + 56]
+                        .copy_from_slice(&user_ptr.to_le_bytes());
+                    at += data_size;
+                } else {
+                    out[command_at + 4 + 48..command_at + 4 + 56]
+                        .copy_from_slice(&0_u64.to_le_bytes());
                 }
-                out[scratch..scratch + data_size]
-                    .copy_from_slice(&reply[inline_at..inline_at + data_size]);
-                let user_ptr = read_buffer.wrapping_add(scratch as u64);
-                out[command_at + 4 + 48..command_at + 4 + 56]
-                    .copy_from_slice(&user_ptr.to_le_bytes());
-                out[command_at + 4 + 56..command_at + 4 + 64]
-                    .copy_from_slice(&0_u64.to_le_bytes());
+                // A reply with a flat_binder_object carries an offsets table;
+                // without it libbinder cannot translate the embedded handle.
+                if offsets_size != 0 {
+                    at = (at + 7) & !7usize;
+                    if at + offsets_size > read_size {
+                        return None;
+                    }
+                    out[at..at + offsets_size]
+                        .copy_from_slice(&reply[offsets_at..offsets_at + offsets_size]);
+                    let offsets_ptr = read_buffer.wrapping_add(at as u64);
+                    out[command_at + 4 + 56..command_at + 4 + 64]
+                        .copy_from_slice(&offsets_ptr.to_le_bytes());
+                    at += offsets_size;
+                } else {
+                    out[command_at + 4 + 56..command_at + 4 + 64]
+                        .copy_from_slice(&0_u64.to_le_bytes());
+                }
                 payload_seen = true;
-                scratch += data_size;
-            } else if data_size != 0 {
-                out[command_at + 4 + 48..command_at + 4 + 56]
+                scratch = at;
+            } else {
+                if data_size != 0 {
+                    out[command_at + 4 + 48..command_at + 4 + 56]
+                        .copy_from_slice(&0_u64.to_le_bytes());
+                }
+                out[command_at + 4 + 56..command_at + 4 + 64]
                     .copy_from_slice(&0_u64.to_le_bytes());
             }
             command_at += 68;
-            src = inline_at + data_size;
+            src = offsets_at.saturating_add(offsets_size);
         } else {
             let size = ((command >> 16) & 0x3fff) as usize;
             out[command_at..command_at + 4 + size].copy_from_slice(&reply[src..src + 4 + size]);
