@@ -35,7 +35,7 @@ pub const MAX_NAME_UNITS: usize = 64;
 pub const MAX_SERVICES: usize = 16;
 
 /// `flat_binder_object` type for a remote handle.
-const FLAT_TYPE_HANDLE: u32 = 3;
+const FLAT_TYPE_HANDLE: u32 = crate::binder_uapi::FLAT_TYPE_HANDLE;
 
 /// A service name, stored as UTF-16 to match the AOSP parcel exactly. The
 /// shim accepts ASCII service names, which is what AOSP and HALs use.
@@ -164,7 +164,7 @@ impl ServiceManager {
         // Every call starts with the interface descriptor.
         reader.read_string16(&mut descriptor)?;
         match code {
-            GET_SERVICE | GET_SERVICE2 | CHECK_SERVICE | CHECK_SERVICE2 => {
+            GET_SERVICE | CHECK_SERVICE => {
                 let mut units = [0_u16; MAX_NAME_UNITS];
                 let len = reader.read_string16(&mut units)?;
                 let name = Name::from_units(&units[..len])?;
@@ -173,6 +173,26 @@ impl ServiceManager {
                 // AIDL replies start with an exception/status code (0 = ok).
                 writer.write_i32(0)?;
                 writer.write_object(handle)?;
+                Some(writer.len())
+            }
+            GET_SERVICE2 | CHECK_SERVICE2 => {
+                let mut units = [0_u16; MAX_NAME_UNITS];
+                let len = reader.read_string16(&mut units)?;
+                let name = Name::from_units(&units[..len])?;
+                let handle = self.get(name);
+                let mut writer = ParcelWriter::new(out);
+                // AIDL writes a non-null parcelable with a presence flag (1),
+                // then `android.os.Service` as a union: tag 0 selects
+                // serviceWithMetadata, followed by a nullable IBinder and the
+                // isLazyService boolean. Omitting the presence flag makes
+                // Parcel::readParcelable return UNEXPECTED_NULL.
+                writer.write_i32(0)?; // status / NO_EXCEPTION
+                writer.write_i32(1)?; // kNonNullParcelableFlag (Service)
+                writer.write_i32(0)?; // union tag: serviceWithMetadata
+                writer.write_i32(1)?; // kNonNullParcelableFlag (variant)
+                writer.write_i32(32)?; // variant size: prefix(4) + binder(24) + bool(4)
+                writer.write_object(handle)?;
+                writer.write_i32(0)?; // isLazyService = false
                 Some(writer.len())
             }
             ADD_SERVICE => {
@@ -413,6 +433,33 @@ mod tests {
         assert_eq!(kind, FLAT_TYPE_HANDLE);
         let handle = u64::from_le_bytes(reply[12..20].try_into().unwrap());
         assert_eq!(handle, 7);
+    }
+
+    #[test]
+    fn service2_reply_is_a_union_parcelable() {
+        let mut manager = ServiceManager::new();
+        assert!(manager.add(Name::from_ascii(b"android.echo").unwrap(), 7));
+        let mut payload = [0_u8; 128];
+        let desc = descriptor();
+        let desc_len = 4 + 26 * 2 + 2 + ((4 - (26 * 2 + 2) % 4) % 4);
+        payload[..desc_len].copy_from_slice(&desc[..desc_len]);
+        let at = desc_len;
+        payload[at..at + 4].copy_from_slice(&(12_i32).to_le_bytes());
+        for (i, &b) in b"android.echo".iter().enumerate() {
+            payload[at + 4 + i * 2] = b;
+        }
+        let mut reply = [0_u8; 64];
+        let used = manager.transact(GET_SERVICE2, &payload, &mut reply).unwrap();
+        assert!(used >= 48);
+        assert_eq!(i32::from_le_bytes(reply[0..4].try_into().unwrap()), 0);
+        // Service presence, union tag 0, variant presence, variant size.
+        assert_eq!(i32::from_le_bytes(reply[4..8].try_into().unwrap()), 1);
+        assert_eq!(i32::from_le_bytes(reply[8..12].try_into().unwrap()), 0);
+        assert_eq!(i32::from_le_bytes(reply[12..16].try_into().unwrap()), 1);
+        assert_eq!(i32::from_le_bytes(reply[16..20].try_into().unwrap()), 32);
+        assert_eq!(u32::from_le_bytes(reply[20..24].try_into().unwrap()), FLAT_TYPE_HANDLE);
+        assert_eq!(u64::from_le_bytes(reply[28..36].try_into().unwrap()), 7);
+        assert_eq!(i32::from_le_bytes(reply[44..48].try_into().unwrap()), 0);
     }
 
     #[test]

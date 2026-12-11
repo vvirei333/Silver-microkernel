@@ -24,7 +24,8 @@
 use crate::binder_uapi::{
     Command, ParseError, ReadWriter, TransactionData, WriteCursor, BC_ENTER_LOOPER, BC_EXIT_LOOPER,
     BC_REPLY, BC_TRANSACTION, BR_DEAD_REPLY, BR_FAILED_REPLY, BR_NOOP, BR_REPLY,
-    BR_TRANSACTION_COMPLETE, TF_ONE_WAY,
+    BR_TRANSACTION_COMPLETE, FLAT_TYPE_BINDER, FLAT_TYPE_FD, FLAT_TYPE_HANDLE, FLAT_TYPE_WEAK_BINDER,
+    FLAT_TYPE_WEAK_HANDLE, TF_ONE_WAY,
 };
 
 pub const MAX_ENDPOINTS: usize = 16;
@@ -158,7 +159,22 @@ impl Broker {
                         match self.services.transact(data.code, payload, &mut output) {
                             Some(len) => {
                                 if data.flags & TF_ONE_WAY == 0 {
-                                    writer.transaction(BR_REPLY, reply, &output[..len], &[])?;
+                                    // A reply carrying a flat_binder_object must
+                                    // also carry its offsets table; without it
+                                    // libbinder cannot translate the handle and
+                                    // checkService()/getService() return null.
+                                    let mut offset_bytes = [0_u8; 8];
+                                    let offsets: &[u8] =
+                                        match reply_object_offset(data.code, &output[..len]) {
+                                            Some(at) => {
+                                                offset_bytes[..8].copy_from_slice(
+                                                    &(at as u64).to_le_bytes(),
+                                                );
+                                                &offset_bytes
+                                            }
+                                            None => &[],
+                                        };
+                                    writer.transaction(BR_REPLY, reply, &output[..len], offsets)?;
                                 }
                             }
                             None => {
@@ -205,6 +221,27 @@ impl Default for Broker {
     fn default() -> Self {
         Self::new()
     }
+}
+
+
+/// Where the context-manager reply places its `flat_binder_object`, if any.
+/// `None` means the reply has no object table (null binder or no binder).
+fn reply_object_offset(code: u32, reply: &[u8]) -> Option<usize> {
+    let at = match code {
+        crate::aosp::GET_SERVICE | crate::aosp::CHECK_SERVICE => 4,
+        crate::aosp::GET_SERVICE2 | crate::aosp::CHECK_SERVICE2 => 20,
+        _ => return None,
+    };
+    let kind = u32::from_le_bytes(reply.get(at..at + 4)?.try_into().ok()?);
+    matches!(
+        kind,
+        FLAT_TYPE_HANDLE
+            | FLAT_TYPE_BINDER
+            | FLAT_TYPE_WEAK_HANDLE
+            | FLAT_TYPE_WEAK_BINDER
+            | FLAT_TYPE_FD
+    )
+    .then_some(at)
 }
 
 #[cfg(test)]
@@ -332,10 +369,13 @@ mod tests {
         let reply = TransactionData::decode(&read[8..72]).unwrap();
         assert_eq!(reply.code, GET_SERVICE);
         let parcel = &read[72..72 + reply.data_size as usize];
-        // NO_EXCEPTION status, then flat_binder_object type 3 ("handle"),
-        // then the handle at object offset 8.
+        // NO_EXCEPTION status, then a flat_binder_object of the UAPI handle
+        // class, then the handle at object offset 8.
         assert_eq!(i32::from_le_bytes(parcel[0..4].try_into().unwrap()), 0);
-        assert_eq!(u32::from_le_bytes(parcel[4..8].try_into().unwrap()), 3);
+        assert_eq!(
+            u32::from_le_bytes(parcel[4..8].try_into().unwrap()),
+            crate::binder_uapi::FLAT_TYPE_HANDLE
+        );
         assert_eq!(
             u64::from_le_bytes(parcel[12..20].try_into().unwrap()),
             u64::from(9_u32)
