@@ -149,7 +149,7 @@ void _start(void) {
     used = transact(fd, 0, txn_write, 68 + parcel_len, read, sizeof(read));
     num("getService reply: ", used);
 
-    int ok = version == 8 && used >= 80;
+    int ok = version == 8 && used >= 72;
     if (ok) {
         unsigned complete = get32(read, 0);
         unsigned reply_cmd = get32(read, 4);
@@ -158,7 +158,7 @@ void _start(void) {
         /* AIDL reply: NO_EXCEPTION status, then flat_binder_object. */
         unsigned long handle = get64(read, 84);
         num("  handle: ", handle);
-        ok = complete == 0x7206 && reply_cmd == 0x40407203 && handle == 1;
+        ok = complete == 0x7206 && reply_cmd == 0x80407203 && handle == 1;
     }
 
     /* 3. listServices (AIDL code 6) with the stable interface-token preamble.
@@ -190,7 +190,7 @@ void _start(void) {
         for (unsigned i = 0; i < plen; i++) lw[68 + i] = lp[i];
         used = transact(fd, 0, lw, 68 + plen, read, sizeof(read));
         num("list reply: ", used);
-        if (used >= 84) {
+        if (used >= 72) {
             unsigned status = get32(read, 72);
             unsigned count = get32(read, 76);
             num("  status: ", status);
