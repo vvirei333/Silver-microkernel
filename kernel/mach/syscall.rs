@@ -980,11 +980,19 @@ fn spawn_linux_argv(path_ptr: u64, extra: &[Vec<u8>]) -> u64 {
             b"XDG_CACHE_HOME=/tmp/.cache".to_vec(),
             // The SFS root is mounted at /sfs, so that is where shared
             // libraries live. A real distro would use /lib and /usr/lib.
-            b"LD_LIBRARY_PATH=/sfs:/system/lib64".to_vec(),
+            b"LD_LIBRARY_PATH=/sfs:/system/lib64:/system/lib64/d1:/system/lib64/d2:/system/lib64/d3:/system/lib64/d4:/system/lib64/d5:/system/lib64/d6:/system/lib64/d7:/system/lib64/d8:/system/lib64/d9:/system/lib64/d10:/system/lib64/d11:/system/lib64/d12:/system/lib64/d13:/system/lib64/d14:/system/lib64/d15".to_vec(),
             // Android's property area is created by init, which this image
             // does not run yet. The bionic probe preloads a tiny shim so
             // libbinder's servicemanager waits return instead of spinning.
             b"LD_PRELOAD=/system/lib64/libsilverprop.so:/system/lib64/libsilverboot.so".to_vec(),
+            // The paths Android code reads from the environment. init sets
+            // these on a real device; without ANDROID_DATA the runtime exits
+            // before it parses its own arguments.
+            b"ANDROID_ROOT=/system".to_vec(),
+            b"ANDROID_DATA=/data".to_vec(),
+            b"ANDROID_ART_ROOT=/apex/com.android.art".to_vec(),
+            b"ANDROID_I18N_ROOT=/apex/com.android.i18n".to_vec(),
+            b"ANDROID_TZDATA_ROOT=/apex/com.android.tzdata".to_vec(),
             // gdk-pixbuf on Arch is built against glycin; its loaders live
             // under the SFS root, and bubblewrap is unavailable here.
             b"GLYCIN_DATA_DIR=/sfs/share".to_vec(),

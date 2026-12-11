@@ -386,6 +386,17 @@ pub extern "C" fn kernel_main() -> ! {
             if vfs::mount("/", "/apex", "sfs", "", 0, |_| false).is_ok() {
                 ram_log::log("KSFS /apex");
             }
+            // Android's writable state: the runtime refuses to start when
+            // ANDROID_DATA points at a read-only tree. A ramfs keeps the
+            // image immutable; persistence can come later with a data image.
+            let _ = vfs::mkdir("/", "/data");
+            if vfs::mount("/", "/data", "ramfs", "", 0, |_| false).is_ok() {
+                ram_log::log("KSFS /data");
+            }
+            // The runtime creates its cache directory with a single mkdir, not
+            // recursively; give it the parents up front.
+            let _ = vfs::mkdir("/", "/data/dalvik-cache");
+            let _ = vfs::mkdir("/", "/data/dalvik-cache/arm64");
             // Service state belongs in RAM, not on the image: OpenRC writes
             // `/run/openrc` and `/var/log` on every boot.
             for point in ["/sfs/run", "/sfs/var"] {

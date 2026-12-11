@@ -968,6 +968,40 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
             }
         }
     }
+    // `/proc/self/maps` is dynamic: debuggerd needs the real region list to
+    // symbolize a fault, and a static fake maps every tombstone to nothing.
+    {
+        let rest = resolved.strip_prefix("/proc/");
+        let maps = rest.and_then(|rest| {
+            let (pid, leaf) = rest.split_once('/')?;
+            let own = pid == "self"
+                || pid == "1"
+                || pid
+                    .parse::<u64>()
+                    .map(|id| {
+                        id == crate::scheduler::current_tgid()
+                            || id == crate::scheduler::current_task_id()
+                    })
+                    .unwrap_or(false);
+            (own && leaf == "maps").then_some(())
+        });
+        if maps.is_some() {
+            let bytes = crate::scheduler::proc_maps_text().into_bytes();
+            let length = bytes.len();
+            return insert(
+                task,
+                Target::MemFd(Arc::new(Mutex::new(MemFdState {
+                    data: bytes,
+                    len: length,
+                    offset: 0,
+                    frames: None,
+                    maps: 0,
+                    seals: 0,
+                }))),
+            )
+            .ok_or(EMFILE);
+        }
+    }
     // Synthetic procfs first: OpenRC reads a handful of /proc files.
     if let Some(node) = crate::procfs::lookup(&resolved) {
         return match node {
@@ -1914,6 +1948,18 @@ pub fn fstat(task: u64, fd: u64, buffer: u64) -> Result<(), u64> {
 pub fn symlink_target(task: u64, fd: u64) -> Option<&'static str> {
     match lookup(task, fd)? {
         Target::SysfsLink(target) => Some(target),
+        _ => None,
+    }
+}
+
+/// Path an open descriptor names, for `readlink("/proc/self/fd/N")`.
+/// bionic's linker canonicalizes every library this way before mapping it;
+/// without it each `dlopen` fell back to the pre-realpath spelling.
+pub fn path_of_fd(task: u64, fd: u64) -> Option<String> {
+    match lookup(task, fd)? {
+        Target::Vfs(vfs_fd) => vfs::fd_path(task, vfs_fd)
+            .map(|path| crate::linux_abi::fs::display_path(&path)),
+        Target::SysfsDir { path, .. } => Some(path),
         _ => None,
     }
 }

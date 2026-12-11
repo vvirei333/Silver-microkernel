@@ -1314,6 +1314,57 @@ pub fn current_task_id() -> u64 {
         .unwrap_or(0)
 }
 
+/// Path of the executable the current thread group runs, for
+/// `/proc/self/exe`. Linux tasks carry their loaded image, which remembers
+/// the path it was streamed from.
+#[cfg(feature = "linux-abi")]
+pub fn current_exe_path() -> Option<alloc::string::String> {
+    let tgid = current_tgid();
+    scheduler_manager()?
+        .tasks
+        .iter()
+        .find(|task| task.id == tgid)
+        .and_then(|task| task.linux_image.as_ref())
+        .and_then(|image| image.exe_path.clone())
+}
+
+/// `/proc/self/maps` for the current thread group. debuggerd reads it to turn
+/// a fault address into a library and an offset; a static fake made every
+/// tombstone unsymbolizable.
+#[cfg(feature = "linux-abi")]
+pub fn proc_maps_text() -> alloc::string::String {
+    use core::fmt::Write;
+    let mut out = alloc::string::String::new();
+    let Some(manager) = scheduler_manager() else {
+        return out;
+    };
+    let tgid = current_tgid();
+    let Some(task) = manager.tasks.iter().find(|task| task.id == tgid) else {
+        return out;
+    };
+    for region in &task.mmap_regions {
+        let start = region.virtual_address;
+        let end = start + region.page_count * crate::memory::PAGE_SIZE;
+        let perm = |bit: u64, letter: char| if region.prot & bit != 0 { letter } else { '-' };
+        let (offset, path) = match &region.file {
+            Some((path, offset)) => (*offset, path.as_str()),
+            None => (0, "[anon]"),
+        };
+        let _ = writeln!(
+            out,
+            "{:016x}-{:016x} {}{}{}p {:08x} 00:00 0 {}",
+            start,
+            end,
+            perm(1, 'r'),
+            perm(2, 'w'),
+            perm(4, 'x'),
+            offset,
+            path
+        );
+    }
+    out
+}
+
 pub fn current_tgid() -> u64 {
     scheduler_manager()
         .and_then(|manager| manager.tasks.get(smp::current_index()))
@@ -2068,7 +2119,9 @@ pub fn read_path_allowed(task: u64, path: &str) -> bool {
                     && (silver_microkernel::path_is_under(path, LINUX_SCRATCH_PREFIX)
                         || silver_microkernel::path_is_under(path, "/etc")
                         || silver_microkernel::path_is_under(path, "/bin")
-                        || silver_microkernel::path_is_under(path, "/system"))
+                        || silver_microkernel::path_is_under(path, "/system")
+                        || silver_microkernel::path_is_under(path, "/apex")
+                        || silver_microkernel::path_is_under(path, "/data"))
             }
             #[cfg(not(feature = "linux-abi"))]
             {
@@ -2086,8 +2139,8 @@ pub const LINUX_SCRATCH_PREFIX: &str = "/tmp";
 
 /// VFS paths a Linux task may write. SFS itself remains read-only for
 /// ordinary files; these are the subtrees OpenRC and its services need.
-pub const LINUX_WRITABLE_PREFIXES: [&str; 5] =
-    ["/tmp", "/sfs/run", "/sfs/var", "/sfs/etc", "/sfs/tmp"];
+pub const LINUX_WRITABLE_PREFIXES: [&str; 6] =
+    ["/tmp", "/sfs/run", "/sfs/var", "/sfs/etc", "/sfs/tmp", "/data"];
 
 /// Whether `path` is under a writable subtree for Linux tasks.
 pub fn linux_write_allowed(path: &str) -> bool {
@@ -2100,7 +2153,7 @@ pub fn linux_write_allowed(path: &str) -> bool {
 /// report a non-executable `0644`: SFS stores no mode bits and every image
 /// file must stay executable for shell/service scripts.
 pub fn linux_ram_path(path: &str) -> bool {
-    ["/tmp", "/sfs/run", "/sfs/var"]
+    ["/tmp", "/sfs/run", "/sfs/var", "/data"]
         .iter()
         .any(|prefix| silver_microkernel::path_is_under(path, prefix))
 }

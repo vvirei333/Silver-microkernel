@@ -88,6 +88,8 @@ pub struct LinuxImage {
     pub interp_base: usize,
     /// `PT_INTERP` path, once parsed.
     pub interp_path: Option<alloc::string::String>,
+    /// The Linux path this image was loaded from, for `/proc/self/exe`.
+    pub exe_path: Option<alloc::string::String>,
     pub phdr_address: usize,
     pub phentsize: u64,
     pub phnum: u64,
@@ -113,6 +115,7 @@ impl LinuxImage {
             program_entry: self.program_entry,
             interp_base: self.interp_base,
             interp_path: self.interp_path.clone(),
+            exe_path: self.exe_path.clone(),
             phdr_address: self.phdr_address,
             phentsize: self.phentsize,
             phnum: self.phnum,
@@ -318,6 +321,7 @@ pub fn load_linux_program_path(
     let e_type = u16::from_le_bytes([header[16], header[17]]);
     let bias = if e_type == elf::ET_DYN { MAIN_BIAS } else { 0 };
     let mut image = load_linux_elf_from_source(&source, bias)?;
+    image.exe_path = Some(alloc::string::String::from(path));
     if let Some(interp_path) = image.interp_path.clone() {
         // Loaders/interpreter are well under this; keeps the read buffer small.
         attach_interpreter(&mut image, cwd, &interp_path, 8 * 1024 * 1024)?;
@@ -668,6 +672,7 @@ fn load_linux_elf_from_source(
         program_entry: entry,
         interp_base: 0,
         interp_path,
+        exe_path: None,
         phdr_address,
         phentsize: program_size as u64,
         phnum: program_count as u64,
