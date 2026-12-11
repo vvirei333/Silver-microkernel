@@ -1868,6 +1868,38 @@ pub fn user_physical_address(ttbr0: usize, virtual_address: usize) -> Option<usi
     }
 }
 
+/// Raw L3 descriptor for a user page (0 when no table or entry exists).
+/// Diagnostic only: used by the fault path while bringing up a new runtime.
+pub fn debug_user_pte(ttbr0: usize, virtual_address: usize) -> u64 {
+    if virtual_address % GRANULE != 0 {
+        return 0;
+    }
+    let root = root_of(ttbr0);
+    unsafe {
+        let l1_user = follow_table(root, 0);
+        if !plausible_table_address(l1_user) {
+            return 0;
+        }
+        let l1_entry = read_entry(l1_user, (virtual_address >> 30) & (ENTRIES - 1));
+        if l1_entry & DESC_TABLE != DESC_TABLE {
+            return l1_entry;
+        }
+        let l2 = descriptor_address(l1_entry) as usize;
+        if !plausible_table_address(l2) {
+            return 0;
+        }
+        let l2_entry = read_entry(l2, (virtual_address >> 21) & (ENTRIES - 1));
+        if l2_entry & DESC_TABLE != DESC_TABLE {
+            return l2_entry;
+        }
+        let l3 = descriptor_address(l2_entry) as usize;
+        if !plausible_table_address(l3) {
+            return 0;
+        }
+        read_entry(l3, (virtual_address >> 12) & 0x1FF)
+    }
+}
+
 pub fn user_page_is_mapped(ttbr0: usize, virtual_address: usize) -> bool {
     if virtual_address % GRANULE != 0 || virtual_address < GRANULE {
         return false;

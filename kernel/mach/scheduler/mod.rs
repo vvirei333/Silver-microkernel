@@ -1342,6 +1342,23 @@ pub fn proc_maps_text() -> alloc::string::String {
     let Some(task) = manager.tasks.iter().find(|task| task.id == tgid) else {
         return out;
     };
+    // The kernel-provided initial stack is not an mmap region, but bionic's
+    // pthread_getattr_np looks for the mapping that contains SP in this file
+    // and aborts when no line covers it. Publish it as [stack].
+    let stack_start = crate::mmu::USER_STACK_VA;
+    let stack_end = stack_start + crate::mmu::USER_STACK_SIZE;
+    let stack_covered = task.mmap_regions.iter().any(|region| {
+        let start = region.virtual_address;
+        let end = start + region.page_count * crate::memory::PAGE_SIZE;
+        stack_start < end && stack_end > start
+    });
+    if !stack_covered {
+        let _ = writeln!(
+            out,
+            "{:016x}-{:016x} rw-p 00000000 00:00 0 [stack]",
+            stack_start, stack_end
+        );
+    }
     for region in &task.mmap_regions {
         let start = region.virtual_address;
         let end = start + region.page_count * crate::memory::PAGE_SIZE;
@@ -2694,7 +2711,22 @@ pub fn munmap(address: usize, length: usize) -> bool {
 /// Writes dirty shared-file pages in a mapped range back to the file.
 #[cfg(feature = "linux-abi")]
 pub fn msync(address: usize, length: usize) -> bool {
-    with_group_owner(|task| task.msync_range(address, length)).unwrap_or(false)
+    if with_group_owner(|task| task.msync_range(address, length)).unwrap_or(false) {
+        return true;
+    }
+    // A range outside the mmap list can still be mapped by the kernel's
+    // identity window (ART's low-4GB allocator probes with msync and treats
+    // a success as "occupied"). Report such a page as mapped so the probe
+    // skips it instead of letting the allocator pick a kernel address.
+    #[cfg(feature = "linux-abi")]
+    {
+        let ttbr0 = with_group_owner(|task| task.ttbr0).unwrap_or(0);
+        let page = address & !(crate::memory::PAGE_SIZE - 1);
+        if ttbr0 != 0 && crate::mmu::debug_user_pte(ttbr0, page) != 0 {
+            return true;
+        }
+    }
+    false
 }
 
 /// Result of a successful `execve`: the EL0 entry point and stack pointer the
