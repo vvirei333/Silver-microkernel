@@ -69,6 +69,7 @@ pub use user::{
     protect_user_pages_at, protect_user_pages_at_lenient, range_mapped_by, remap_private_page,
     remap_user_pages_at, revoke_phys_range, unmap_user_heap_page, unmap_user_pages_at,
     unmap_user_pages_at_lenient, user_page_is_mapped, user_physical_address, valid_user_slice,
+    debug_user_pte,
     valid_user_slice_mut, SPACE_TABLE_FRAMES,
 };
 
@@ -252,7 +253,7 @@ pub const USER_MMAP_VA: usize = 0x0000_0001_0000_0000;
 /// it rescan the whole address space forever. Kernel MMIO descriptors are not
 /// translation tables, so a collision fails in map_user_pages_at instead of
 /// silently remapping device memory.
-pub const USER_MAP_VA_MIN: usize = 0x0000_0000_0001_0000;
+pub const USER_MAP_VA_MIN: usize = 0x0000_0000_4000_0000;
 /// 512 GiB is the most an AArch64 48-bit L1 table can index (512 entries of
 /// 1 GiB). Pages and page tables are still allocated lazily on fault.
 pub const USER_MMAP_MAX_VA: usize = 0x0000_0080_0000_0000;

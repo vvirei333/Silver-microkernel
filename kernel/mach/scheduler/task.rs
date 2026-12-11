@@ -2022,6 +2022,19 @@ impl Task {
         }
         let prot = self.mmap_regions[index].prot;
         let write = esr & WNR != 0;
+        if page == 0x0200_0000 {
+            crate::console::write_str("LPF task=");
+            crate::console::write_dec_u64(crate::scheduler::current_task_id());
+            crate::console::write_str(" ttbr0=0x");
+            crate::console::write_hex_u64(self.ttbr0 as u64);
+            crate::console::write_str(" pte=0x");
+            crate::console::write_hex_u64(mmu::debug_user_pte(self.ttbr0, page));
+            crate::console::write_str(" prot=0x");
+            crate::console::write_hex_u64(prot);
+            crate::console::write_str(" write=");
+            crate::console::write_dec_u64(if write { 1 } else { 0 });
+            crate::console::write_str("\r\n");
+        }
         if prot == 0 || (write && prot & mmu::PROT_WRITE == 0) {
             lazy_fail!(b"no-prot");
         }

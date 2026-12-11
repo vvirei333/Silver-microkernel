@@ -1001,6 +1001,51 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
             )
             .ok_or(EMFILE);
         }
+        // bionic's pthread_getattr_np reads field 28 (startstack) from
+        // /proc/self/stat to derive a thread's stack bounds. A missing file
+        // makes it abort, which is what killed ART's Thread::Init.
+        let stat = rest.and_then(|rest| {
+            let (pid, leaf) = rest.split_once('/')?;
+            let own = pid == "self"
+                || pid == "1"
+                || pid
+                    .parse::<u64>()
+                    .map(|id| {
+                        id == crate::scheduler::current_tgid()
+                            || id == crate::scheduler::current_task_id()
+                    })
+                    .unwrap_or(false);
+            (own && leaf == "stat").then_some(())
+        });
+        if stat.is_some() {
+            use core::fmt::Write;
+            let mut text = alloc::string::String::new();
+            let stack_top = crate::mmu::USER_STACK_VA + crate::mmu::USER_STACK_SIZE;
+            // Field 28 is startstack: pid comm state ppid pgrp session tty
+            // tpgid flags minflt cminflt majflt cmajflt utime stime cutime
+            // cstime priority nice num_threads itrealvalue starttime vsize
+            // rss rsslim startcode endcode startstack.
+            let _ = write!(
+                text,
+                "{} (app) R 0 0 0 0 0 0 0 0 0 0 0 0 0 0 20 0 1 0 0 0 0 0 0 0 {}",
+                crate::scheduler::current_tgid(),
+                stack_top,
+            );
+            let bytes = text.into_bytes();
+            let length = bytes.len();
+            return insert(
+                task,
+                Target::MemFd(Arc::new(Mutex::new(MemFdState {
+                    data: bytes,
+                    len: length,
+                    offset: 0,
+                    frames: None,
+                    maps: 0,
+                    seals: 0,
+                }))),
+            )
+            .ok_or(EMFILE);
+        }
     }
     // Synthetic procfs first: OpenRC reads a handful of /proc files.
     if let Some(node) = crate::procfs::lookup(&resolved) {
