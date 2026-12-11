@@ -379,7 +379,27 @@ pub(super) fn dragon_command(topic: Option<&str>) {
     let topic = topic.map(|word| word.trim_start_matches('-'));
     match topic {
         None | Some("status") => dragon_status(),
-        _ => syscall::print("usage: dragon status\r\n"),
+        Some("reclaim") => dragon_send(b"reclaim", "reclaim requested"),
+        Some("thaw") => dragon_send(b"thaw", "thaw requested"),
+        _ => syscall::print("usage: dragon status | reclaim | thaw\r\n"),
+    }
+}
+
+/// Commands go to the daemon's mailbox, so the shell never freezes a task
+/// behind the policy's back; `dragon` owns victim selection and the ledger of
+/// what it suspended.
+fn dragon_send(command: &[u8], confirmation: &str) {
+    let Some(id) = syscall::lookup("dragon") else {
+        syscall::print("dragon: daemon is not running (bg dragon)\r\n");
+        return;
+    };
+    let message = crate::ipc::Message::new(0, command);
+    if syscall::send(id, &message) {
+        syscall::print("dragon: ");
+        syscall::print(confirmation);
+        syscall::print("\r\n");
+    } else {
+        syscall::print("dragon: mailbox refused the command\r\n");
     }
 }
 
@@ -716,6 +736,10 @@ pub(super) fn program_name(program: u64) -> &'static str {
         syscall::PROGRAM_UTILS => "utils       ",
         syscall::PROGRAM_NET_DRIVER => "net_driver  ",
         syscall::PROGRAM_NET_SERVER => "net_server  ",
+        syscall::PROGRAM_ANDROID_INIT => "android_init",
+        syscall::PROGRAM_ANDROID_ECHO => "android_echo",
+        syscall::PROGRAM_ANDROID_PROBE => "android_probe",
+        syscall::PROGRAM_BINDERD => "binderd     ",
         syscall::PROGRAM_DRAGON => "dragon      ",
         syscall::PROGRAM_CHIMERA => "chimera     ",
         syscall::PROGRAM_DYNAMIC => "elf         ",
@@ -751,7 +775,8 @@ pub(super) fn grant_device_rights(cap_id: u64, task_id: u64, program: u64) {
         syscall::PROGRAM_NET_DRIVER | syscall::PROGRAM_NET_SERVER => syscall::CAP_MMIO,
         // Power daemons publish measurements and request charge rates; the
         // kernel accepts either only from a holder of global CAP_POWER.
-        syscall::PROGRAM_DRAGON | syscall::PROGRAM_CHIMERA => syscall::CAP_POWER,
+        syscall::PROGRAM_DRAGON => syscall::CAP_POWER | syscall::CAP_POLICY,
+        syscall::PROGRAM_CHIMERA => syscall::CAP_POWER,
         _ => return,
     };
     // Recipient must be the task ID: the CapId only names the shell's own entry
@@ -898,6 +923,16 @@ pub(super) fn reap_unreaped() {
 /// non-negative decimal integer." A decimal argument still selects the numeric
 /// form (programs like `howler` take an INTID); anything else is passed to the
 /// child as its argument string.
+/// `spawn`/`bg <program> [rest of line]`: everything after the program name is
+/// one argument string, so `bg utils seq 100000` reaches the utility intact.
+pub(super) fn spawn_command(command: &str, background: bool) {
+    let mut parts = command.splitn(3, char::is_whitespace);
+    let _verb = parts.next();
+    let program = parts.next();
+    let argument = parts.next().map(str::trim).filter(|s| !s.is_empty());
+    spawn_program(program, argument, background);
+}
+
 pub(super) fn spawn_program(program: Option<&str>, argument: Option<&str>, background: bool) {
     let Some(program) = program else {
         syscall::print(

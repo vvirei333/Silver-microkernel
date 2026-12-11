@@ -80,6 +80,8 @@ const SYS_POWER_REPORT: u64 = 121;
 const SYS_POWER_CHARGE: u64 = 122;
 const SYS_POWER_SUSPEND: u64 = 123;
 const SYS_PM_STATS: u64 = 124;
+const SYS_TASK_FREEZE_ID: u64 = 125;
+const SYS_TASK_THAW_ID: u64 = 126;
 const SYS_MMAP: u64 = 72;
 const SYS_MUNMAP: u64 = 73;
 const SYS_MOUNT: u64 = 80;
@@ -148,6 +150,7 @@ pub const CAP_WAIT: u32 = 1 << 1;
 /// Map a physical range the owner consented to share; region-scoped.
 pub const CAP_DMA_SHARE: u32 = 1 << 10;
 pub const CAP_FREEZE: u32 = 1 << 11;
+pub const CAP_POLICY: u32 = 1 << 12;
 pub const OPEN_READ: u64 = 0;
 pub const OPEN_WRITE: u64 = 1;
 pub const OPEN_APPEND: u64 = 2;
@@ -1017,6 +1020,15 @@ pub fn power_suspend(mode: u32) -> bool {
     unsafe { syscall1(SYS_POWER_SUSPEND, u64::from(mode)) == 0 }
 }
 
+/// Freeze any live task by id; requires global `CAP_POLICY`.
+pub fn freeze_id(task: u64) -> bool {
+    unsafe { syscall1(SYS_TASK_FREEZE_ID, task) == 0 }
+}
+
+pub fn thaw_id(task: u64) -> bool {
+    unsafe { syscall1(SYS_TASK_THAW_ID, task) == 0 }
+}
+
 pub fn pm_stats() -> Option<PmStats> {
     let mut stats = PmStats::default();
     match unsafe { syscall1(SYS_PM_STATS, &mut stats as *mut PmStats as u64) } {
@@ -1189,6 +1201,10 @@ pub fn fs_getcwd(buffer: &mut [u8]) -> Option<usize> {
         SYSCALL_ERROR => None,
         len => Some(len as usize),
     }
+}
+
+pub fn whoami() -> u64 {
+    unsafe { syscall0(SYS_WHOAMI) }
 }
 
 pub fn register(name: &str) -> bool {

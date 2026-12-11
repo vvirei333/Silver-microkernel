@@ -576,6 +576,7 @@ pub(super) fn initial_self_rights(program: u64) -> Option<u32> {
                 | capability::CAP_IRQ
                 | capability::CAP_FS_WRITE
                 | capability::CAP_POWER
+                | capability::CAP_POLICY
         }
         // Trusted filesystem stress helper (not an installed app bundle).
         user_program::BIGDIR | user_program::BIGFILE => capability::CAP_FS_WRITE,

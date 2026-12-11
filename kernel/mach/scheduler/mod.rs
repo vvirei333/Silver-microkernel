@@ -3605,7 +3605,10 @@ pub fn capability_task_id_with_rights(cap_id: capability::CapId, rights: u32) ->
 /// Global rights become the recipient's own self-capability; target-scoped
 /// rights stay bound to the original capability's target.
 pub fn grant_capability(cap_id: capability::CapId, recipient_task_id: u64, rights: u32) -> bool {
-    let known = capability::CAP_ALL | capability::CAP_MOUNT | capability::CAP_POWER;
+    let known = capability::CAP_ALL
+        | capability::CAP_MOUNT
+        | capability::CAP_POWER
+        | capability::CAP_POLICY;
     if rights == 0 || rights & !known != 0 {
         return false;
     }
