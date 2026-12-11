@@ -177,6 +177,8 @@ pub const SYS_UART_INFO: u64 = 111;
 /// Generic device port used by an EL0 server (attach/fetch/reply).
 pub const SYS_PORT_ATTACH: u64 = 112;
 pub const SYS_PORT_FETCH: u64 = 113;
+/// Like `SYS_PORT_FETCH`, but also writes the submitting task id to a pointer.
+pub const SYS_PORT_FETCH_ID: u64 = 127;
 pub const SYS_PORT_REPLY: u64 = 114;
 
 const ARGUMENT_LIMIT: usize = 192;
@@ -445,6 +447,7 @@ fn dispatch_for_personality(frame: &mut [u64; FRAME_QUADWORDS], number: u64) -> 
         SYS_UART_INFO => sys_uart_info(frame[0]),
         SYS_PORT_ATTACH => sys_port_attach(),
         SYS_PORT_FETCH => sys_port_fetch(frame[0], frame[1]),
+        SYS_PORT_FETCH_ID => sys_port_fetch_id(frame[0], frame[1], frame[2]),
         SYS_PORT_REPLY => sys_port_reply(frame[0], frame[1], frame[2]),
         SYS_PLATFORM_INFO => sys_platform_info(frame[0], frame[1]),
         SYS_TASK_LIST => sys_task_list(frame[0], frame[1]),
@@ -1713,10 +1716,32 @@ fn sys_port_fetch(ptr: u64, capacity: u64) -> u64 {
         return SYSCALL_ERROR;
     }
     let mut buffer = alloc::vec![0_u8; crate::port::MAX_BUFFER];
-    let Some((seq, len)) = crate::port::take_write(&mut buffer) else {
+    let Some((seq, _sender, len)) = crate::port::take_write(&mut buffer) else {
         return SYSCALL_ERROR;
     };
     if user_memory::copy_to_user(&buffer[..len], ptr).is_err() {
+        return SYSCALL_ERROR;
+    }
+    ((seq & 0xffff_ffff) << 32) | (len as u64 & 0xffff_ffff)
+}
+
+/// `SYS_PORT_FETCH_ID(buffer, capacity, sender_ptr)`: as `SYS_PORT_FETCH`, and
+/// also copies the submitting task id to `sender_ptr`.
+fn sys_port_fetch_id(ptr: u64, capacity: u64, sender_ptr: u64) -> u64 {
+    if !scheduler::current_task_has_rights(capability::CAP_CONSOLE_GRANT) {
+        return SYSCALL_ERROR;
+    }
+    let capacity = capacity as usize;
+    if capacity < crate::port::MAX_BUFFER || ptr == 0 || sender_ptr == 0 {
+        return SYSCALL_ERROR;
+    }
+    let mut buffer = alloc::vec![0_u8; crate::port::MAX_BUFFER];
+    let Some((seq, sender, len)) = crate::port::take_write(&mut buffer) else {
+        return SYSCALL_ERROR;
+    };
+    if user_memory::copy_to_user(&buffer[..len], ptr).is_err()
+        || user_memory::copy_to_user(&sender.to_le_bytes(), sender_ptr).is_err()
+    {
         return SYSCALL_ERROR;
     }
     ((seq & 0xffff_ffff) << 32) | (len as u64 & 0xffff_ffff)
