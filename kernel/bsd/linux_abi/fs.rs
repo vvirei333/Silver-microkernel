@@ -431,8 +431,8 @@ fn binder_fixup_reply(
     read_buffer: u64,
     read_size: usize,
 ) -> Option<(alloc::vec::Vec<u8>, usize, usize)> {
-    const BR_TRANSACTION: u32 = 0x4040_7202;
-    const BR_REPLY: u32 = 0x4040_7203;
+    const BR_TRANSACTION: u32 = 0x8040_7202;
+    const BR_REPLY: u32 = 0x8040_7203;
     let u32_at = |at: usize| u32::from_le_bytes(reply[at..at + 4].try_into().unwrap());
     let u64_at = |at: usize| u64::from_le_bytes(reply[at..at + 8].try_into().unwrap());
 
