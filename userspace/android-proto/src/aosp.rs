@@ -36,6 +36,9 @@ pub const MAX_SERVICES: usize = 16;
 
 /// `flat_binder_object` type for a remote handle.
 const FLAT_TYPE_HANDLE: u32 = crate::binder_uapi::FLAT_TYPE_HANDLE;
+/// `android::internal::Stability::Level::SYSTEM` (0b001100). A servicemanager
+/// reply must declare a known level; UNDECLARED (0) is rejected by libbinder.
+const STABILITY_SYSTEM: i32 = 0b001100;
 
 /// A service name, stored as UTF-16 to match the AOSP parcel exactly. The
 /// shim accepts ASCII service names, which is what AOSP and HALs use.
@@ -173,6 +176,10 @@ impl ServiceManager {
                 // AIDL replies start with an exception/status code (0 = ok).
                 writer.write_i32(0)?;
                 writer.write_object(handle)?;
+                // `Parcel::finishUnflattenBinder` reads the object's declared
+                // stability right after the flat object. 0 (UNDECLARED) is not
+                // a declared level and makes the read fail with BAD_TYPE.
+                writer.write_i32(STABILITY_SYSTEM)?;
                 Some(writer.len())
             }
             GET_SERVICE2 | CHECK_SERVICE2 => {
@@ -190,8 +197,10 @@ impl ServiceManager {
                 writer.write_i32(1)?; // kNonNullParcelableFlag (Service)
                 writer.write_i32(0)?; // union tag: serviceWithMetadata
                 writer.write_i32(1)?; // kNonNullParcelableFlag (variant)
-                writer.write_i32(32)?; // variant size: prefix(4) + binder(24) + bool(4)
+                // Variant size includes the prefix, binder, stability and bool.
+                writer.write_i32(36)?;
                 writer.write_object(handle)?;
+                writer.write_i32(STABILITY_SYSTEM)?; // stability after the object
                 writer.write_i32(0)?; // isLazyService = false
                 Some(writer.len())
             }
@@ -450,16 +459,17 @@ mod tests {
         }
         let mut reply = [0_u8; 64];
         let used = manager.transact(GET_SERVICE2, &payload, &mut reply).unwrap();
-        assert!(used >= 48);
+        assert!(used >= 52);
         assert_eq!(i32::from_le_bytes(reply[0..4].try_into().unwrap()), 0);
         // Service presence, union tag 0, variant presence, variant size.
         assert_eq!(i32::from_le_bytes(reply[4..8].try_into().unwrap()), 1);
         assert_eq!(i32::from_le_bytes(reply[8..12].try_into().unwrap()), 0);
         assert_eq!(i32::from_le_bytes(reply[12..16].try_into().unwrap()), 1);
-        assert_eq!(i32::from_le_bytes(reply[16..20].try_into().unwrap()), 32);
+        assert_eq!(i32::from_le_bytes(reply[16..20].try_into().unwrap()), 36);
         assert_eq!(u32::from_le_bytes(reply[20..24].try_into().unwrap()), FLAT_TYPE_HANDLE);
         assert_eq!(u64::from_le_bytes(reply[28..36].try_into().unwrap()), 7);
-        assert_eq!(i32::from_le_bytes(reply[44..48].try_into().unwrap()), 0);
+        assert_eq!(i32::from_le_bytes(reply[44..48].try_into().unwrap()), STABILITY_SYSTEM);
+        assert_eq!(i32::from_le_bytes(reply[48..52].try_into().unwrap()), 0);
     }
 
     #[test]
