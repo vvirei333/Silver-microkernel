@@ -29,6 +29,10 @@ pub const ANDROID_ECHO: u64 = 23;
 pub const ANDROID_PROBE: u64 = 24;
 /// EL0 binder broker: runs the uapi codec and the AOSP context manager.
 pub const BINDERD: u64 = 25;
+/// EL0 power/energy and memory-pressure policy daemon.
+pub const DRAGON: u64 = 26;
+/// EL0 battery chemistry, thermal model and charger relay.
+pub const CHIMERA: u64 = 27;
 
 /// Sentinel program ID for tasks spawned from a dynamically loaded ELF (the
 /// `run <path>` path). Distinct from `u64::MAX`, which marks kernel tasks.
@@ -63,6 +67,8 @@ static ANDROID_ECHO_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/andro
 static ANDROID_PROBE_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/android_probe.elf"));
 #[cfg(feature = "android-personality")]
 static BINDERD_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/binderd.elf"));
+static DRAGON_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dragon.elf"));
+static CHIMERA_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/chimera.elf"));
 static BIGDIR_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bigdir.elf"));
 static BIGFILE_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bigfile.elf"));
 
@@ -94,6 +100,8 @@ pub fn image(program: u64) -> Option<&'static [u8]> {
         ANDROID_PROBE => Some(ANDROID_PROBE_ELF),
         #[cfg(feature = "android-personality")]
         BINDERD => Some(BINDERD_ELF),
+        DRAGON => Some(DRAGON_ELF),
+        CHIMERA => Some(CHIMERA_ELF),
         BIGDIR => Some(BIGDIR_ELF),
         BIGFILE => Some(BIGFILE_ELF),
         _ => None,

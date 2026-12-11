@@ -141,6 +141,8 @@ fn main() {
         ("android_echo", "android_echo.elf"),
         ("android_probe", "android_probe.elf"),
         ("binderd", "binderd.elf"),
+        ("dragon", "dragon.elf"),
+        ("chimera", "chimera.elf"),
         ("silvershell", "silvershell.elf"),
         ("ls", "ls.elf"),
         ("cat", "cat.elf"),

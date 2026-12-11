@@ -25,12 +25,17 @@ pub const CAP_FS_WRITE: u32 = 1 << 9;
 /// `SYS_DMA_GRANT_SELF` inserts it with the owner's id and `(base, size)`;
 /// a generic `SYS_CAP_GRANT` cannot delegate it.
 pub const CAP_DMA_SHARE: u32 = 1 << 10;
+/// Authority over a target task's scheduling: `SYS_TASK_FREEZE` /
+/// `SYS_TASK_THAW` (Jetsam-style suspension). A frozen task keeps every
+/// resource; the right is deliberately separate from `CAP_KILL` so a memory
+/// policy daemon can suspend without being able to destroy.
+pub const CAP_FREEZE: u32 = 1 << 11;
 
 /// Rights that describe authority over a specific `target_task`. They are
 /// only meaningful together with a target and are checked with
 /// [`CapTable::has_target_rights`] / [`CapTable::grant`].
 pub const CAP_TARGET_BITS: u32 =
-    CAP_KILL | CAP_WAIT | CAP_CONSOLE_GRANT | CAP_RESUME | CAP_DMA_SHARE;
+    CAP_KILL | CAP_WAIT | CAP_CONSOLE_GRANT | CAP_RESUME | CAP_DMA_SHARE | CAP_FREEZE;
 
 /// Rights that describe a process-wide/system privilege of the holder. Such a
 /// right is held only by a self-capability (`target_task == own id`), never by
@@ -46,7 +51,8 @@ pub const CAP_ALL: u32 = CAP_KILL
     | CAP_IRQ
     | CAP_PCI
     | CAP_FS_WRITE
-    | CAP_DMA_SHARE;
+    | CAP_DMA_SHARE
+    | CAP_FREEZE;
 
 /// Upper bound on capability records in one task. Spawn handles alone need up
 /// to `MAX_TASKS` entries in a parent; repeated `SYS_CAP_GRANT` must not grow

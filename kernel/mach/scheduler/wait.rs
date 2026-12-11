@@ -225,6 +225,7 @@ pub fn kill_task(id: u64, signal: Option<u8>) -> bool {
     // last victim leave its CPU; a worker running on another CPU is kicked so
     // it can obey the Dead state instead of touching a dying space.
     wake_process_waiters(manager);
+    super::note_kill(victims.len());
     smp::ipi_reschedule_others();
     schedule_released();
     interrupts::restore_irq(saved_daif);

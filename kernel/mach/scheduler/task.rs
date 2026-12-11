@@ -19,6 +19,11 @@ pub enum TaskState {
     Blocked,
     BlockedUntil(u64),
     Stopped,
+    /// Suspended by memory/power policy (Jetsam-style). Unlike `Stopped`, which
+    /// is a console/debugger hand-off, `Frozen` is a policy decision: the task
+    /// keeps every resource but is never dispatched until thawed. `resume_state`
+    /// remembers what it was doing so a thaw is lossless.
+    Frozen,
     Dead,
     /// Terminated, executable resources already released; the small record
     /// survives only until a permitted wait consumes its exit status.
