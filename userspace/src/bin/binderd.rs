@@ -26,8 +26,8 @@ use android_proto::aosp::{
     CHECK_SERVICE2, GET_SERVICE, GET_SERVICE2,
 };
 use android_proto::binder_uapi::{
-    Command, ReadWriter, TransactionData, WriteCursor, BC_TRANSACTION, BR_REPLY,
-    BR_TRANSACTION_COMPLETE, FLAT_TYPE_BINDER,
+    Command, ReadWriter, TransactionData, WriteCursor, BC_REPLY, BC_TRANSACTION, BR_NOOP,
+    BR_REPLY, BR_TRANSACTION, BR_TRANSACTION_COMPLETE, FLAT_TYPE_BINDER, TF_ONE_WAY,
 };
 use android_proto::broker::{Broker, Handler};
 use android_proto::{Kind, Reassembler};
@@ -90,11 +90,14 @@ fn selftest(broker: &mut Broker) -> bool {
 }
 
 
-const MAX_LOCAL_NODES: usize = 16;
+const MAX_LOCAL_NODES: usize = 8;
 const LOCAL_NAME_UNITS: usize = 128;
-/// First broker handle used for nodes registered by real processes; the
-/// broker's own endpoints and 0 stay below it.
+/// First broker handle used for nodes registered by real processes.
 const FIRST_LOCAL_HANDLE: u32 = 0x4000_0000;
+const MAX_PENDING: usize = 8;
+const MAX_AWAIT: usize = 4;
+const QCAP: usize = 512;
+const QSLOTS: usize = 2;
 
 #[derive(Copy, Clone)]
 struct LocalNode {
@@ -116,9 +119,252 @@ const EMPTY_NODE: LocalNode = LocalNode {
     binder: 0,
 };
 
-/// Parses the AIDL context-manager payload: interface token and service name,
-/// optionally followed by the registered object. The stable-interface preamble
-/// (`SYST` magic at offset 8) is skipped exactly like the broker does.
+#[derive(Copy, Clone)]
+struct Queued {
+    used: bool,
+    task: u64,
+    len: usize,
+    bytes: [u8; QCAP],
+}
+
+const EMPTY_QUEUED: Queued = Queued {
+    used: false,
+    task: 0,
+    len: 0,
+    bytes: [0; QCAP],
+};
+
+#[derive(Copy, Clone)]
+struct Awaiting {
+    used: bool,
+    client: u64,
+    owner: u64,
+    handle: u32,
+}
+
+const EMPTY_AWAIT: Awaiting = Awaiting {
+    used: false,
+    client: 0,
+    owner: 0,
+    handle: 0,
+};
+
+/// Delivery state for real processes. A context-manager registration turns a
+/// local BBinder pointer into a broker handle; a transaction to that handle is
+/// forwarded to the owner's parked looper read, and its `BC_REPLY` is routed
+/// back to the client that is waiting.
+struct Router {
+    nodes: [LocalNode; MAX_LOCAL_NODES],
+    next_handle: u32,
+    /// `(task, seq)` of a looper read parked in the kernel.
+    pending: [(u64, u64); MAX_PENDING],
+    awaits: [Awaiting; MAX_AWAIT],
+    txq: [Queued; QSLOTS],
+    repq: [Queued; QSLOTS],
+}
+
+impl Router {
+    const fn new() -> Self {
+        Self {
+            nodes: [EMPTY_NODE; MAX_LOCAL_NODES],
+            next_handle: FIRST_LOCAL_HANDLE,
+            pending: [(0, 0); MAX_PENDING],
+            awaits: [EMPTY_AWAIT; MAX_AWAIT],
+            txq: [EMPTY_QUEUED; QSLOTS],
+            repq: [EMPTY_QUEUED; QSLOTS],
+        }
+    }
+
+    /// A blocking read arrived. Answer from a queue when something is already
+    /// waiting for this task, otherwise park the sequence.
+    fn on_empty_read(&mut self, task: u64, seq: u64) -> bool {
+        for queue in [&mut self.repq, &mut self.txq] {
+            if let Some(index) = queue.iter().position(|q| q.used && q.task == task) {
+                let len = queue[index].len;
+                queue[index].used = false;
+                let ok = {
+                    let bytes = &queue[index].bytes[..len];
+                    syscall::port_reply(seq, bytes)
+                };
+                return ok;
+            }
+        }
+        if let Some(slot) = self
+            .pending
+            .iter_mut()
+            .find(|slot| slot.0 == task || slot.0 == 0)
+        {
+            *slot = (task, seq);
+        }
+        true
+    }
+
+    fn deliver_tx(&mut self, task: u64, bytes: &[u8]) -> bool {
+        if let Some(slot) = self.pending.iter_mut().find(|slot| slot.0 == task) {
+            let seq = slot.1;
+            *slot = (0, 0);
+            return syscall::port_reply(seq, bytes);
+        }
+        queue_put(&mut self.txq, task, bytes)
+    }
+
+    fn deliver_reply(&mut self, task: u64, bytes: &[u8]) -> bool {
+        if let Some(slot) = self.pending.iter_mut().find(|slot| slot.0 == task) {
+            let seq = slot.1;
+            *slot = (0, 0);
+            return syscall::port_reply(seq, bytes);
+        }
+        queue_put(&mut self.repq, task, bytes)
+    }
+
+    fn serve_local(&mut self, seq: u64, sender: u64, data: &TransactionData, payload: &[u8]) -> bool {
+        let code = data.code;
+        let Some((name, object)) = parse_local(payload, code == ADD_SERVICE) else {
+            return false;
+        };
+        if code == ADD_SERVICE {
+            let Some((kind, binder, _cookie)) = object else {
+                return false;
+            };
+            if kind != FLAT_TYPE_BINDER || binder == 0 {
+                return false;
+            }
+            let Some(slot) = self.nodes.iter_mut().find(|node| !node.used) else {
+                return false;
+            };
+            let units = name.units();
+            let len = units.len().min(LOCAL_NAME_UNITS);
+            slot.used = true;
+            slot.units[..len].copy_from_slice(&units[..len]);
+            slot.len = len;
+            slot.handle = self.next_handle;
+            slot.owner = sender;
+            slot.binder = binder;
+            self.next_handle = self.next_handle.wrapping_add(1).max(FIRST_LOCAL_HANDLE);
+            let status = 0_i32.to_le_bytes();
+            return reply_pair(seq, code, &status);
+        }
+        if matches!(
+            code,
+            GET_SERVICE | CHECK_SERVICE | GET_SERVICE2 | CHECK_SERVICE2
+        ) {
+            let units = name.units();
+            let Some(node) = self.nodes.iter().find(|node| {
+                node.used && node.len == units.len() && node.units[..node.len] == *units
+            }) else {
+                return false;
+            };
+            let handle = node.handle;
+            let mut payload = [0_u8; 64];
+            let Some(len) = write_service_reply(code, Some(handle), &mut payload) else {
+                return false;
+            };
+            return reply_pair(seq, code, &payload[..len]);
+        }
+        false
+    }
+
+    fn on_transaction(
+        &mut self,
+        seq: u64,
+        sender: u64,
+        data: &TransactionData,
+        payload: &[u8],
+        offsets: &[u8],
+    ) -> bool {
+        let Some(node) = self
+            .nodes
+            .iter()
+            .find(|node| node.used && node.handle == data.target as u32)
+        else {
+            return false;
+        };
+        let owner = node.owner;
+        let binder = node.binder;
+        let mut out = [0_u8; QCAP];
+        let Some(len) = build_transaction(data, payload, offsets, binder, &mut out) else {
+            return false;
+        };
+        if !reply_status(seq, BR_TRANSACTION_COMPLETE) {
+            return false;
+        }
+        if data.flags & TF_ONE_WAY == 0 {
+            if let Some(slot) = self.awaits.iter_mut().find(|slot| !slot.used) {
+                slot.used = true;
+                slot.client = sender;
+                slot.owner = owner;
+                slot.handle = data.target as u32;
+            }
+        }
+        self.deliver_tx(owner, &out[..len]);
+        true
+    }
+
+    fn on_reply(
+        &mut self,
+        seq: u64,
+        sender: u64,
+        data: &TransactionData,
+        payload: &[u8],
+        offsets: &[u8],
+    ) -> bool {
+        let Some(index) = self.awaits.iter().position(|slot| slot.used && slot.owner == sender)
+        else {
+            return false;
+        };
+        let client = self.awaits[index].client;
+        self.awaits[index].used = false;
+        let mut out = [0_u8; QCAP];
+        let Some(len) = build_reply(data, payload, offsets, &mut out) else {
+            return false;
+        };
+        let _ = reply_status(seq, BR_NOOP);
+        self.deliver_reply(client, &out[..len]);
+        true
+    }
+
+    fn dispatch(&mut self, seq: u64, sender: u64, bytes: &[u8]) -> bool {
+        let mut cursor = WriteCursor::new(bytes);
+        let Some(command) = cursor.next().ok().flatten() else {
+            return false;
+        };
+        if cursor.next().ok().flatten().is_some() {
+            return false;
+        }
+        let Command::Transaction {
+            command,
+            data,
+            payload,
+            offsets,
+        } = command
+        else {
+            return false;
+        };
+        if command == BC_TRANSACTION {
+            if data.target == 0 {
+                return self.serve_local(seq, sender, &data, payload);
+            }
+            return self.on_transaction(seq, sender, &data, payload, offsets);
+        }
+        if command == BC_REPLY {
+            return self.on_reply(seq, sender, &data, payload, offsets);
+        }
+        false
+    }
+}
+
+fn queue_put(queue: &mut [Queued; QSLOTS], task: u64, bytes: &[u8]) -> bool {
+    let len = bytes.len().min(QCAP);
+    let Some(slot) = queue.iter_mut().find(|slot| !slot.used || slot.task == task) else {
+        return false;
+    };
+    slot.used = true;
+    slot.task = task;
+    slot.len = len;
+    slot.bytes[..len].copy_from_slice(&bytes[..len]);
+    true
+}
+
 fn parse_local(payload: &[u8], want_object: bool) -> Option<(Name, Option<(u32, u64, u64)>)> {
     let offset = if payload.len() >= 12 && &payload[8..12] == b"SYST" {
         12
@@ -158,66 +404,46 @@ fn reply_pair(seq: u64, code: u32, payload: &[u8]) -> bool {
     syscall::port_reply(seq, &out[..len])
 }
 
-/// Answers addService/getService for binders owned by real processes. Returns
-/// false when the request is not ours, so the broker handles it unchanged.
-fn serve_local(
-    nodes: &mut [LocalNode; MAX_LOCAL_NODES],
-    next_handle: &mut u32,
-    seq: u64,
-    sender: u64,
-    bytes: &[u8],
-) -> bool {
-    let mut cursor = WriteCursor::new(bytes);
-    let Some(Command::Transaction { data, payload, .. }) = cursor.next().ok().flatten() else {
-        return false;
-    };
-    if cursor.next().ok().flatten().is_some() || data.target != 0 {
-        return false;
-    }
-    let code = data.code;
-    let Some((name, object)) = parse_local(payload, code == ADD_SERVICE) else {
-        return false;
-    };
-    if code == ADD_SERVICE {
-        let Some((kind, binder, _cookie)) = object else {
-            return false;
-        };
-        if kind != FLAT_TYPE_BINDER || binder == 0 {
+fn reply_status(seq: u64, status: u32) -> bool {
+    let mut out = [0_u8; 8];
+    let len = {
+        let mut writer = ReadWriter::new(&mut out);
+        if writer.status(status).is_err() {
             return false;
         }
-        let Some(slot) = nodes.iter_mut().find(|node| !node.used) else {
-            return false;
-        };
-        let units = name.units();
-        let len = units.len().min(LOCAL_NAME_UNITS);
-        slot.used = true;
-        slot.units[..len].copy_from_slice(&units[..len]);
-        slot.len = len;
-        slot.handle = *next_handle;
-        slot.owner = sender;
-        slot.binder = binder;
-        *next_handle = next_handle.wrapping_add(1).max(FIRST_LOCAL_HANDLE);
-        let status = 0_i32.to_le_bytes();
-        return reply_pair(seq, code, &status);
-    }
-    if matches!(
-        code,
-        GET_SERVICE | CHECK_SERVICE | GET_SERVICE2 | CHECK_SERVICE2
-    ) {
-        let units = name.units();
-        let Some(node) = nodes.iter().find(|node| {
-            node.used && node.len == units.len() && node.units[..node.len] == *units
-        }) else {
-            return false;
-        };
-        let handle = node.handle;
-        let mut payload = [0_u8; 64];
-        let Some(len) = write_service_reply(code, Some(handle), &mut payload) else {
-            return false;
-        };
-        return reply_pair(seq, code, &payload[..len]);
-    }
-    false
+        writer.len()
+    };
+    syscall::port_reply(seq, &out[..len])
+}
+
+fn build_transaction(
+    data: &TransactionData,
+    payload: &[u8],
+    offsets: &[u8],
+    cookie: u64,
+    out: &mut [u8],
+) -> Option<usize> {
+    let mut delivered = *data;
+    delivered.target = 0;
+    delivered.cookie = cookie;
+    let mut writer = ReadWriter::new(out);
+    writer
+        .transaction(BR_TRANSACTION, delivered, payload, offsets)
+        .ok()?;
+    Some(writer.len())
+}
+
+fn build_reply(
+    data: &TransactionData,
+    payload: &[u8],
+    offsets: &[u8],
+    out: &mut [u8],
+) -> Option<usize> {
+    let mut reply = *data;
+    reply.target = 0;
+    let mut writer = ReadWriter::new(out);
+    writer.transaction(BR_REPLY, reply, payload, offsets).ok()?;
+    Some(writer.len())
 }
 
 #[no_mangle]
@@ -255,31 +481,16 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
     // libbinder spin); a later transaction completes it. The kernel abandons a
     // parked sequence after its wait timeout, and the entry is replaced on the
     // next fetch from the same task.
-    const MAX_PENDING: usize = 16;
-    let mut pending: [(u64, u64); MAX_PENDING] = [(0, 0); MAX_PENDING];
-    let mut nodes = [EMPTY_NODE; MAX_LOCAL_NODES];
-    let mut next_handle = FIRST_LOCAL_HANDLE;
+    let mut router = Router::new();
     loop {
         if port_attached {
             let mut sender = 0_u64;
             if let Some((seq, length)) = syscall::port_fetch_id(&mut port_request, &mut sender) {
                 if length == 0 {
-                    if let Some(slot) = pending
-                        .iter_mut()
-                        .find(|slot| slot.0 == sender || slot.0 == 0)
-                    {
-                        *slot = (sender, seq);
-                    }
+                    let _ = router.on_empty_read(sender, seq);
                     continue;
                 }
-                // A non-empty write means the task is active again; any parked
-                // read of its own is stale.
-                for slot in pending.iter_mut() {
-                    if slot.0 == sender {
-                        *slot = (0, 0);
-                    }
-                }
-                if serve_local(&mut nodes, &mut next_handle, seq, sender, &port_request[..length]) {
+                if router.dispatch(seq, sender, &port_request[..length]) {
                     continue;
                 }
                 let mut read = [0_u8; android_proto::MAX_PAYLOAD];

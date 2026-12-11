@@ -203,6 +203,7 @@ void _start(void) {
     }
 
     /* 4. addService with a local node, then getService returns a handle. */
+    unsigned long node_handle = 0;
     if (ok) {
         unsigned char np[192];
         unsigned nlen = string16(np, 0, "android.os.IServiceManager");
@@ -241,10 +242,51 @@ void _start(void) {
         for (unsigned i = 0; i < glen; i++) gw[68 + i] = gp[i];
         used = transact(fd, 0, gw, 68 + glen, read, sizeof(read));
         num("node getService reply: ", used);
-        unsigned long node_handle = get64(read, 84);
+        node_handle = get64(read, 84);
         num("  node handle: ", node_handle);
         ok = ok && used >= 72 && get32(read, 72) == 0
              && get32(read, 76) == 0x73682a85u && node_handle >= 0x40000000UL;
+    }
+
+    /* 5. sync transaction to the node, then reply routing. */
+    if (ok) {
+        unsigned char sw[256];
+        put32(sw, 0, 0x40406300);
+        unsigned char *st = sw + 4;
+        for (unsigned i = 0; i < 64; i++) st[i] = 0;
+        put64(st, 0, node_handle);
+        put32(st, 16, 42);
+        put32(st, 20, 0);
+        put64(st, 32, 4);
+        put64(st, 48, (unsigned long)(sw + 68));
+        put32(sw, 68, 0xdeadbeef);
+        unsigned char dummy[4];
+        used = transact(fd, 0, sw, 72, read, sizeof(read));
+        num("node txn complete: ", used);
+        ok = used >= 4 && get32(read, 0) == 0x7206;
+
+        used = transact(fd, 0, dummy, 0, read, sizeof(read));
+        num("owner BR_TRANSACTION: ", used);
+        ok = ok && used >= 68 && get32(read, 0) == 0x80407202
+             && get64(read, 12) == 0x12345678UL && get32(read, 20) == 42
+             && get32(read, 72) == 0xdeadbeef;
+
+        unsigned char rw[256];
+        put32(rw, 0, 0x40406301); /* BC_REPLY */
+        unsigned char *rt = rw + 4;
+        for (unsigned i = 0; i < 64; i++) rt[i] = 0;
+        put64(rt, 0, 0);
+        put32(rt, 16, 42);
+        put64(rt, 32, 4);
+        put64(rt, 48, (unsigned long)(rw + 68));
+        put32(rw, 68, 0xcafef00d);
+        used = transact(fd, 0, rw, 72, read, sizeof(read));
+        num("reply ack: ", used);
+
+        used = transact(fd, 0, dummy, 0, read, sizeof(read));
+        num("client BR_REPLY: ", used);
+        ok = ok && used >= 68 && get32(read, 0) == 0x80407203
+             && get32(read, 72) == 0xcafef00d;
     }
 
     if (ok) { put("BINDER BRIDGE PASS\n", 20); sys3(93, 0, 0, 0); }
