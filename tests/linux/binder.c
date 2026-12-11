@@ -149,7 +149,7 @@ void _start(void) {
     used = transact(fd, 0, txn_write, 68 + parcel_len, read, sizeof(read));
     num("getService reply: ", used);
 
-    int ok = version == 8 && used >= 80;
+    int ok = version == 8 && used >= 72;
     if (ok) {
         unsigned complete = get32(read, 0);
         unsigned reply_cmd = get32(read, 4);
@@ -158,7 +158,47 @@ void _start(void) {
         /* AIDL reply: NO_EXCEPTION status, then flat_binder_object. */
         unsigned long handle = get64(read, 84);
         num("  handle: ", handle);
-        ok = complete == 0x7206 && reply_cmd == 0x40407203 && handle == 1;
+        ok = complete == 0x7206 && reply_cmd == 0x80407203 && handle == 1;
+    }
+
+    /* 3. listServices (AIDL code 6) with the stable interface-token preamble.
+     *    The reply carries status=0, count=1 and "android.echo". */
+    if (ok) {
+        unsigned char lp[192];
+        unsigned plen = 0;
+        unsigned pre[3] = { 0x80000000u, 0xffffffffu, 0x53595354u };
+        for (unsigned i = 0; i < 3; i++) {
+            lp[plen + 0] = pre[i] & 0xff;
+            lp[plen + 1] = (pre[i] >> 8) & 0xff;
+            lp[plen + 2] = (pre[i] >> 16) & 0xff;
+            lp[plen + 3] = (pre[i] >> 24) & 0xff;
+            plen += 4;
+        }
+        plen = string16(lp, plen, "android.os.IServiceManager");
+        put32(lp, plen, 0); /* dumpPriority */
+        plen += 4;
+
+        unsigned char lw[320];
+        put32(lw, 0, 0x40406300);
+        unsigned char *lt = lw + 4;
+        for (unsigned i = 0; i < 64; i++) lt[i] = 0;
+        put64(lt, 0, 0);
+        put32(lt, 16, 6); /* LIST_SERVICES */
+        put32(lt, 20, 0x10);
+        put64(lt, 32, plen);
+        put64(lt, 48, (unsigned long)(lw + 68));
+        for (unsigned i = 0; i < plen; i++) lw[68 + i] = lp[i];
+        used = transact(fd, 0, lw, 68 + plen, read, sizeof(read));
+        num("list reply: ", used);
+        if (used >= 72) {
+            unsigned status = get32(read, 72);
+            unsigned count = get32(read, 76);
+            num("  status: ", status);
+            num("  count: ", count);
+            ok = status == 0 && count == 1;
+        } else {
+            ok = 0;
+        }
     }
 
     if (ok) { put("BINDER BRIDGE PASS\n", 20); sys3(93, 0, 0, 0); }
