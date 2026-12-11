@@ -29,6 +29,36 @@
 > space being freed. Keep kill/reap-under-load and physical SMP in the
 > unproven column.
 
+## 2026-12-11 — DT-driven SMP in the Gunyah VM profile
+
+The `gunyah-vm` identity profile now runs more than one vCPU. The kernel reads
+the enabled CPU nodes from the live FDT (`smp::set_possible_cpus`) and
+`boot_secondary_cpus` powers each one through the same PSCI `CPU_ON` trampoline
+used on QEMU; `crosvm run --cpus N` decides N. No platform constant or build
+switch selects the count.
+
+Two fixes were required:
+
+- **Boot-CPU cache record.** The identity profile skips `mmu::init` (and thus
+  `cache::init_boot`), so CPU0 had no read-back `SCTLR_EL1` entry and the cache
+  self-test reported `bad cpu=0 sctlr=0`. `cache::record_boot_current` publishes
+  the hand-off value without the boot CPU's set/way invalidation, which would
+  otherwise touch the shared host window.
+- **`find_next_task` / freeze interaction.** `TaskState::Frozen` is never
+  `Ready`, so ready-queue and full-scan picks skip it; a frozen task that
+  blocks records `resume_state` instead of leaving the freeze.
+
+Observed on the Lenovo Y700 Gunyah VM with `--cpus 2`:
+`SMP: fdt cpus=2`, `CPU_ON cpu=1 -> 0`, `cache PASS (2 CPU(s) C=1 I=1)`,
+work stealing active (`steal>0`), and `ANDROID: SMOKE PASS`. One early run
+reported a scheduling-invariant failure at `SCHEDULER START`; the run was not
+reproducible in seven subsequent boots and the diagnostic now prints the
+offending CPU/index/task/owner if it recurs. The race is tracked as open, not
+declared fixed.
+
+`run-interactive.sh` defaults to `CPUS=2` and forces `1` when crosvm's gdb stub
+is requested (the stub supports a single vCPU).
+
 ## 2026-11-05 — FIFO ready queues and per-CPU stall watchdog
 
 Two scheduler/SMP packages landed in `35c44b4`, on top of the reservation fix

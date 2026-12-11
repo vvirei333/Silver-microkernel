@@ -185,6 +185,17 @@ pub fn init_boot() -> bool {
     caches_on(after)
 }
 
+/// Identity-profile boot entry. The `gunyah-vm` profile runs from the boot
+/// stub's identity map and deliberately skips `mmu::init`, so the boot CPU
+/// never runs [`init_boot`] (whose set/way invalidation would also discard the
+/// shared host window). Caches are already on at hand-off; publish the
+/// read-back value so the SMP self-test can compare every CPU like any other.
+pub fn record_boot_current() -> bool {
+    let value = read_sctlr();
+    record(0, value);
+    caches_on(value)
+}
+
 /// Application-CPU entry. Must be the first Rust-side action an AP takes: it
 /// makes the AP's memory attributes match the boot CPU's before the AP touches
 /// any shared kernel state. Touching a cacheable object from a PE that still
@@ -227,6 +238,11 @@ pub fn run_cache_selftest() -> bool {
         online += 1;
         if !caches_on(recorded(cpu)) {
             all = false;
+            crate::console::write_str("SMP SELFTEST: cache bad cpu=");
+            crate::console::write_dec_u64(cpu as u64);
+            crate::console::write_str(" sctlr=0x");
+            crate::console::write_hex_u64(recorded(cpu));
+            crate::console::write_str("\r\n");
         }
     }
     if all {

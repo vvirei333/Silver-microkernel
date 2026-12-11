@@ -111,6 +111,31 @@ pub const SYS_SPAWN_LINUX_PATH: u64 = 98;
 /// extra argv entries (NUL-separated) so tools such as `service list` receive
 /// their subcommand instead of only argv[0].
 pub const SYS_SPAWN_LINUX_ARGS: u64 = 116;
+/// `task_freeze(cap)`: Jetsam-style suspension of a target task. Requires
+/// `CAP_FREEZE` on the capability. Idempotent.
+pub const SYS_TASK_FREEZE: u64 = 117;
+/// `task_thaw(cap)`: reverses `SYS_TASK_FREEZE`, restoring the exact prior
+/// scheduling state (ready, blocked, or a still-future sleep deadline).
+pub const SYS_TASK_THAW: u64 = 118;
+/// `power_state()`: current power state (0 active, 1 idle, 2 standby).
+pub const SYS_POWER_STATE: u64 = 119;
+/// `power_info(buffer)`: copies a `PowerInfo` snapshot (battery, charger,
+/// thermal, charge policy, memory pressure) to EL0. Read-only; any task.
+pub const SYS_POWER_INFO: u64 = 120;
+/// `power_report(buffer)`: charger/battery driver publishes measurements.
+/// Requires global `CAP_POWER`; the kernel stores them, `dragon` interprets.
+pub const SYS_POWER_REPORT: u64 = 121;
+/// `power_charge(mode)`: request off/trickle/slow/normal/fast. Requires
+/// `CAP_POWER`; returns the effective clamped mode. The kernel records the
+/// policy ceiling, the charger driver enforces the hardware limit.
+pub const SYS_POWER_CHARGE: u64 = 122;
+/// `power_suspend(mode)`: 0 = shallow standby (park APs, WFI), 1 = deep PSCI
+/// `SYSTEM_SUSPEND` (reserved until the resume vector exists). Requires
+/// `CAP_POWER`.
+pub const SYS_POWER_SUSPEND: u64 = 123;
+/// `pm_stats(buffer)`: process-lifecycle event counters since boot
+/// (`froze`/`thawed`/`killed`). Read-only; `dragon status` uses it.
+pub const SYS_PM_STATS: u64 = 124;
 pub const SYS_MMAP: u64 = 72;
 pub const SYS_MUNMAP: u64 = 73;
 pub const SYS_MOUNT: u64 = 80;
@@ -217,6 +242,15 @@ struct MemoryInfoV2 {
     dma_pages: u64,
     capabilities: u64,
     open_files: u64,
+}
+
+/// `SYS_PM_STATS`: monotonic process-lifecycle event counters. Live state is
+/// read from `SYS_TASK_LIST`; these say how often policy acted since boot.
+#[repr(C)]
+struct PmStats {
+    freeze_events: u64,
+    thaw_events: u64,
+    kill_events: u64,
 }
 
 #[repr(C)]
@@ -455,6 +489,32 @@ fn dispatch_for_personality(frame: &mut [u64; FRAME_QUADWORDS], number: u64) -> 
                 SYSCALL_ERROR
             }
         }
+        SYS_TASK_FREEZE => {
+            if scheduler::capability_task_id_with_rights(frame[0], capability::CAP_FREEZE)
+                .map(scheduler::freeze_task)
+                .unwrap_or(false)
+            {
+                0
+            } else {
+                SYSCALL_ERROR
+            }
+        }
+        SYS_TASK_THAW => {
+            if scheduler::capability_task_id_with_rights(frame[0], capability::CAP_FREEZE)
+                .map(scheduler::thaw_task)
+                .unwrap_or(false)
+            {
+                0
+            } else {
+                SYSCALL_ERROR
+            }
+        }
+        SYS_POWER_STATE => u64::from(crate::pm::state()),
+        SYS_POWER_INFO => sys_power_info(frame[0]),
+        SYS_POWER_REPORT => sys_power_report(frame[0]),
+        SYS_POWER_CHARGE => sys_power_charge(frame[0]),
+        SYS_POWER_SUSPEND => sys_power_suspend(frame[0]),
+        SYS_PM_STATS => sys_pm_stats(frame[0]),
         SYS_FS_OPEN => sys_fs_open(frame[0], frame[1]),
         SYS_FS_READ => sys_fs_read(frame[0], frame[1], frame[2]),
         SYS_FS_WRITE => sys_fs_write(frame[0], frame[1], frame[2]),
@@ -927,6 +987,87 @@ fn sys_power_off() -> u64 {
     }
     console::write_str("POWER OFF: PSCI SYSTEM_OFF\r\n");
     crate::power::system_off()
+}
+
+/// Copies the process-lifecycle event counters. Same shape as `PowerInfo`: a
+/// plain struct copy, no policy in the kernel.
+fn sys_pm_stats(stats_ptr: u64) -> u64 {
+    let (freeze_events, thaw_events, kill_events) = scheduler::pm_stats();
+    let stats = PmStats {
+        freeze_events,
+        thaw_events,
+        kill_events,
+    };
+    let bytes = unsafe {
+        core::slice::from_raw_parts(
+            (&stats as *const PmStats).cast::<u8>(),
+            core::mem::size_of::<PmStats>(),
+        )
+    };
+    if user_memory::copy_to_user(bytes, stats_ptr).is_err() {
+        SYSCALL_ERROR
+    } else {
+        0
+    }
+}
+
+/// Copies the kernel's power snapshot to EL0. Read-only and harmless, so any
+/// task may ask (`dragon` and the shell both do).
+fn sys_power_info(info_ptr: u64) -> u64 {
+    let info = crate::pm::info(crate::frame_allocator::pressure_level() as u32);
+    let bytes = unsafe {
+        core::slice::from_raw_parts(
+            (&info as *const crate::pm::PowerInfo).cast::<u8>(),
+            core::mem::size_of::<crate::pm::PowerInfo>(),
+        )
+    };
+    if user_memory::copy_to_user(bytes, info_ptr).is_err() {
+        SYSCALL_ERROR
+    } else {
+        0
+    }
+}
+
+/// Stores a charger/battery measurement. Only a task holding the global
+/// `CAP_POWER` right may report; the kernel validates ranges and never touches
+/// the hardware itself.
+fn sys_power_report(report_ptr: u64) -> u64 {
+    if !scheduler::current_task_has_rights(capability::CAP_POWER) {
+        return SYSCALL_ERROR;
+    }
+    let mut report = crate::pm::PowerReport::default();
+    let bytes = unsafe {
+        core::slice::from_raw_parts_mut(
+            (&mut report as *mut crate::pm::PowerReport).cast::<u8>(),
+            core::mem::size_of::<crate::pm::PowerReport>(),
+        )
+    };
+    if user_memory::copy_from_user(report_ptr, bytes).is_err() {
+        return SYSCALL_ERROR;
+    }
+    crate::pm::store_report(report);
+    0
+}
+
+/// Records the requested charge rate; returns the effective clamped mode.
+fn sys_power_charge(mode: u64) -> u64 {
+    if !scheduler::current_task_has_rights(capability::CAP_POWER) {
+        return SYSCALL_ERROR;
+    }
+    u64::from(crate::pm::set_charge_mode(mode as u32))
+}
+
+/// Power-state transitions. Shallow standby is implemented (park peers, WFI);
+/// deep `SYSTEM_SUSPEND` stays closed until the kernel has a resume vector, so
+/// a policy daemon cannot ask firmware to resume at address zero.
+fn sys_power_suspend(mode: u64) -> u64 {
+    if !scheduler::current_task_has_rights(capability::CAP_POWER) {
+        return SYSCALL_ERROR;
+    }
+    match mode {
+        0 => crate::pm::standby_shallow(),
+        _ => SYSCALL_ERROR,
+    }
 }
 
 /// Resets the machine through PSCI `SYSTEM_RESET`; same capability and conduit

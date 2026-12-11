@@ -53,6 +53,11 @@ const COMMANDS: &[&str] = &[
     "secprobe",
     "fg",
     "kill",
+    "freeze",
+    "thaw",
+    "power",
+    "dragon",
+    "chimera",
     "wait",
     "svc",
     "poweroff",
@@ -182,6 +187,11 @@ pub fn execute(command: &str) {
             syscall::print("  fg <cap>   Resume a task in the foreground\r\n");
             syscall::print("  Ctrl-Z     Stop the foreground task and return to shell\r\n");
             syscall::print("  kill <cap> Kill a task\r\n");
+            syscall::print("  freeze <cap> Suspend a task (keeps all resources, Jetsam-style)\r\n");
+            syscall::print("  thaw <cap>   Resume a frozen task where it left off\r\n");
+            syscall::print("  power      Power state, battery, charger and charge mode\r\n");
+            syscall::print("  dragon status  RAM, task states and freeze/thaw/kill totals\r\n");
+            syscall::print("  chimera battlevel  Battery percentage from the power daemon\r\n");
             syscall::print("  wait <cap> Wait for a task and print its exit status\r\n");
             syscall::print("  svc [ | restart <name>]\r\n");
             syscall::print("             Service status; restart a supervised service (scout,\r\n");
@@ -244,6 +254,11 @@ pub fn execute(command: &str) {
         Some("secprobe") => secprobe_command(words.next()),
         Some("fg") => foreground_task(words.next()),
         Some("kill") => kill_task(words.next()),
+        Some("freeze") => freeze_command(words.next(), false),
+        Some("thaw") => freeze_command(words.next(), true),
+        Some("power") => power_command(),
+        Some("dragon") => dragon_command(words.next()),
+        Some("chimera") => chimera_command(words.next()),
         Some("wait") => wait_task(words.next()),
         Some("svc") => svc_command(words.next(), words.next()),
         Some("poweroff") => syscall::power_off(),

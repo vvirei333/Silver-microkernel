@@ -25,6 +25,10 @@ const PSCI_SYSTEM_OFF: u64 = 0x8400_0008;
 const PSCI_SYSTEM_RESET: u64 = 0x8400_0009;
 /// PSCI `CPU_ON` (64-bit), arguments: target MPIDR, entry, context id.
 pub(crate) const PSCI_CPU_ON: u64 = 0xC400_0003;
+/// PSCI `SYSTEM_SUSPEND` (1.0+, 64-bit), arguments: entry, context id.
+/// A successful call does not return at the call site: firmware resumes at the
+/// entry point with the context id. The kernel does not use it implicitly.
+const PSCI_SYSTEM_SUSPEND: u64 = 0xC400_000E;
 
 const CONDUIT_UNKNOWN: u8 = 0;
 const CONDUIT_HVC: u8 = 1;
@@ -103,6 +107,14 @@ pub(crate) fn call(function: u64, a1: u64, a2: u64, a3: u64) -> u64 {
 pub fn system_off() -> ! {
     let _ = call(PSCI_SYSTEM_OFF, 0, 0, 0);
     crate::exceptions::silver_handle_exception(10, 0, 0, 0)
+}
+
+/// Enters deep system suspend through PSCI. Returns the firmware status: on
+/// success the machine resumes at `entry` with `context_id`, so this call
+/// never returns normally. The caller (EL0 policy via `SYS_POWER_SUSPEND`)
+/// owns the save/restore contract; the kernel only issues the call.
+pub fn system_suspend(entry: u64, context_id: u64) -> u64 {
+    call(PSCI_SYSTEM_SUSPEND, entry, context_id, 0)
 }
 
 /// Resets the machine through PSCI.
