@@ -24,11 +24,7 @@ pub extern "C" fn silver_handle_task_fault(esr: u64, elr: u64, far: u64) -> ! {
         // Fault forensics: the mmap region around FAR and the dying task's
         // last syscalls. Both are read-only ring/region walks, no allocation.
         scheduler::debug_fault_region(far as usize);
-        #[cfg(feature = "linux-abi")]
-        scheduler::debug_task_trace(task_id, 10);
-        scheduler::debug_lazy_fail(task_id, 6);
-        crate::mmu::debug_mmu_fail(6);
-        scheduler::dump_switch_trace();
+        scheduler::debug_pc_region(elr as usize);
     }
     // The task touched something it must not (unmapped VA, privileged MSR,
     // EL1-only MMIO...). The kernel survives; the guilty task does not.
@@ -69,6 +65,36 @@ fn fault_ring_record(esr: u64, elr: u64, far: u64) {
     unsafe {
         let ring = core::ptr::addr_of_mut!(FAULT_RING);
         (*ring)[index % FAULT_RING_LEN] = [task, esr, elr, far, coverage.0, coverage.1];
+    }
+}
+
+/// Walks the EL0 frame-pointer chain and prints each return address with its
+/// library/offset. Called only on the final kill path, where the process can
+/// no longer run a debuggerd.
+#[cfg(feature = "linux-abi")]
+fn dump_user_backtrace(frame: *const u64) {
+    let mut fp = unsafe { *frame.add(29) };
+    let mut pc = unsafe { *frame.add(30) };
+    for depth in 0..6 {
+        crate::console::write_str("  bt");
+        crate::console::write_dec_u64(depth as u64);
+        crate::console::write_str(" pc=0x");
+        crate::console::write_hex_u64(pc);
+        crate::scheduler::debug_pc_region(pc as usize);
+        if fp == 0 || fp % 8 != 0 {
+            break;
+        }
+        let mut pair = [0_u8; 16];
+        if crate::user_memory::copy_from_user(fp, &mut pair).is_err() {
+            break;
+        }
+        let next = u64::from_le_bytes(pair[..8].try_into().unwrap());
+        let lr = u64::from_le_bytes(pair[8..].try_into().unwrap());
+        if next <= fp {
+            break;
+        }
+        fp = next;
+        pc = lr;
     }
 }
 
@@ -121,6 +147,7 @@ pub extern "C" fn silver_handle_user_fault(_frame: *mut u64, esr: u64, elr: u64,
     let class = (esr >> 26) & 0x3f;
     if class != 0x24 && class != 0x20 {
         dump_user_frame(_frame, esr, elr, far);
+        dump_user_backtrace(_frame);
         silver_handle_task_fault(esr, elr, far);
     }
     // A fault that repeats at the same address is a handler bug or a PTE
@@ -178,6 +205,7 @@ pub extern "C" fn silver_handle_user_fault(_frame: *mut u64, esr: u64, elr: u64,
         0
     } else {
         dump_user_frame(_frame, esr, elr, far);
+        dump_user_backtrace(_frame);
         #[cfg(feature = "gdb-stub")]
         crate::gdb::serve(_frame, esr, elr, far);
         silver_handle_task_fault(esr, elr, far)
