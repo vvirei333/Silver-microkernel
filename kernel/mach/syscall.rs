@@ -977,7 +977,7 @@ fn spawn_linux_argv(path_ptr: u64, extra: &[Vec<u8>]) -> u64 {
             b"XDG_CACHE_HOME=/tmp/.cache".to_vec(),
             // The SFS root is mounted at /sfs, so that is where shared
             // libraries live. A real distro would use /lib and /usr/lib.
-            b"LD_LIBRARY_PATH=/sfs".to_vec(),
+            b"LD_LIBRARY_PATH=/sfs:/system/lib64".to_vec(),
             // Android's property area is created by init, which this image
             // does not run yet. The bionic probe preloads a tiny shim so
             // libbinder's servicemanager waits return instead of spinning.
