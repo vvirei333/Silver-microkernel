@@ -3,7 +3,9 @@ use super::*;
 /// Kernel namespaces that stay global in the Linux view. Everything else an
 /// absolute path names lives in the SFS mount: Linux's `/` **is** the SFS
 /// root, the layout a postmarketOS-style rootfs expects.
-const GLOBAL_PREFIXES: [&str; 6] = ["/sfs", "/tmp", "/dev", "/proc", "/sys", "/system"];
+const GLOBAL_PREFIXES: [&str; 8] = [
+    "/sfs", "/tmp", "/dev", "/proc", "/sys", "/system", "/apex", "/data",
+];
 
 /// Maps a Linux absolute path into the kernel's VFS tree.
 ///
@@ -24,6 +26,20 @@ pub fn map_absolute(path: &str) -> String {
 }
 
 /// Resolves a Linux path (relative to `cwd`) into the VFS tree.
+/// Leaf name when `path` is `/proc/self/<leaf>`, `/proc/<own tgid>/<leaf>` or
+/// `/proc/1/<leaf>`. Threads in the same group may use either id.
+fn own_proc_leaf(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/proc/")?;
+    let (pid, leaf) = rest.split_once('/')?;
+    let own = pid == "self"
+        || pid == "1"
+        || pid
+            .parse::<u64>()
+            .map(|id| id == scheduler::current_tgid() || id == scheduler::current_task_id())
+            .unwrap_or(false);
+    own.then_some(leaf)
+}
+
 pub fn resolve(cwd: &str, path: &str) -> Result<String, ()> {
     if path.starts_with('/') {
         crate::vfs::resolve("/", &map_absolute(path))
@@ -995,12 +1011,7 @@ pub(super) fn linux_openat(dirfd: u64, path_ptr: u64, flags: u64, _mode: u64) ->
         Ok(cwd) => cwd,
         Err(code) => return code,
     };
-    finish(linux_fd::open(
-        scheduler::current_task_id(),
-        &cwd,
-        &path,
-        flags,
-    ))
+    finish(linux_fd::open(scheduler::current_task_id(), &cwd, &path, flags))
 }
 
 /// `faccessat(2)`: existence/readability probe. The Linux view is read-only,
@@ -1321,6 +1332,44 @@ pub(super) fn linux_readlinkat(dirfd: u64, path_ptr: u64, buffer: u64, size: u64
     let Ok(resolved) = resolve(&cwd, &path) else {
         return errno(ENOENT);
     };
+    // `/proc/self/fd/N` names whatever the descriptor is open on. The
+    // linker reads it back for realpath(); ENOENT here made every library
+    // keep its pre-canonicalized spelling.
+    if let Some(rest) = resolved.strip_prefix("/proc/") {
+        if let Some((pid, fd)) = rest.split_once("/fd/") {
+            let own = pid == "self"
+                || pid == "1"
+                || pid
+                    .parse::<u64>()
+                    .map(|id| {
+                        id == scheduler::current_tgid() || id == scheduler::current_task_id()
+                    })
+                    .unwrap_or(false);
+            if own && !fd.contains('/') {
+                if let Ok(number) = fd.parse::<u64>() {
+                    if let Some(target) =
+                        linux_fd::path_of_fd(scheduler::current_task_id(), number)
+                    {
+                        let bytes = target.as_bytes();
+                        let take = bytes.len().min(size as usize);
+                        if user_memory::copy_to_user(&bytes[..take], buffer).is_err() {
+                            return errno(EFAULT);
+                        }
+                        return take as u64;
+                    }
+                }
+            }
+        }
+    }
+    if own_proc_leaf(&resolved) == Some("exe") {
+        let target = scheduler::current_exe_path().unwrap_or_default();
+        let bytes = target.as_bytes();
+        let take = bytes.len().min(size as usize);
+        if user_memory::copy_to_user(&bytes[..take], buffer).is_err() {
+            return errno(EFAULT);
+        }
+        return take as u64;
+    }
     // glibc/seatd call readlink() on every component while canonicalizing a
     // device path. Synthetic /dev nodes are real character devices, not
     // symlinks: EINVAL tells realpath() to keep the component as-is. Without

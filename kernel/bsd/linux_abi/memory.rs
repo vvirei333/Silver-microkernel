@@ -359,9 +359,9 @@ pub(super) fn linux_msync(address: u64, length: u64, flags: u64) -> u64 {
     }
 }
 
-/// `mremap`: the bionic CFI shadow writer moves a temporary mapping over a
-/// reserved PROT_NONE range with `MREMAP_FIXED|MREMAP_MAYMOVE`. Only the
-/// same-size, fixed-address case is accepted; other forms fail closed.
+/// `mremap`: bionic uses it for the CFI shadow and for growing the atexit
+/// table. Lazy anonymous ranges can grow, shrink and move; a move keeps the
+/// pages in their `VmObject`, so no contents are copied.
 pub(super) fn linux_mremap(
     old_address: u64,
     old_size: u64,
@@ -369,20 +369,57 @@ pub(super) fn linux_mremap(
     flags: u64,
     new_address: u64,
 ) -> u64 {
+    const MREMAP_MAYMOVE: u64 = 1;
     const MREMAP_FIXED: u64 = 2;
+    let page = crate::memory::PAGE_SIZE as u64;
     if old_address == 0
         || old_size == 0
-        || old_size != new_size
-        || flags & MREMAP_FIXED == 0
-        || new_address == 0
+        || new_size == 0
+        || old_size % page != 0
+        || new_size % page != 0
+        || flags & !(MREMAP_MAYMOVE | MREMAP_FIXED) != 0
     {
         return errno(EINVAL);
     }
+    if flags & MREMAP_FIXED != 0 {
+        // Linux requires MREMAP_MAYMOVE with MREMAP_FIXED and a page-aligned
+        // destination. The hint must not be silently ignored.
+        if flags & MREMAP_MAYMOVE == 0 || new_address == 0 || new_address % page != 0 {
+            return errno(EINVAL);
+        }
+        return match scheduler::mremap_fixed(
+            old_address as usize,
+            old_size as usize,
+            new_size as usize,
+            new_address as usize,
+        ) {
+            Some(address) => address as u64,
+            None => errno(ENOMEM),
+        };
+    }
+    // libc++abi's atexit table grows in place before falling back to a move.
+    let in_place = scheduler::mremap_fixed(
+        old_address as usize,
+        old_size as usize,
+        new_size as usize,
+        old_address as usize,
+    );
+    if in_place.is_some() {
+        return old_address;
+    }
+    if flags & MREMAP_MAYMOVE == 0 {
+        return errno(ENOMEM);
+    }
+    // Reserve a fresh span and move the lazy region there; its object pages
+    // follow the address, so no contents are copied.
+    let Some(placed) = scheduler::mmap_anonymous_lazy(new_size as usize, 0x3) else {
+        return errno(ENOMEM);
+    };
     match scheduler::mremap_fixed(
         old_address as usize,
         old_size as usize,
         new_size as usize,
-        new_address as usize,
+        placed,
     ) {
         Some(address) => address as u64,
         None => errno(ENOMEM),

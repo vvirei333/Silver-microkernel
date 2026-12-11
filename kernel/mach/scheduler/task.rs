@@ -2059,6 +2059,13 @@ impl Task {
             // store after fork must replace it with a fresh private frame,
             // or the PTE would stay read-only and fault forever.
             if !write || !self.mmap_regions[index].cow_shared {
+                // A moved region keeps its frame in `pages` while the PTE is
+                // gone; map it back instead of assuming it is still live.
+                if !mmu::user_page_is_mapped(self.ttbr0, page)
+                    && !mmu::map_user_page_at(self.ttbr0, page, old_physical, prot)
+                {
+                    lazy_fail!(b"map");
+                }
                 return true;
             }
             let was_mapped = mmu::user_page_is_mapped(self.ttbr0, page);
@@ -2154,8 +2161,14 @@ impl Task {
                 return true;
             }
             if !cow {
-                // Anonymous pre-fork mapping: this is the only user and the
-                // PTE is already writable.
+                // Anonymous pre-fork mapping: this is the only user. The PTE
+                // is normally already writable, but a mremap move drops it
+                // while the page object keeps the frame, so restore it.
+                if !mmu::user_page_is_mapped(self.ttbr0, page)
+                    && !mmu::map_user_page_at(self.ttbr0, page, old_physical, prot)
+                {
+                    lazy_fail!(b"map");
+                }
                 return true;
             }
             if !self.charge_frames(1) {
@@ -2630,6 +2643,11 @@ impl Task {
     /// so the move is an unmap + remap of the same physical pages (no copy, no
     /// zeroing). Everything else fails closed.
     #[cfg(feature = "linux-abi")]
+    /// `mremap(2)`. The range may be split into several adjacent regions:
+    /// libc's atexit array is one mapping that `mprotect` splits per page
+    /// (the current entry writable, the rest read-only), and Linux still
+    /// moves the whole span. A fixed destination may resize a lazy range;
+    /// growing extends its last region, shrinking unmaps the tail.
     pub(super) fn mremap_fixed(
         &mut self,
         old_address: usize,
@@ -2637,74 +2655,134 @@ impl Task {
         new_size: usize,
         new_address: usize,
     ) -> bool {
-        if old_size != new_size
-            || old_size == 0
+        if old_size == 0
+            || new_size == 0
+            || old_size % PAGE_SIZE != 0
+            || new_size % PAGE_SIZE != 0
             || old_address % PAGE_SIZE != 0
             || new_address % PAGE_SIZE != 0
         {
             return false;
         }
-        let page_count = old_size / PAGE_SIZE;
-        let Some(index) = self
-            .mmap_regions
-            .iter()
-            .position(|region| region.virtual_address == old_address && region.page_count == page_count)
-        else {
-            return false;
+        let old_end = match old_address.checked_add(old_size) {
+            Some(end) => end,
+            None => return false,
         };
-        let lazy = self.mmap_regions[index].lazy;
-        if !lazy {
-            let region = &self.mmap_regions[index];
-            if region.shared.is_some() || !region.frames.is_empty() || region.physical_start == 0
-            {
+        // Collect the contiguous run of regions that exactly covers the range.
+        let mut run: Vec<usize> = Vec::new();
+        let mut covered = old_address;
+        for (index, region) in self.mmap_regions.iter().enumerate() {
+            let start = region.virtual_address;
+            let length = region.page_count * PAGE_SIZE;
+            if start == covered {
+                run.push(index);
+                covered = match start.checked_add(length) {
+                    Some(end) => end,
+                    None => return false,
+                };
+                if covered >= old_end {
+                    break;
+                }
+            } else if start > covered {
                 return false;
             }
         }
-        let physical = self.mmap_regions[index].physical_start;
-        let prot = self.mmap_regions[index].prot;
-        // Clear the destination (it is the PROT_NONE shadow reservation).
-        let _ = self.munmap_range(new_address, new_size);
-        // A lazy region's frames live in its VmObject (or `pages` after fork).
-        // Dropping the PTEs is enough: a later fault at the new address maps
-        // the same object pages back. Do not free any frame here.
-        let unmapped = if lazy {
-            mmu::unmap_user_pages_at_lenient(self.ttbr0, old_address, page_count)
-        } else {
-            mmu::unmap_user_pages_at(self.ttbr0, old_address, page_count)
-        };
-        if !unmapped {
+        if covered != old_end || run.is_empty() {
             return false;
         }
-        if !lazy
-            && !mmu::map_shared_writable_pages_at(
+        let all_lazy = run.iter().all(|index| self.mmap_regions[*index].lazy);
+        if old_size != new_size && !all_lazy {
+            return false;
+        }
+        if new_address == old_address {
+            if new_size == old_size {
+                return true;
+            }
+            if new_size > old_size {
+                let delta = new_size - old_size;
+                if !crate::scheduler::mmap_range_is_free(old_end, delta) {
+                    return false;
+                }
+                let last = *run.last().expect("run is not empty");
+                self.mmap_regions[last].page_count += delta / PAGE_SIZE;
+                return true;
+            }
+            let tail = old_address + new_size;
+            let _ = self.munmap_range(tail, old_size - new_size);
+            return true;
+        }
+        if !all_lazy {
+            // A single contiguous eager mapping: move its frames as one run.
+            if run.len() != 1 {
+                return false;
+            }
+            let index = run[0];
+            let region = &self.mmap_regions[index];
+            if region.shared.is_some() || !region.frames.is_empty() || region.physical_start == 0 {
+                return false;
+            }
+            let physical = region.physical_start;
+            let prot = region.prot;
+            let page_count = region.page_count;
+            let _ = self.munmap_range(new_address, new_size);
+            if !mmu::unmap_user_pages_at(self.ttbr0, old_address, page_count) {
+                return false;
+            }
+            if !mmu::map_shared_writable_pages_at(
                 self.ttbr0,
                 new_address,
                 physical,
                 page_count,
                 prot,
-            )
-        {
-            return false;
-        }
-        // Private pages broken out of the object (fork) must follow the region.
-        let private: Vec<(u32, usize)> = self.mmap_regions[index]
-            .pages
-            .iter()
-            .map(|(offset, (frame, _))| (*offset, *frame))
-            .collect();
-        self.mmap_regions[index].virtual_address = new_address;
-        self.mmap_regions.sort_by_key(|region| region.virtual_address);
-        for (offset, frame) in private {
-            if !mmu::map_shared_writable_pages_at(
-                self.ttbr0,
-                new_address + offset as usize * PAGE_SIZE,
-                frame,
-                1,
-                prot,
             ) {
                 return false;
             }
+            self.mmap_regions[index].virtual_address = new_address;
+            self.mmap_regions[index].page_count = new_size / PAGE_SIZE;
+            self.mmap_regions.sort_by_key(|region| region.virtual_address);
+            return true;
         }
+        // Snapshot each region's private frames (their offsets are relative to
+        // that region, so moving every region by the same delta keeps them).
+        let last_index = *run.last().expect("run is not empty");
+        let mut moves = Vec::new();
+        for &index in &run {
+            let region = &self.mmap_regions[index];
+            let start = region.virtual_address;
+            let length = region.page_count;
+            let prot = region.prot;
+            let private: Vec<(u32, usize)> = region
+                .pages
+                .iter()
+                .map(|(offset, (frame, _))| (*offset, *frame))
+                .collect();
+            if !mmu::unmap_user_pages_at_lenient(self.ttbr0, start, length) {
+                return false;
+            }
+            moves.push((index, start, private, prot));
+        }
+        let _ = self.munmap_range(new_address, new_size);
+        for (index, old_start, private, prot) in moves {
+            let shift = old_start - old_address;
+            let region = &mut self.mmap_regions[index];
+            region.virtual_address = new_address + shift;
+            if new_size > old_size && index == last_index {
+                region.page_count += (new_size - old_size) / PAGE_SIZE;
+            }
+            let start = region.virtual_address;
+            for (offset, frame) in private {
+                if !mmu::map_shared_writable_pages_at(
+                    self.ttbr0,
+                    start + offset as usize * PAGE_SIZE,
+                    frame,
+                    1,
+                    prot,
+                ) {
+                    return false;
+                }
+            }
+        }
+        self.mmap_regions.sort_by_key(|region| region.virtual_address);
         true
     }
 

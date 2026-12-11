@@ -155,10 +155,10 @@ pub const MAX_DIR_ENTRIES: usize = 256;
 /// Upper bound on nodes in one RamFs backend (files + directories).
 pub const MAX_VFS_NODES: usize = 2048;
 /// Per-task open-handle limit.
-pub const MAX_OPEN_FILES_PER_TASK: usize = 32;
+pub const MAX_OPEN_FILES_PER_TASK: usize = 256;
 /// Global open-handle limit across all tasks; each handle also owns a path
 /// String, so per-task limits alone are not enough to bound kernel memory.
-pub const MAX_OPEN_FILES: usize = 128;
+pub const MAX_OPEN_FILES: usize = 1024;
 /// Upper bound on the global mount table (SILVERD is the only writer, but the
 /// table itself is kernel memory and should still be finite).
 pub const MAX_MOUNTS: usize = 16;

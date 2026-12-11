@@ -119,6 +119,7 @@ const PROCESS: &[&str] = &[
     "mountinfo",
     "mounts",
     "maps",
+    "exe",
 ];
 const FD: &[&str] = &["0", "1", "2"];
 const SYS: &[&str] = &["kernel"];
