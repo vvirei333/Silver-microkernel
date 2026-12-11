@@ -259,7 +259,7 @@ enum Target {
     Drm {
         render: bool,
     },
-    /// A file in the synthetic sysfs tree (DRM device description).
+    /// A read-only synthetic file (sysfs description or binderfs feature).
     Sysfs(&'static [u8], usize),
     /// A file in the synthetic procfs tree (read-only, process must be init).
     Proc(&'static [u8], usize),
@@ -875,6 +875,13 @@ fn drm_nodes() -> &'static [&'static str] {
     }
 }
 /// `/dev` listing: udev enumerate and glib scan the device root.
+/// Feature files `ProcessState` probes under /dev/binderfs/features.
+const BINDER_FEATURES: &[&str] = &[
+    "freeze_notification",
+    "extended_error",
+    "oneway_spam_detection",
+];
+
 const DEV_NODES: &[&str] = &[
     "dri", "input", "shm", "null", "zero", "full", "urandom", "random", "console", "tty0", "tty1",
     "binder",
@@ -1067,8 +1074,22 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
             "/dev/ivshmem" => Some(Target::Ivshmem),
             // Transport skeleton for the Android personality. It exists only
             // in the Linux ABI, and the kernel never interprets transactions.
-            "/dev/binder" | "/dev/binderfs/binder" => Some(Target::Binder {
+            "/dev/binder" | "/dev/binderfs/binder" | "/dev/hwbinder"
+            | "/dev/vndbinder" => Some(Target::Binder {
                 nonblock: flags & O_NONBLOCK != 0,
+            }),
+            // binderfs advertises driver features as one-line files. The
+            // kernel transport here is the generic EL0 port, so features that
+            // need driver support are reported as absent (0) rather than
+            // making libbinder read an EACCES node.
+            "/dev/binderfs/features/freeze_notification"
+            | "/dev/binderfs/features/extended_error"
+            | "/dev/binderfs/features/oneway_spam_detection" => {
+                Some(Target::Sysfs(b"0\n", 0))
+            }
+            "/dev/binderfs/features" => Some(Target::DirList {
+                entries: BINDER_FEATURES,
+                offset: 0,
             }),
             // The udmabuf controller: llvmpipe opens it to turn memfds into
             // dmabuf fds, which is how it builds its native fence support.
