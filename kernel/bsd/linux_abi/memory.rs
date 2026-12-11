@@ -367,7 +367,11 @@ pub(super) fn linux_msync(address: u64, length: u64, flags: u64) -> u64 {
     if scheduler::msync(address as usize, length as usize) {
         0
     } else {
-        errno(EINVAL)
+        // Linux returns ENOMEM for a range that is not mapped. ART's low-4GB
+        // allocator probes each page with msync and treats ENOMEM as "free";
+        // EINVAL made it treat the hole as a hard error and restart the scan,
+        // walking gigabytes of address space.
+        errno(ENOMEM)
     }
 }
 
