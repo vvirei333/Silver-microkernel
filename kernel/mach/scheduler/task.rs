@@ -2060,10 +2060,16 @@ impl Task {
             // or the PTE would stay read-only and fault forever.
             if !write || !self.mmap_regions[index].cow_shared {
                 // A moved region keeps its frame in `pages` while the PTE is
-                // gone; map it back instead of assuming it is still live.
-                if !mmu::user_page_is_mapped(self.ttbr0, page)
-                    && !mmu::map_user_page_at(self.ttbr0, page, old_physical, prot)
-                {
+                // gone, and a protection change can leave a live PTE without
+                // write access. Either way publish the frame again with the
+                // region's current protection instead of assuming the old
+                // descriptor is still correct.
+                let mapped = if mmu::user_page_is_mapped(self.ttbr0, page) {
+                    mmu::remap_user_pages_at(self.ttbr0, page, old_physical, 1, prot)
+                } else {
+                    mmu::map_user_page_at(self.ttbr0, page, old_physical, prot)
+                };
+                if !mapped {
                     lazy_fail!(b"map");
                 }
                 return true;
@@ -2106,16 +2112,24 @@ impl Task {
                 // A file object can already hold this page while this
                 // address space has never mapped it: another process faulted
                 // it first. Map the cached frame here; a store still COWs.
-                if !mmu::user_page_is_mapped(self.ttbr0, page) {
+                let map_prot = if cow || file_shared {
+                    prot & !mmu::PROT_WRITE
+                } else {
+                    prot
+                };
+                // A protection change can leave a live PTE that no longer
+                // grants the access that faulted (PROT_NONE, read-only after
+                // mprotect). Publish the cached frame again with the region's
+                // current protection instead of trusting the old descriptor.
+                if mmu::user_page_is_mapped(self.ttbr0, page) {
+                    if !mmu::remap_user_pages_at(self.ttbr0, page, old_physical, 1, map_prot) {
+                        lazy_fail!(b"map");
+                    }
+                } else {
                     let charged = file_backed && self.charge_frames(1);
                     if file_backed && !charged {
                         lazy_fail!(b"charge");
                     }
-                    let map_prot = if cow || file_shared {
-                        prot & !mmu::PROT_WRITE
-                    } else {
-                        prot
-                    };
                     if !mmu::map_user_page_at(self.ttbr0, page, old_physical, map_prot) {
                         if charged {
                             self.release_frames(1);
