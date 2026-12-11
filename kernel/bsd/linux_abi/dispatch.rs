@@ -31,9 +31,16 @@ const SYS_SIGNALFD4: u64 = 74;
 const SYS_FSYNC: u64 = 82;
 const SYS_FDATASYNC: u64 = 83;
 const SYS_RT_SIGTIMEDWAIT: u64 = 137;
-const SYS_SCHED_SETPARAM: u64 = 142;
+const SYS_SCHED_SETPARAM: u64 = 118;
 const SYS_SCHED_SETSCHEDULER: u64 = 119;
 const SYS_SCHED_GETSCHEDULER: u64 = 120;
+const SYS_SCHED_GETPARAM: u64 = 121;
+const SYS_SCHED_SETAFFINITY: u64 = 122;
+const SYS_SCHED_GET_PRIORITY_MAX: u64 = 125;
+const SYS_SCHED_GET_PRIORITY_MIN: u64 = 126;
+const SYS_SCHED_RR_GET_INTERVAL: u64 = 127;
+const SYS_SYNC: u64 = 81;
+const SYS_MINCORE: u64 = 232;
 const SYS_INOTIFY_INIT1: u64 = 26;
 const SYS_INOTIFY_ADD_WATCH: u64 = 27;
 const SYS_INOTIFY_RM_WATCH: u64 = 28;
@@ -374,7 +381,7 @@ fn dispatch_inner(
         // SCHED_OTHER for everything: the worker-priority warnings from
         // deniald's cpu_scheduling want a clean "accepted" answer.
         SYS_SCHED_SETSCHEDULER => {
-            if args[1] > 2 {
+            if args[1] > 6 {
                 errno(EINVAL)
             } else {
                 0
@@ -382,6 +389,25 @@ fn dispatch_inner(
         }
         // The policy is the return value itself (0 = SCHED_OTHER).
         SYS_SCHED_GETSCHEDULER => 0,
+        // ART's Thread::SetNativePriority reads the prior parameters back
+        // after changing the niceness. SCHED_OTHER always reports priority 0.
+        SYS_SCHED_GETPARAM => linux_sched_getparam(args[0], args[1]),
+        // dex2oat pins its worker pool. The kernel has no per-task cpu mask
+        // yet, so accept any mask containing a valid online cpu; the
+        // scheduler is free to place the task on either vCPU.
+        SYS_SCHED_SETAFFINITY => linux_sched_setaffinity(args[0], args[1], args[2]),
+        // libart probes heap residency with mincore before madvising.
+        SYS_MINCORE => linux_mincore(args[0], args[1], args[2]),
+        SYS_SYNC => 0,
+        SYS_SCHED_GET_PRIORITY_MAX => match args[0] {
+            1 | 2 => 99,
+            3 => 0,
+            5 => 99,
+            6 => 99,
+            _ => 0,
+        },
+        SYS_SCHED_GET_PRIORITY_MIN => 0,
+        SYS_SCHED_RR_GET_INTERVAL => linux_zero_struct(args[1], 16),
         SYS_INOTIFY_INIT1 => finish(linux_fd::inotify_init(
             scheduler::current_task_id(),
             args[0] & 0x800 != 0,

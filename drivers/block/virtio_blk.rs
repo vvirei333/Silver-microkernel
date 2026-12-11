@@ -255,6 +255,17 @@ fn claim_device(bus: u8, device: u8, function: u8) -> bool {
     if !pci_write32(bus, device, function, 0x04, command | 0x6) {
         return false;
     }
+    // QEMU `virt` boots without firmware, so BAR4 stays unassigned (0). The
+    // capability offsets are relative to the BAR, so a zero base would put
+    // the common registers at physical 0. Program the window ourselves before
+    // walking the capability list; devices that already have a BAR keep it.
+    if let Some(bar4) = pci_read32(bus, device, function, 0x20) {
+        if bar4 & !0xF == 0 {
+            let _ = pci_write32(bus, device, function, 0x24, 0); // 64-bit high word
+            let _ = pci_write32(bus, device, function, 0x20, BAR4_PA as u32);
+            let _ = pci_read32(bus, device, function, 0x20);
+        }
+    }
     if let Some((common, notify, device_cfg)) = virtio_caps(bus, device, function) {
         COMMON_BASE.store(common, Ordering::Release);
         NOTIFY_BASE.store(notify, Ordering::Release);

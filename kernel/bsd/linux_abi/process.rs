@@ -17,6 +17,78 @@ pub(super) fn linux_sched_getattr(attr_pointer: u64, size: u64) -> u64 {
     0
 }
 
+/// `sched_getparam(2)`: every task is SCHED_OTHER with priority 0. ART reads
+/// this after applying a nice value, and aborts Thread::Init when the call is
+/// missing.
+pub(super) fn linux_sched_getparam(pid: u64, param_pointer: u64) -> u64 {
+    // pid is a tid here; the policy is uniform, so no lookup is needed.
+    let _ = pid;
+    if param_pointer == 0 {
+        return errno(EFAULT);
+    }
+    let priority = 0_i32.to_le_bytes();
+    if user_memory::copy_to_user(&priority, param_pointer).is_err() {
+        return errno(EFAULT);
+    }
+    0
+}
+
+/// `sched_setaffinity(2)`: validate the mask and accept it. The kernel does
+/// not track masks, so the task may run on any vCPU; a mask with no bit set
+/// is still EINVAL like Linux.
+pub(super) fn linux_sched_setaffinity(pid: u64, size: u64, mask_pointer: u64) -> u64 {
+    let _ = pid;
+    if size < 8 || size > 1024 || mask_pointer == 0 {
+        return errno(EINVAL);
+    }
+    let mut raw = [0_u8; 8];
+    if user_memory::copy_from_user(mask_pointer, &mut raw).is_err() {
+        return errno(EFAULT);
+    }
+    let mask = u64::from_le_bytes(raw);
+    if mask == 0 {
+        return errno(EINVAL);
+    }
+    0
+}
+
+/// `mincore(2)`: report which pages of a mapped range are resident. Lazy
+/// mappings have not been faulted yet, so they report 0 like Linux does for
+/// pages inside a VMA that are still on disk/swap.
+pub(super) fn linux_mincore(address: u64, length: u64, vector_pointer: u64) -> u64 {
+    const PAGE: u64 = crate::memory::PAGE_SIZE as u64;
+    if address % PAGE != 0 || vector_pointer == 0 {
+        return errno(EINVAL);
+    }
+    if length == 0 {
+        return 0;
+    }
+    let Some(end) = address.checked_add(length) else {
+        return errno(ENOMEM);
+    };
+    let Some(pages) = (end - address + PAGE - 1).checked_div(PAGE) else {
+        return errno(ENOMEM);
+    };
+    if pages > 1 << 20 {
+        return errno(ENOMEM);
+    }
+    let mut vec = alloc::vec![0_u8; pages as usize];
+    let mut cursor = address;
+    for byte in vec.iter_mut() {
+        if scheduler::mmap_range_is_free(cursor as usize, PAGE as usize)
+            && crate::mmu::debug_user_pte(scheduler::current_task_ttbr0(), cursor as usize) == 0
+        {
+            return errno(ENOMEM);
+        }
+        *byte = 1;
+        cursor += PAGE;
+    }
+    if user_memory::copy_to_user(&vec, vector_pointer).is_err() {
+        return errno(EFAULT);
+    }
+    0
+}
+
 /// `execve(2)`: replace the process image. On success the syscall trampoline
 /// must return to a different EL0 entry and stack, so this mutates the saved
 /// frame (ELR) and SP_EL0 instead of returning normally.
