@@ -72,6 +72,14 @@ const SYS_SPAWN_LINUX_PATH: u64 = 98;
 const SYS_SPAWN_LINUX_ARGS: u64 = 116;
 const SYS_POWER_OFF: u64 = 71;
 const SYS_POWER_RESET: u64 = 97;
+const SYS_TASK_FREEZE: u64 = 117;
+const SYS_TASK_THAW: u64 = 118;
+const SYS_POWER_STATE: u64 = 119;
+const SYS_POWER_INFO: u64 = 120;
+const SYS_POWER_REPORT: u64 = 121;
+const SYS_POWER_CHARGE: u64 = 122;
+const SYS_POWER_SUSPEND: u64 = 123;
+const SYS_PM_STATS: u64 = 124;
 const SYS_MMAP: u64 = 72;
 const SYS_MUNMAP: u64 = 73;
 const SYS_MOUNT: u64 = 80;
@@ -124,6 +132,8 @@ pub const PROGRAM_ANDROID_ECHO: u64 = 23;
 pub const PROGRAM_ANDROID_PROBE: u64 = 24;
 /// EL0 binder broker service.
 pub const PROGRAM_BINDERD: u64 = 25;
+pub const PROGRAM_DRAGON: u64 = 26;
+pub const PROGRAM_CHIMERA: u64 = 27;
 /// Sentinel program ID for tasks spawned from a dynamically loaded ELF.
 pub const PROGRAM_DYNAMIC: u64 = u64::MAX - 1;
 /// May lend the console and write the unconditional diagnostic channel.
@@ -137,6 +147,7 @@ pub const CAP_KILL: u32 = 1 << 0;
 pub const CAP_WAIT: u32 = 1 << 1;
 /// Map a physical range the owner consented to share; region-scoped.
 pub const CAP_DMA_SHARE: u32 = 1 << 10;
+pub const CAP_FREEZE: u32 = 1 << 11;
 pub const OPEN_READ: u64 = 0;
 pub const OPEN_WRITE: u64 = 1;
 pub const OPEN_APPEND: u64 = 2;
@@ -201,6 +212,72 @@ pub struct HealthInfo {
     pub kernel_heap_total: u64,
     pub memory_pressure: u64,
     pub uptime_ticks: u64,
+}
+
+/// Power states, matching `kernel/platform/pm.rs`.
+pub const POWER_ACTIVE: u32 = 0;
+pub const POWER_IDLE: u32 = 1;
+pub const POWER_STANDBY: u32 = 2;
+
+/// Charge rates `SYS_POWER_CHARGE` accepts; the kernel clamps to `FAST`.
+pub const CHARGE_OFF: u32 = 0;
+pub const CHARGE_TRICKLE: u32 = 1;
+pub const CHARGE_SLOW: u32 = 2;
+pub const CHARGE_NORMAL: u32 = 3;
+pub const CHARGE_FAST: u32 = 4;
+
+pub const BATTERY_UNKNOWN: u32 = 0;
+pub const BATTERY_CHARGING: u32 = 1;
+pub const BATTERY_DISCHARGING: u32 = 2;
+pub const BATTERY_FULL: u32 = 3;
+pub const BATTERY_ABSENT: u32 = 4;
+
+pub const CHARGER_NONE: u32 = 0;
+pub const CHARGER_SDP: u32 = 1;
+pub const CHARGER_DCP: u32 = 2;
+pub const CHARGER_CDP: u32 = 3;
+pub const CHARGER_PD: u32 = 4;
+pub const CHARGER_WIRELESS: u32 = 5;
+
+/// Measurement published by a charger/battery driver (`SYS_POWER_REPORT`).
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct PowerReport {
+    pub battery_percent: u32,
+    pub status: u32,
+    pub charger_type: u32,
+    pub input_present: u32,
+    pub input_limit_ua: u32,
+    pub battery_uv: u32,
+    pub thermal_c: i32,
+    pub flags: u32,
+}
+
+/// Snapshot read by `SYS_POWER_INFO`.
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct PowerInfo {
+    pub state: u32,
+    pub battery_percent: u32,
+    pub battery_status: u32,
+    pub charger_type: u32,
+    pub input_present: u32,
+    pub input_limit_ua: u32,
+    pub battery_uv: u32,
+    pub thermal_c: i32,
+    pub charge_mode: u32,
+    pub charge_limit_ua: u32,
+    pub memory_pressure: u32,
+    pub flags: u32,
+}
+
+/// Process-lifecycle event totals since boot (`SYS_PM_STATS`).
+#[derive(Copy, Clone, Default)]
+#[repr(C)]
+pub struct PmStats {
+    pub freeze_events: u64,
+    pub thaw_events: u64,
+    pub kill_events: u64,
 }
 
 #[derive(Copy, Clone)]
@@ -885,6 +962,67 @@ pub fn console_set(cap_id: u64) -> bool {
 
 pub fn resume(cap_id: u64) -> bool {
     unsafe { syscall1(SYS_TASK_RESUME, cap_id) == 0 }
+}
+
+/// Jetsam-style suspension; requires `CAP_FREEZE` on the capability.
+pub fn freeze(cap_id: u64) -> bool {
+    unsafe { syscall1(SYS_TASK_FREEZE, cap_id) == 0 }
+}
+
+pub fn thaw(cap_id: u64) -> bool {
+    unsafe { syscall1(SYS_TASK_THAW, cap_id) == 0 }
+}
+
+pub fn power_state() -> u32 {
+    unsafe { syscall0(SYS_POWER_STATE) as u32 }
+}
+
+pub fn power_info() -> Option<PowerInfo> {
+    let mut info = PowerInfo {
+        state: 0,
+        battery_percent: 0,
+        battery_status: 0,
+        charger_type: 0,
+        input_present: 0,
+        input_limit_ua: 0,
+        battery_uv: 0,
+        thermal_c: 0,
+        charge_mode: 0,
+        charge_limit_ua: 0,
+        memory_pressure: 0,
+        flags: 0,
+    };
+    match unsafe { syscall1(SYS_POWER_INFO, &mut info as *mut PowerInfo as u64) } {
+        0 => Some(info),
+        _ => None,
+    }
+}
+
+/// Publishes a charger/battery measurement. Requires global `CAP_POWER`.
+pub fn power_report(report: &PowerReport) -> bool {
+    unsafe { syscall1(SYS_POWER_REPORT, report as *const PowerReport as u64) == 0 }
+}
+
+/// Requests a charge rate; returns the effective (clamped) mode, or `None`
+/// when the caller lacks `CAP_POWER`.
+pub fn power_charge(mode: u32) -> Option<u32> {
+    match unsafe { syscall1(SYS_POWER_CHARGE, u64::from(mode)) } {
+        SYSCALL_ERROR => None,
+        effective => Some(effective as u32),
+    }
+}
+
+/// 0 = shallow standby (park peers + WFI). Deep suspend is reserved.
+pub fn power_suspend(mode: u32) -> bool {
+    unsafe { syscall1(SYS_POWER_SUSPEND, u64::from(mode)) == 0 }
+}
+
+pub fn pm_stats() -> Option<PmStats> {
+    let mut stats = PmStats::default();
+    match unsafe { syscall1(SYS_PM_STATS, &mut stats as *mut PmStats as u64) } {
+        0 => Some(stats),
+        _ => None,
+    }
 }
 
 pub fn exit() -> ! {

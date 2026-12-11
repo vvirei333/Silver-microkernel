@@ -50,10 +50,13 @@ fi
 # Hold the FIFO read-write for the lifetime of the VM so stdin never hits EOF.
 exec 3<>"$D/cin"
 GDB_FLAG=""
+CPUS="${CPUS:-2}"
 if [ -n "${GDB:-}" ]; then
+    # crosvm's gdb stub supports a single vCPU only.
     GDB_FLAG="--gdb $GDB"
+    CPUS=1
 fi
-exec "$CROSVM" run --disable-sandbox --mem "$MEM_MB" --cpus 1 $BLOCK $GDB_FLAG \
+exec "$CROSVM" run --disable-sandbox --mem "$MEM_MB" --cpus "$CPUS" $BLOCK $GDB_FLAG \
     --hypervisor gunyah \
     --protected-vm-pseudo-unprotected \
     --hugepages --prepare-lend-mthp-mode single \

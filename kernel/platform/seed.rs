@@ -19,6 +19,10 @@ pub const SCOPEPROBE_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/scop
 /// The `crash` EL0 (userspace) program, loaded dynamically by `run bin/crash`. It writes
 /// to `0x0` so the EL0 fault handler has a deterministic way to be exercised.
 pub const CRASH_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/crash.elf"));
+/// `dragon`: EL0 power/energy and memory-pressure policy daemon.
+pub const DRAGON_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dragon.elf"));
+/// `chimera`: EL0 battery chemistry, thermal model and charger relay.
+pub const CHIMERA_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/chimera.elf"));
 /// Direct KMS probe for a fog panel. Built out-of-tree (tests/linux/drmkms.c)
 /// so this diagnostic does not pull libdrm or a full userspace rootfs into the
 /// kernel; only the `fog-drm-test` image embeds it.
@@ -137,6 +141,12 @@ pub fn seed() {
     }
     if crate::vfs::seed_file("/", "/bin/crash", CRASH_ELF).is_err() {
         crate::console::write_str("SEED: failed to seed /bin/crash\r\n");
+    }
+    if crate::vfs::seed_file("/", "/bin/dragon", DRAGON_ELF).is_err() {
+        crate::console::write_str("SEED: failed to seed /bin/dragon\r\n");
+    }
+    if crate::vfs::seed_file("/", "/bin/chimera", CHIMERA_ELF).is_err() {
+        crate::console::write_str("SEED: failed to seed /bin/chimera\r\n");
     }
     if crate::vfs::seed_file("/", "/bin/regprobe", REGPROBE_ELF).is_err() {
         crate::console::write_str("SEED: failed to seed /bin/regprobe\r\n");

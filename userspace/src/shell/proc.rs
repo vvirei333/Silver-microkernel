@@ -303,6 +303,211 @@ pub(super) fn kill_task(cap_id: Option<&str>) {
     }
 }
 
+/// `freeze <cap>` / `thaw <cap>`: the same Jetsam primitive `dragon` uses.
+/// The capability check is `CAP_FREEZE`, separate from `CAP_KILL`, so the
+/// shell can suspend a task without being able to destroy it.
+pub(super) fn freeze_command(cap_id: Option<&str>, thaw: bool) {
+    let Some(cap_id) = cap_id.and_then(parse_number) else {
+        syscall::print(if thaw {
+            "Usage: thaw <cap>\r\n"
+        } else {
+            "Usage: freeze <cap>\r\n"
+        });
+        return;
+    };
+    let ok = if thaw {
+        syscall::thaw(cap_id)
+    } else {
+        syscall::freeze(cap_id)
+    };
+    if ok {
+        syscall::print(if thaw { "Thawed CapId=" } else { "Froze CapId=" });
+        syscall::print_dec_u64(cap_id);
+        syscall::print("\r\n");
+    } else {
+        syscall::print("freeze: invalid capability, idle task, or task exited\r\n");
+    }
+}
+
+/// `power`: kernel-held power snapshot. Policy belongs to `dragon`/`chimera`;
+/// the shell only displays what the kernel was told and what it currently
+/// enforces.
+pub(super) fn power_command() {
+    let Some(info) = syscall::power_info() else {
+        syscall::print("power: snapshot unavailable\r\n");
+        return;
+    };
+    syscall::print("state:    ");
+    syscall::print(match info.state {
+        syscall::POWER_IDLE => "idle\r\n",
+        syscall::POWER_STANDBY => "standby\r\n",
+        _ => "active\r\n",
+    });
+    syscall::print("battery:  ");
+    syscall::print_dec_u64(u64::from(info.battery_percent));
+    syscall::print("% (");
+    syscall::print(battery_name(info.battery_status));
+    syscall::print(")\r\n");
+    syscall::print("charger:  ");
+    syscall::print(charger_name(info.charger_type));
+    if info.input_present != 0 {
+        syscall::print(" input=");
+        syscall::print_dec_u64(u64::from(info.input_limit_ua / 1000));
+        syscall::print("mA cap=");
+        syscall::print_dec_u64(u64::from(info.charge_limit_ua / 1000));
+        syscall::print("mA");
+    }
+    syscall::print("\r\n");
+    syscall::print("mode:     ");
+    syscall::print(charge_name(info.charge_mode));
+    syscall::print("  thermal: ");
+    if info.thermal_c < 0 {
+        syscall::print("-");
+        syscall::print_dec_u64(info.thermal_c.unsigned_abs() as u64);
+    } else {
+        syscall::print_dec_u64(info.thermal_c as u64);
+    }
+    syscall::print("C  pressure: ");
+    syscall::print_dec_u64(u64::from(info.memory_pressure));
+    syscall::print("\r\n");
+}
+
+/// `dragon status`: energy/memory policy view. Live task state comes from the
+/// scheduler, event totals from the kernel's freeze/thaw/kill counters, and
+/// RAM from the frame allocator. No hardware access, no Android vocabulary.
+pub(super) fn dragon_command(topic: Option<&str>) {
+    let topic = topic.map(|word| word.trim_start_matches('-'));
+    match topic {
+        None | Some("status") => dragon_status(),
+        _ => syscall::print("usage: dragon status\r\n"),
+    }
+}
+
+fn dragon_status() {
+    syscall::print("dragon status\r\n");
+    if let Some(health) = syscall::health_info() {
+        let free_mib = health.free_pages.saturating_mul(4) / 1024;
+        syscall::print("  RAM free   ");
+        syscall::print_dec_u64(free_mib);
+        syscall::print(" MiB (pressure ");
+        match health.memory_pressure {
+            2 => syscall::print("critical"),
+            1 => syscall::print("warning"),
+            _ => syscall::print("normal"),
+        }
+        syscall::print(")\r\n");
+    }
+    let mut tasks = [EMPTY_TASK; TASK_LIST_CAPACITY];
+    let count = syscall::task_list(&mut tasks).unwrap_or(0);
+    let (mut running, mut ready, mut sleeping, mut blocked, mut frozen, mut stopped, mut dead) =
+        (0_u64, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
+    for task in &tasks[..count] {
+        match task.state {
+            1 => ready += 1,
+            2 => running += 1,
+            3 | 5 => sleeping += 1,
+            4 => blocked += 1,
+            6 => dead += 1,
+            7 => stopped += 1,
+            8 => frozen += 1,
+            _ => {}
+        }
+    }
+    syscall::print("  tasks      run ");
+    syscall::print_dec_u64(running);
+    syscall::print(" ready ");
+    syscall::print_dec_u64(ready);
+    syscall::print(" sleep ");
+    syscall::print_dec_u64(sleeping);
+    syscall::print(" blocked ");
+    syscall::print_dec_u64(blocked);
+    syscall::print(" frozen ");
+    syscall::print_dec_u64(frozen);
+    syscall::print(" stopped ");
+    syscall::print_dec_u64(stopped);
+    syscall::print(" dead ");
+    syscall::print_dec_u64(dead);
+    syscall::print("\r\n");
+    if let Some(stats) = syscall::pm_stats() {
+        syscall::print("  events     froze ");
+        syscall::print_dec_u64(stats.freeze_events);
+        syscall::print(" thawed ");
+        syscall::print_dec_u64(stats.thaw_events);
+        syscall::print(" killed ");
+        syscall::print_dec_u64(stats.kill_events);
+        syscall::print("\r\n");
+    }
+    if frozen + stopped > 0 {
+        syscall::print("  suspended  ");
+        let mut first = true;
+        for task in &tasks[..count] {
+            if task.state != 7 && task.state != 8 {
+                continue;
+            }
+            if !first {
+                syscall::print(", ");
+            }
+            first = false;
+            syscall::print_dec_u64(task.id);
+            syscall::print(":");
+            syscall::print(program_name(task.program).trim_end());
+        }
+        syscall::print("\r\n");
+    }
+}
+
+/// `chimera battlevel` (also `-battlevel`): the battery percentage `chimera`
+/// published to the kernel, printed on its own line. This is the shell's view
+/// of the same snapshot `dragon` reads; it never talks to hardware itself.
+pub(super) fn chimera_command(topic: Option<&str>) {
+    let topic = topic.map(|word| word.trim_start_matches('-'));
+    match topic {
+        Some("battlevel") => {
+            syscall::print("\r\nchimera battlevel - ");
+            match syscall::power_info() {
+                Some(info) if info.battery_status != syscall::BATTERY_ABSENT => {
+                    syscall::print_dec_u64(u64::from(info.battery_percent));
+                    syscall::print("%\r\n");
+                }
+                Some(_) => syscall::print("absent\r\n"),
+                None => syscall::print("unavailable\r\n"),
+            }
+        }
+        _ => syscall::print("usage: chimera battlevel\r\n"),
+    }
+}
+
+fn battery_name(status: u32) -> &'static str {
+    match status {
+        syscall::BATTERY_CHARGING => "charging",
+        syscall::BATTERY_DISCHARGING => "discharging",
+        syscall::BATTERY_FULL => "full",
+        syscall::BATTERY_ABSENT => "absent",
+        _ => "unknown",
+    }
+}
+
+fn charger_name(kind: u32) -> &'static str {
+    match kind {
+        syscall::CHARGER_SDP => "USB SDP",
+        syscall::CHARGER_DCP => "USB DCP",
+        syscall::CHARGER_CDP => "USB CDP",
+        syscall::CHARGER_PD => "USB-PD",
+        syscall::CHARGER_WIRELESS => "wireless",
+        _ => "none",
+    }
+}
+
+fn charge_name(mode: u32) -> &'static str {
+    match mode {
+        syscall::CHARGE_TRICKLE => "trickle",
+        syscall::CHARGE_SLOW => "slow",
+        syscall::CHARGE_NORMAL => "normal",
+        syscall::CHARGE_FAST => "fast",
+        _ => "off",
+    }
+}
+
 /// `svc restart <name>`: asks silverd to restart one supervised service.
 /// The supervisor owns the child capabilities, so the shell cannot kill and
 /// respawn a service without bypassing the restart policy.
@@ -511,6 +716,8 @@ pub(super) fn program_name(program: u64) -> &'static str {
         syscall::PROGRAM_UTILS => "utils       ",
         syscall::PROGRAM_NET_DRIVER => "net_driver  ",
         syscall::PROGRAM_NET_SERVER => "net_server  ",
+        syscall::PROGRAM_DRAGON => "dragon      ",
+        syscall::PROGRAM_CHIMERA => "chimera     ",
         syscall::PROGRAM_DYNAMIC => "elf         ",
         _ => "kernel      ",
     }
@@ -525,6 +732,7 @@ pub(super) fn state_name(state: u64) -> &'static str {
         5 => "blocked-timeout",
         6 => "dead",
         7 => "stopped",
+        8 => "frozen",
         _ => "unknown",
     }
 }
@@ -541,12 +749,15 @@ pub(super) fn state_name(state: u64) -> &'static str {
 pub(super) fn grant_device_rights(cap_id: u64, task_id: u64, program: u64) {
     let rights = match program {
         syscall::PROGRAM_NET_DRIVER | syscall::PROGRAM_NET_SERVER => syscall::CAP_MMIO,
+        // Power daemons publish measurements and request charge rates; the
+        // kernel accepts either only from a holder of global CAP_POWER.
+        syscall::PROGRAM_DRAGON | syscall::PROGRAM_CHIMERA => syscall::CAP_POWER,
         _ => return,
     };
     // Recipient must be the task ID: the CapId only names the shell's own entry
     // for that task, and the kernel resolves recipients by task ID.
     if !syscall::cap_grant(cap_id, task_id, rights) {
-        syscall::print("Spawned, but CAP_MMIO grant failed: the task has no device access.\r\n");
+        syscall::print("Spawned, but the capability grant failed: the task runs unprivileged.\r\n");
     }
 }
 
@@ -690,7 +901,7 @@ pub(super) fn reap_unreaped() {
 pub(super) fn spawn_program(program: Option<&str>, argument: Option<&str>, background: bool) {
     let Some(program) = program else {
         syscall::print(
-            "Usage: spawn <demo|silverd|scout|howl|howler|ls|cat|echo|say|sl|utils|wolfser|net_driver|net_server> [arg]\r\n",
+            "Usage: spawn <demo|silverd|scout|howl|howler|ls|cat|echo|say|sl|utils|wolfser|net_driver|net_server|dragon|chimera> [arg]\r\n",
         );
         return;
     };
@@ -706,6 +917,8 @@ pub(super) fn spawn_program(program: Option<&str>, argument: Option<&str>, backg
         "say" => syscall::PROGRAM_SAY,
         "sl" => syscall::PROGRAM_SL,
         "utils" => syscall::PROGRAM_UTILS,
+        "dragon" => syscall::PROGRAM_DRAGON,
+        "chimera" => syscall::PROGRAM_CHIMERA,
         "wolfser" | "browser" => syscall::PROGRAM_WOLFSER,
         "net_driver" => syscall::PROGRAM_NET_DRIVER,
         "net_server" => syscall::PROGRAM_NET_SERVER,

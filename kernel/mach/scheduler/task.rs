@@ -19,6 +19,11 @@ pub enum TaskState {
     Blocked,
     BlockedUntil(u64),
     Stopped,
+    /// Suspended by memory/power policy (Jetsam-style). Unlike `Stopped`, which
+    /// is a console/debugger hand-off, `Frozen` is a policy decision: the task
+    /// keeps every resource but is never dispatched until thawed. `resume_state`
+    /// remembers what it was doing so a thaw is lossless.
+    Frozen,
     Dead,
     /// Terminated, executable resources already released; the small record
     /// survives only until a permitted wait consumes its exit status.
@@ -1498,7 +1503,8 @@ impl Task {
                 // Linux `MAP_FIXED` replaces whatever was mapped in the range.
                 // The dynamic loader relies on this after reserving a whole
                 // library span with `PROT_NONE` and mapping each segment over
-                // it. Unmapping first also keeps the region list sorted.
+                // it. A range that is already free is equally valid; failure
+                // here must not reject the mapping.
                 let _ = self.munmap_range(address, span);
                 (address, page_count)
             }
@@ -2859,6 +2865,7 @@ impl Task {
     /// several adjacent regions, so the range is split at its boundaries and
     /// every fully covered region records the new `prot` for `fork`.
     pub(super) fn mprotect_range(&mut self, address: usize, length: usize, prot: u64) -> bool {
+
         if prot & mmu::PROT_WRITE != 0 && prot & mmu::PROT_EXEC != 0 {
             return false;
         }
@@ -2873,13 +2880,22 @@ impl Task {
             return false;
         };
 
+        // Loaded ELF segments (the main image and its interpreter) are not
+        // mmap regions, but a real loader still calls mprotect for RELRO and
+        // for read-only text. Protect the mapped pages directly; unmapped
+        // holes are skipped leniently instead of failing the whole call.
         if !(address >= mmu::USER_MMAP_VA && end <= mmu::USER_MMAP_MAX_VA) {
             let pages = length.div_ceil(PAGE_SIZE);
             return mmu::protect_user_pages_at_lenient(self.ttbr0, address, pages, prot);
         }
+
         // Anonymous/file-backed mappings use the region list so `fork` and
         // `munmap` see the updated protection.
         if address >= mmu::USER_MMAP_VA && end <= mmu::USER_MMAP_MAX_VA {
+            // Loaded ELF segments can fall inside the numeric mmap window
+            // without being mmap regions. If any page is not covered by a
+            // region, treat the call as a protection change on the image and
+            // walk the page tables directly.
             let mut covered = true;
             let mut probe = address;
             while probe < end {
@@ -2887,16 +2903,22 @@ impl Task {
                 for region in &self.mmap_regions {
                     let region_end = region.virtual_address + region.page_count * PAGE_SIZE;
                     if probe >= region.virtual_address && probe < region_end {
-                        next = region_end; break;
+                        next = region_end;
+                        break;
                     }
                 }
-                if next == 0 { covered = false; break; }
+                if next == 0 {
+                    covered = false;
+                    break;
+                }
                 probe = next.min(end);
             }
             if !covered {
-                if !self.split_region_at(address) || !self.split_region_at(end) {
-                    return false;
-                }
+                // Loaded ELF segments and their relocations: split at the range
+                // boundaries, update every region inside it so a later write
+                // fault sees the new protection, then protect existing pages.
+                let _ = self.split_region_at(address);
+                let _ = self.split_region_at(end);
                 for region in &mut self.mmap_regions {
                     let region_end = region.virtual_address + region.page_count * PAGE_SIZE;
                     if region.virtual_address >= address && region_end <= end {
@@ -2906,9 +2928,6 @@ impl Task {
                 let pages = length.div_ceil(PAGE_SIZE);
                 return mmu::protect_user_pages_at_lenient(self.ttbr0, address, pages, prot);
             }
-            // Every page in the requested range must already belong to a
-            // mapping; unlike Linux we do not create PROT_NONE holes
-            // implicitly.
             let mut cursor = address;
             while cursor < end {
                 let mut next = 0;

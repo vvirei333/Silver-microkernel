@@ -36,6 +36,35 @@ use task::{MmapRegion, SharedMapping};
 pub use wait::*;
 use wait::{has_task_capacity, recover_console, take_zombie};
 
+// Jetsam/power counters. They are events, not current state: `dragon status`
+// derives live counts from the task table and uses these for "how often has
+// the policy acted since boot". Relaxed ordering is enough — they are
+// statistics, never control flow.
+static FREEZE_EVENTS: AtomicU64 = AtomicU64::new(0);
+static THAW_EVENTS: AtomicU64 = AtomicU64::new(0);
+static KILL_EVENTS: AtomicU64 = AtomicU64::new(0);
+
+fn note_freeze() {
+    FREEZE_EVENTS.fetch_add(1, Ordering::Relaxed);
+}
+
+fn note_thaw() {
+    THAW_EVENTS.fetch_add(1, Ordering::Relaxed);
+}
+
+fn note_kill(victims: usize) {
+    KILL_EVENTS.fetch_add(victims as u64, Ordering::Relaxed);
+}
+
+/// `(freeze, thaw, kill)` event totals since boot.
+pub fn pm_stats() -> (u64, u64, u64) {
+    (
+        FREEZE_EVENTS.load(Ordering::Relaxed),
+        THAW_EVENTS.load(Ordering::Relaxed),
+        KILL_EVENTS.load(Ordering::Relaxed),
+    )
+}
+
 const TASK_STACK_PAGES: usize = 4;
 const TASK_STACK_SIZE: usize = TASK_STACK_PAGES * PAGE_SIZE;
 const TASK_USER_STACK_PAGES: usize = mmu::USER_STACK_PAGES;
@@ -807,8 +836,17 @@ pub fn yield_current() {
 /// in the middle of a syscall would otherwise overwrite Dead with Sleeping or
 /// Blocked and never be reaped.
 fn set_state_unless_dead(task: &mut Task, next: TaskState) {
-    if !matches!(task.state, TaskState::Dead | TaskState::Zombie) {
-        task.state = next;
+    match task.state {
+        TaskState::Dead | TaskState::Zombie => {}
+        // A frozen task that blocks must remember what it is waiting for
+        // without leaving the freeze: `waiting_on`/`Sleeping` are still
+        // recorded, but dispatch stays blocked until `thaw_task` restores it.
+        TaskState::Frozen => {
+            if !matches!(next, TaskState::Running | TaskState::Ready) {
+                task.resume_state = Some(next);
+            }
+        }
+        _ => task.state = next,
     }
 }
 
@@ -1159,6 +1197,20 @@ fn verify_scheduling_invariants(manager: &TaskManager) -> Result<(), &'static st
             return Err("a CPU's current_index is out of range");
         };
         if task.running_on != Some(cpu) {
+            crate::console::write_str("SCHED INV: cpu=");
+            crate::console::write_dec_u64(cpu as u64);
+            crate::console::write_str(" index=");
+            crate::console::write_dec_u64(index as u64);
+            crate::console::write_str(" task=");
+            crate::console::write_dec_u64(task.id);
+            crate::console::write_str(" state=");
+            crate::console::write_dec_u64(state_code(task.state));
+            crate::console::write_str(" running_on=");
+            match task.running_on {
+                Some(owner) => crate::console::write_dec_u64(owner as u64),
+                None => crate::console::write_str("none"),
+            };
+            crate::console::write_str("\r\n");
             return Err("a CPU's current task is not marked running on it");
         }
     }
@@ -1231,12 +1283,14 @@ fn wake_blocked_index(manager: &mut TaskManager, index: usize, cpu: usize) -> bo
             task.waiting_on = None;
             true
         }
-        TaskState::Stopped
+        TaskState::Stopped | TaskState::Frozen
             if matches!(
                 task.resume_state,
                 Some(TaskState::Blocked | TaskState::BlockedUntil(_))
             ) =>
         {
+            // The wait completed while the task was suspended: record that it
+            // is runnable, but do not dispatch it until it is thawed.
             task.resume_state = Some(TaskState::Ready);
             task.waiting_on = None;
             false
@@ -1462,6 +1516,13 @@ pub fn resume_task(id: u64) -> bool {
             };
             {
                 let task = &mut manager.tasks[index];
+                // Freeze is thawed only through CAP_FREEZE. `resume` exists for
+                // the console/debugger `Stopped` hand-off; letting it silently
+                // succeed here would report success while the task stays
+                // suspended.
+                if task.state == TaskState::Frozen {
+                    return false;
+                }
                 if task.state == TaskState::Stopped {
                     task.state = task.resume_state.take().unwrap_or(TaskState::Ready);
                     if task.state == TaskState::Running {
@@ -1474,6 +1535,105 @@ pub fn resume_task(id: u64) -> bool {
         })
         .unwrap_or(false);
     interrupts::restore_irq(saved_daif);
+    result
+}
+
+/// Freezes a live task: it keeps every resource (address space, fds, heap) but
+/// is never dispatched until [`thaw_task`]. Idempotent; a task already `Stopped`
+/// (console/debugger hand-off) is left alone. Used by the `dragon` policy
+/// daemon through `SYS_TASK_FREEZE`, never by hardware code.
+pub fn freeze_task(id: u64) -> bool {
+    if id == IDLE_TASK_ID {
+        return false;
+    }
+    let saved_daif = interrupts::save_and_disable_irq();
+    let mut changed = false;
+    let result = scheduler_manager()
+        .map(|manager| {
+            let Some(index) = manager.tasks.iter().position(|task| {
+                task.id == id && !matches!(task.state, TaskState::Dead | TaskState::Zombie)
+            }) else {
+                return false;
+            };
+            {
+                let task = &mut manager.tasks[index];
+                if matches!(task.state, TaskState::Frozen | TaskState::Stopped) {
+                    return true;
+                }
+                task.resume_state = Some(match task.state {
+                    TaskState::Running => TaskState::Ready,
+                    other => other,
+                });
+                task.state = TaskState::Frozen;
+                changed = true;
+            }
+            // A queued entry for this index is now stale; rebuild so no CPU
+            // wastes a pick on it (dequeue also revalidates, this is cheaper).
+            rebuild_ready_queues(manager);
+            true
+        })
+        .unwrap_or(false);
+    interrupts::restore_irq(saved_daif);
+    if changed {
+        note_freeze();
+        smp::ipi_reschedule_others();
+    }
+    result
+}
+
+/// Reverses [`freeze_task`], restoring exactly the state the task had when it
+/// was frozen. A blocking wait that completed while frozen runs immediately; a
+/// sleep whose deadline has passed is treated as expired now.
+pub fn thaw_task(id: u64) -> bool {
+    if id == IDLE_TASK_ID {
+        return false;
+    }
+    let saved_daif = interrupts::save_and_disable_irq();
+    let now = timer::ticks();
+    let mut ready = false;
+    let mut thawed = false;
+    let result = scheduler_manager()
+        .map(|manager| {
+            let Some(index) = manager.tasks.iter().position(|task| {
+                task.id == id && !matches!(task.state, TaskState::Dead | TaskState::Zombie)
+            }) else {
+                return false;
+            };
+            {
+                let task = &mut manager.tasks[index];
+                if task.state != TaskState::Frozen {
+                    return true;
+                }
+                let mut next = task.resume_state.take().unwrap_or(TaskState::Ready);
+                match next {
+                    TaskState::Running => next = TaskState::Ready,
+                    TaskState::Sleeping(deadline) | TaskState::BlockedUntil(deadline) => {
+                        if now >= deadline {
+                            if matches!(next, TaskState::BlockedUntil(_)) {
+                                detach_from_wait_queue(task);
+                            }
+                            next = TaskState::Ready;
+                        }
+                    }
+                    _ => {}
+                }
+                task.state = next;
+                ready = next == TaskState::Ready;
+                thawed = true;
+            }
+            if ready {
+                enqueue_ready(manager, smp::this_cpu_id(), index);
+            }
+            true
+        })
+        .unwrap_or(false);
+    interrupts::restore_irq(saved_daif);
+    if thawed {
+        note_thaw();
+    }
+    if ready {
+        smp::ipi_reschedule_others();
+    }
     result
 }
 
@@ -1976,6 +2136,7 @@ fn state_code(state: TaskState) -> u64 {
         TaskState::BlockedUntil(_) => 5,
         TaskState::Dead => 6,
         TaskState::Stopped => 7,
+        TaskState::Frozen => 8,
         // Zombies are kernel bookkeeping for `wait`: existing `SYS_TASK_LIST`
         // clients treat code 6 as "not selectable", so expose them as dead.
         TaskState::Zombie => 6,
@@ -3457,47 +3618,64 @@ pub fn grant_capability(cap_id: capability::CapId, recipient_task_id: u64, right
     let caller_id = current_task_id();
     let saved_daif = interrupts::save_and_disable_irq();
     let mut granted = false;
-    if let Some((source_target, _, _)) =
-        current_task_mut().and_then(|task| task.cap_table.grant(cap_id, rights))
-    {
-        let global = rights & capability::CAP_GLOBAL_BITS;
-        let scoped = rights & capability::CAP_TARGET_BITS;
-        // A process-wide right may only be delegated by a task that owns it
-        // itself. A spawn handle over a child covers CAP_ALL bits but is not
-        // an own privilege of the parent, so it cannot pass device/mount
-        // rights on.
-        let owns_global = global == 0
-            || current_task_mut()
-                .map(|task| task.cap_table.has_self_rights(caller_id, global))
-                .unwrap_or(false);
-        if owns_global {
-            if let Some(manager) = scheduler_manager() {
-                if let Some(recipient) = manager.tasks.iter_mut().find(|task| {
-                    task.id == recipient_task_id
-                        && !matches!(task.state, TaskState::Dead | TaskState::Zombie)
-                }) {
-                    // Authority may only be handed down: to yourself or to a
-                    // task you spawned. Otherwise a holder of any handle could
-                    // spread its rights to arbitrary pids.
-                    if recipient_task_id != caller_id && recipient.ppid != Some(caller_id) {
-                        interrupts::restore_irq(saved_daif);
-                        return false;
+    let global = rights & capability::CAP_GLOBAL_BITS;
+    let scoped = rights & !capability::CAP_GLOBAL_BITS;
+    // Two independent authorities are needed:
+    //  * target-scoped rights come from the handle itself (`cap_id`), so the
+    //    caller can only hand out authority it actually holds over a target;
+    //  * process-wide rights (`CAP_POWER`, `CAP_MOUNT`, ...) are outside
+    //    `CAP_ALL`, so a spawn handle can never carry them. They are validated
+    //    against the caller's *own* self-capability instead, and only handed
+    //    to the caller itself or a direct child.
+    let source_target = if scoped != 0 {
+        match current_task_mut().and_then(|task| task.cap_table.grant(cap_id, scoped)) {
+            Some((target, _, _)) => target,
+            None => {
+                interrupts::restore_irq(saved_daif);
+                return false;
+            }
+        }
+    } else {
+        // Keep the handle meaningful even for a global-only grant: it must
+        // still name a capability the caller owns.
+        match current_task_mut().and_then(|task| task.cap_table.get(cap_id)) {
+            Some(cap) => cap.target_task,
+            None => {
+                interrupts::restore_irq(saved_daif);
+                return false;
+            }
+        }
+    };
+    let owns_global = global == 0
+        || current_task_mut()
+            .map(|task| task.cap_table.has_self_rights(caller_id, global))
+            .unwrap_or(false);
+    if owns_global {
+        if let Some(manager) = scheduler_manager() {
+            if let Some(recipient) = manager.tasks.iter_mut().find(|task| {
+                task.id == recipient_task_id
+                    && !matches!(task.state, TaskState::Dead | TaskState::Zombie)
+            }) {
+                // Authority may only be handed down: to yourself or to a
+                // task you spawned. Otherwise a holder of any handle could
+                // spread its rights to arbitrary pids.
+                if recipient_task_id != caller_id && recipient.ppid != Some(caller_id) {
+                    interrupts::restore_irq(saved_daif);
+                    return false;
+                }
+                // A repeated grant must not grow one task's table without
+                // limit; the whole request fails if there is no room.
+                let needed = usize::from(global != 0) + usize::from(scoped != 0);
+                if recipient.cap_table.has_capacity_for(needed) {
+                    // Global rights become the recipient's own self-capability;
+                    // target-scoped rights stay bound to the original target.
+                    if global != 0 {
+                        recipient.cap_table.insert(recipient_task_id, global);
                     }
-                    // A repeated grant must not grow one task's table without
-                    // limit; the whole request fails if there is no room.
-                    let needed = usize::from(global != 0) + usize::from(scoped != 0);
-                    if recipient.cap_table.has_capacity_for(needed) {
-                        // Global rights become the recipient's own
-                        // self-capability; target-scoped rights stay bound to
-                        // the original target.
-                        if global != 0 {
-                            recipient.cap_table.insert(recipient_task_id, global);
-                        }
-                        if scoped != 0 {
-                            recipient.cap_table.insert(source_target, scoped);
-                        }
-                        granted = true;
+                    if scoped != 0 {
+                        recipient.cap_table.insert(source_target, scoped);
                     }
+                    granted = true;
                 }
             }
         }
@@ -4003,7 +4181,7 @@ fn detach_from_wait_queue(task: &mut Task) {
 fn wake_expired_tasks(manager: &mut TaskManager, now: u64) {
     let mut became_ready: Vec<usize> = Vec::new();
     for (index, task) in manager.tasks.iter_mut().enumerate() {
-        if task.state == TaskState::Stopped {
+        if matches!(task.state, TaskState::Stopped | TaskState::Frozen) {
             let expired = match task.resume_state {
                 Some(TaskState::Sleeping(deadline) | TaskState::BlockedUntil(deadline)) => {
                     now >= deadline

@@ -140,6 +140,8 @@ mod ns16550;
 mod platform;
 #[path = "../kernel/platform/power.rs"]
 mod power;
+#[path = "../kernel/platform/pm.rs"]
+mod pm;
 #[path = "../kernel/platform/ram_log.rs"]
 mod ram_log;
 #[path = "../kernel/platform/rtc.rs"]
@@ -199,8 +201,6 @@ mod user_program;
 mod vfs;
 #[path = "../drivers/block/virtio_blk.rs"]
 mod virtio_blk;
-#[path = "../drivers/block/virtio_pmem.rs"]
-mod virtio_pmem;
 #[path = "../drivers/display/virtio_gpu.rs"]
 mod virtio_gpu;
 #[path = "../drivers/input/virtio_input.rs"]
@@ -280,6 +280,12 @@ pub extern "C" fn kernel_main() -> ! {
     // high-half rebuild is deliberately skipped for this diagnostic build.
     #[cfg(not(feature = "gunyah-vm"))]
     mmu::init();
+    #[cfg(feature = "gunyah-vm")]
+    {
+        // Identity profile: no high-half rebuild, but the SMP self-test and the
+        // AP cache path still need this CPU's read-back SCTLR in the record.
+        cache::record_boot_current();
+    }
 
     // Devices before the console: on a new machine the tree is what names the
     // UART, so the console cannot be chosen before the tree is read. Parsing
@@ -334,26 +340,12 @@ pub extern "C" fn kernel_main() -> ! {
     // `fog-auto-reset` watchdog on the timer tick, and a touch bring-up that
     // wedges the CPU must still return the unit to Android.
 
-    #[cfg(all(not(feature = "std"), feature = "crosvm"))]
-    {
-        crate::virtio_blk::set_ecam_base(0x0001_0000);
-        crate::virtio_gpu::set_ecam_base(0x0001_0000);
-        crate::virtio_pmem::set_ecam_base(0x0001_0000);
-    }
-
     // Mount the on-disk SFS in streaming mode: the kernel owns one block
     // device and reads 512-byte blocks on demand through a bounded cache
     // instead of loading the whole image into RAM. Additive: a missing device
     // leaves the boot path unchanged.
-    let sfs_ok = sfs::load();
-    #[cfg(all(not(feature = "std"), feature = "crosvm"))]
-    disk_mark(if sfs_ok { 0x11 } else { 0x12 });
-    // The supervisor can ask for a repair pass without depending on userspace
-    // or even on a healthy filesystem: the block device is already up here.
-    crate::boot::recovery::run_if_requested();
-    if sfs_ok {
+    if sfs::load() {
         sfs::report();
-        crate::boot::recovery::ensure_backup();
         ram_log::log("KSFS loaded");
     }
 
@@ -380,11 +372,7 @@ pub extern "C" fn kernel_main() -> ! {
     // are disabled in this slice; /tmp is the writable filesystem.
     if sfs::loaded() {
         let _ = vfs::mkdir("/", "/sfs");
-        #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-        crate::trace_mark(0x30);
         if vfs::mount("/", "/sfs", "sfs", "", 0, |_| false).is_ok() {
-            #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-            crate::trace_mark(0x31);
             crate::log_info_why!("vfs", "kernel image is readable", "mounted /sfs");
             ram_log::log("KSFS mounted");
             // Service state belongs in RAM, not on the image: OpenRC writes
@@ -395,49 +383,23 @@ pub extern "C" fn kernel_main() -> ! {
                     ram_log::log("service ramfs");
                 }
             }
-            #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-            crate::trace_mark(0x32);
             // Install the app bundles on first boot (or after a size change).
-            #[cfg(all(not(feature = "std"), feature = "crosvm"))]
-            disk_mark(0x41);
             seed::seed_apps();
-            #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-            crate::trace_mark(0x33);
-            #[cfg(all(not(feature = "std"), feature = "crosvm"))]
-            disk_mark(0x42);
             // `--gpu` attaches a virtio-gpu; the driver sets up a 2D scanout
             // and draws a test pattern when the device is present.
             // `--device virtio-keyboard-pci` (or tablet) feeds
             // /dev/input/event0; a missing device changes nothing.
-            #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-            crate::trace_mark(0x34);
             virtio_input::init();
-            #[cfg(all(not(feature = "std"), feature = "crosvm"))]
-            disk_mark(0x77);
-            #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-            crate::trace_mark(0x35);
             let virtio_display = virtio_gpu::init();
-            #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-            crate::trace_mark(0x36);
-            #[cfg(all(not(feature = "std"), feature = "crosvm"))]
-            disk_mark(0x78);
-            #[cfg(all(not(feature = "std"), feature = "crosvm"))]
-            disk_mark(if virtio_display { 0x21 } else { 0x22 });
             #[cfg(feature = "linux-abi")]
             if virtio_display || display::available() {
-                #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-                crate::trace_mark(0x37);
                 drm::report();
-                #[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-                crate::trace_mark(0x38);
             }
         }
     }
     #[cfg(not(feature = "fog"))]
     vfs::run_self_test();
     crate::log_info!("vfs", "seed complete");
-    #[cfg(all(not(feature = "std"), feature = "crosvm"))]
-    disk_mark(0x31);
     ram_log::log("VFS+SEED OK");
     if silver_microkernel::bundle_sig::signatures_enabled() {
         console::write_str("BUNDLE SIGNATURES: ENFORCED\r\n");
@@ -446,45 +408,6 @@ pub extern "C" fn kernel_main() -> ! {
     }
 
     boot::start::run()
-}
-
-/// Writes one SILVERDB record into the last 16 sectors of the block device.
-/// Unlike `disk_mark` it is not gated by `diag-marks`, so a debug image can
-/// report liveness when the UART is stalled or dropped.
-#[cfg(not(feature = "std"))]
-pub(crate) fn trace_mark(code: u8) {
-    use core::sync::atomic::{AtomicU64, Ordering};
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let mut buffer = [0u8; 512];
-    buffer[..8].copy_from_slice(b"SILVERDB");
-    buffer[8] = code;
-    buffer[9..17].copy_from_slice(&sequence.to_le_bytes());
-    let sectors = crate::block::sector_count();
-    if sectors > 17 {
-        let slot = sectors - 16 + (sequence % 16);
-        let _ = crate::block::write_sector(slot, &buffer);
-    }
-}
-
-pub(crate) fn disk_mark(code: u8) {
-    if !cfg!(feature = "diag-marks") {
-        return;
-    }
-    // A 16-sector ring with a sequence number, so the host can order the
-    // marks and see gaps from a failed write instead of only the last code.
-    use core::sync::atomic::{AtomicU64, Ordering};
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let mut buffer = [0u8; 512];
-    buffer[..8].copy_from_slice(b"SILVERDB");
-    buffer[8] = code;
-    buffer[9..17].copy_from_slice(&sequence.to_le_bytes());
-    let sectors = crate::block::sector_count();
-    if sectors > 17 {
-        let slot = sectors - 16 + (sequence % 16);
-        let _ = crate::block::write_sector(slot, &buffer);
-    }
 }
 
 #[cfg(not(feature = "std"))]
@@ -510,31 +433,3 @@ fn panic(info: &PanicInfo) -> ! {
 
 #[cfg(feature = "std")]
 fn main() {}
-
-
-
-
-/// Debug: replay the guest's denial boot logs over the raw UART from the idle
-/// loop. Userspace output goes through the Howler IPC sink, which stops when
-/// the session blocks; the kernel can still read /tmp directly and print.
-#[cfg(all(feature = "crosvm", feature = "fog-quiet"))]
-pub(crate) fn dump_denial_logs() {
-    for path in [
-        "/tmp/openrc-sysinit.log",
-        "/tmp/seatd.log",
-        "/tmp/deniald.log",
-    ] {
-        crate::ns16550::write_str("\r\n=== ");
-        crate::ns16550::write_str(path);
-        crate::ns16550::write_str(" ===\r\n");
-        let Ok(length) = crate::vfs::file_len("/", path) else {
-            crate::ns16550::write_str("(missing)\r\n");
-            continue;
-        };
-        let start = length.saturating_sub(1400);
-        match crate::vfs::read_at("/", path, start, 1400) {
-            Ok(bytes) => crate::ns16550::write_bytes(&bytes),
-            Err(_) => crate::ns16550::write_str("(unreadable)\r\n"),
-        }
-    }
-}
