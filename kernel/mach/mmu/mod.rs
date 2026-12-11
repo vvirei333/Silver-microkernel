@@ -242,11 +242,18 @@ pub fn device_window_mapped(start: usize, size: usize) -> bool {
 /// Anonymous `mmap` region: a large window between the sparse heap and the user
 /// stack where `SYS_MMAP` places kernel-chosen mappings. It spans the free
 /// `l2_user` slots, so page tables are only allocated once a mapping is placed.
-/// Mappings live above the native image and stack, in free L1 slots, so a
-/// Linux process (bionic scudo) can reserve more than the old ~3 GiB window.
+/// Anonymous mappings start above the native image and stack, in the free
+/// L1 slots. The previous window began at the user image and ended at the
+/// stack guard, which capped a Linux process at ~3 GiB of address space; the
+/// bionic allocator reserves about 8.6 GiB before it runs.
 pub const USER_MMAP_VA: usize = 0x0000_0001_0000_0000;
-/// Anonymous mappings stop below the stack guard page, so they can never
-/// fill the hole that makes a stack overflow fault.
+/// Lowest address a user mapping or PTE may occupy. The first GiB is the
+/// kernel's identity-MMIO slot; the ELF loader has always placed the main
+/// image at 1 GiB (MAIN_BIAS), and ART maps its boot image at ~1.9 GiB, so
+/// both sides of the mmap window must accept fixed mappings from here up.
+pub const USER_MAP_VA_MIN: usize = 0x0000_0000_4000_0000;
+/// 512 GiB is the most an AArch64 48-bit L1 table can index (512 entries of
+/// 1 GiB). Pages and page tables are still allocated lazily on fault.
 pub const USER_MMAP_MAX_VA: usize = 0x0000_0080_0000_0000;
 
 /// Upper bound on the page count of a single anonymous mapping. User-supplied
@@ -327,7 +334,7 @@ const TCR_VALUE: u64 = 16 // T0SZ
     | (0b01 << 10) // ORGN0
     | (0b01 << 8) // IRGN0
     | (0b010 << 32) // IPS
-    | (1 << 37); // TBI0: EL0 tagged pointers ignore the top byte
+    | (1 << 37); // TBI0: EL0 tagged pointers (bionic/scudo) ignore the top byte
 
 #[repr(C, align(4096))]
 struct Table {
@@ -366,6 +373,26 @@ static KERNEL_TTBR1: core::sync::atomic::AtomicUsize = core::sync::atomic::Atomi
 /// (extra = the raw descriptor), 4 = target PTE already live (extra = the
 /// existing entry). Read from a pmemsave dump after the kill; the ring makes
 /// the "reason=map" LAZY_FAIL record specific.
+/// Dumps the most recent page-table installation failures (diagnostic).
+pub fn debug_mmu_fail(count: usize) {
+    let index = MMU_FAIL_INDEX.load(core::sync::atomic::Ordering::Relaxed);
+    crate::console::write_str("MMUFAIL total=");
+    crate::console::write_dec_u64(index as u64);
+    crate::console::write_str("\r\n");
+    let take = count.min(MMU_FAIL_LEN).min(index);
+    for step in 0..take {
+        let slot = (index + MMU_FAIL_LEN - take + step) % MMU_FAIL_LEN;
+        let entry = unsafe { (core::ptr::addr_of!(MMU_FAIL) as *const [[u64; 4]; MMU_FAIL_LEN]).as_ref().unwrap()[slot] };
+        crate::console::write_str("  va=0x");
+        crate::console::write_hex_u64(entry[0]);
+        crate::console::write_str(" arm=");
+        crate::console::write_dec_u64(entry[1]);
+        crate::console::write_str(" extra=0x");
+        crate::console::write_hex_u64(entry[2]);
+        crate::console::write_str("\r\n");
+    }
+}
+
 pub const MMU_FAIL_LEN: usize = 32;
 static MMU_FAIL_INDEX: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 #[no_mangle]

@@ -1492,7 +1492,7 @@ impl Task {
                 if page_count == 0 || page_count > mmu::USER_MMAP_MAX_PAGES {
                     return None;
                 }
-                if address % PAGE_SIZE != 0 || address < mmu::USER_MMAP_VA {
+                if address % PAGE_SIZE != 0 || address < mmu::USER_MAP_VA_MIN {
                     return None;
                 }
                 let span = page_count.checked_mul(PAGE_SIZE)?;
@@ -2266,7 +2266,16 @@ impl Task {
         } else {
             prot
         };
-        if !mmu::map_user_page_at(self.ttbr0, page, physical, map_prot) {
+        // A permission fault can arrive for a page whose PTE already exists
+        // (the initial stack is mapped before ART's own thread stacks are
+        // registered). Replace that descriptor instead of refusing the map.
+        let was_mapped = mmu::user_page_is_mapped(self.ttbr0, page);
+        let mapped = if was_mapped {
+            mmu::remap_user_pages_at(self.ttbr0, page, physical, 1, map_prot)
+        } else {
+            mmu::map_user_page_at(self.ttbr0, page, physical, map_prot)
+        };
+        if !mapped {
             frame_allocator::free_page_tagged(physical, generation);
             self.release_frames(1);
             lazy_fail!(b"map");
@@ -2799,7 +2808,7 @@ impl Task {
         let Some(end) = address.checked_add(span) else {
             return false;
         };
-        if address < mmu::USER_MMAP_VA || end > mmu::USER_MMAP_MAX_VA {
+        if address < mmu::USER_MAP_VA_MIN || end > mmu::USER_MMAP_MAX_VA {
             return false;
         }
 
