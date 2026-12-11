@@ -15,9 +15,6 @@ pub struct Device {
     pub sector_count: fn() -> u64,
     pub read_sector: fn(u64, &mut [u8; SECTOR_SIZE]) -> bool,
     pub write_sector: fn(u64, &[u8; SECTOR_SIZE]) -> bool,
-    /// Batched I/O: one device request for `sectors` consecutive sectors.
-    pub read_sectors: fn(u64, &mut [u8], usize) -> bool,
-    pub write_sectors: fn(u64, &[u8], usize) -> bool,
 }
 
 static mut ACTIVE: Option<Device> = None;
@@ -40,14 +37,15 @@ pub fn init(dtb: Option<&[u8]>) -> bool {
             return true;
         }
     }
+    if let Some((ecam, bus_start, bus_end)) = ecam_host(dtb) {
+        crate::virtio_blk::configure(ecam, bus_start, bus_end);
+    }
     if ecam_available(dtb) && crate::virtio_blk::init() {
         install(Device {
             name: "virtio-blk",
             sector_count: crate::virtio_blk::sector_count,
             read_sector: crate::virtio_blk::read_sector,
             write_sector: crate::virtio_blk::write_sector,
-            read_sectors: crate::virtio_blk::read_sectors,
-            write_sectors: crate::virtio_blk::write_sectors,
         });
         return true;
     }
@@ -60,8 +58,6 @@ fn install_sdhci() {
         sector_count: crate::sdhci::sector_count,
         read_sector: crate::sdhci::read_sector,
         write_sector: crate::sdhci::write_sector,
-        read_sectors: crate::sdhci::read_sectors,
-        write_sectors: crate::sdhci::write_sectors,
     });
 }
 
@@ -97,31 +93,22 @@ pub fn write_sector(sector: u64, buffer: &[u8; SECTOR_SIZE]) -> bool {
         .unwrap_or(false)
 }
 
-/// Reads a run of consecutive sectors. Falls back to one sector at a time
-/// when the device has no batch path, so callers never need two code paths.
-pub fn read_sectors(sector: u64, buffer: &mut [u8], sectors: usize) -> bool {
-    active()
-        .map(|device| (device.read_sectors)(sector, buffer, sectors))
-        .unwrap_or(false)
-}
-
-pub fn write_sectors(sector: u64, buffer: &[u8], sectors: usize) -> bool {
-    active()
-        .map(|device| (device.write_sectors)(sector, buffer, sectors))
-        .unwrap_or(false)
-}
-
-/// True when QEMU's fixed ECAM window is safe to probe.
-fn ecam_available(dtb: Option<&[u8]>) -> bool {
-    let Some(data) = dtb else {
-        return true;
-    };
-    let Some(tree) = Fdt::new(data) else {
-        return false;
-    };
+/// ECAM window and bus range named by the tree, if any.
+fn ecam_host(dtb: Option<&[u8]>) -> Option<(u64, u8, u8)> {
+    let data = dtb?;
+    let tree = Fdt::new(data)?;
     let mut hosts = [PciHost::new(PciHostKind::Ecam, 0, 0, 0, 0); 4];
     let count = tree.pci_hosts(&mut hosts);
     hosts[..count]
         .iter()
-        .any(|host| host.kind == PciHostKind::Ecam)
+        .find(|host| host.kind == PciHostKind::Ecam)
+        .map(|host| (host.base, host.bus_start, host.bus_end))
+}
+
+/// True when an ECAM window is safe to probe.
+fn ecam_available(dtb: Option<&[u8]>) -> bool {
+    match dtb {
+        None => true,
+        Some(_) => ecam_host(dtb).is_some(),
+    }
 }

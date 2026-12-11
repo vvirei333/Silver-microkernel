@@ -32,7 +32,7 @@ fn config_address(bus: u8, device: u8, function: u8, offset: usize) -> usize {
         | (usize::from(device) << 15)
         | (usize::from(function) << 12)
         | (offset & 0xFFC);
-    phys_to_virt(crate::mmu::PCI_ECAM_BASE + address)
+    phys_to_virt(crate::virtio_blk::ecam_base() + address)
 }
 
 unsafe fn read32(address: usize) -> u32 {
