@@ -202,6 +202,51 @@ void _start(void) {
         }
     }
 
+    /* 4. addService with a local node, then getService returns a handle. */
+    if (ok) {
+        unsigned char np[192];
+        unsigned nlen = string16(np, 0, "android.os.IServiceManager");
+        nlen = string16(np, nlen, "silver.node");
+        put32(np, nlen, 0x73622a85u); nlen += 4; /* BINDER_TYPE_BINDER */
+        put32(np, nlen, 0); nlen += 4;           /* flags */
+        put64(np, nlen, 0x12345678UL); nlen += 8;/* binder pointer */
+        put64(np, nlen, 0); nlen += 8;           /* cookie */
+        put32(np, nlen, 0); nlen += 4;           /* allowIsolated */
+        put32(np, nlen, 0); nlen += 4;           /* dumpPriority */
+
+        unsigned char aw[320];
+        put32(aw, 0, 0x40406300);
+        unsigned char *at = aw + 4;
+        for (unsigned i = 0; i < 64; i++) at[i] = 0;
+        put64(at, 0, 0);
+        put32(at, 16, 5); /* ADD_SERVICE */
+        put64(at, 32, nlen);
+        put64(at, 48, (unsigned long)(aw + 68));
+        for (unsigned i = 0; i < nlen; i++) aw[68 + i] = np[i];
+        used = transact(fd, 0, aw, 68 + nlen, read, sizeof(read));
+        num("addService reply: ", used);
+        ok = used >= 72 && get32(read, 72) == 0;
+
+        unsigned char gp[128];
+        unsigned glen = string16(gp, 0, "android.os.IServiceManager");
+        glen = string16(gp, glen, "silver.node");
+        unsigned char gw[256];
+        put32(gw, 0, 0x40406300);
+        unsigned char *gt = gw + 4;
+        for (unsigned i = 0; i < 64; i++) gt[i] = 0;
+        put64(gt, 0, 0);
+        put32(gt, 16, 1); /* GET_SERVICE */
+        put64(gt, 32, glen);
+        put64(gt, 48, (unsigned long)(gw + 68));
+        for (unsigned i = 0; i < glen; i++) gw[68 + i] = gp[i];
+        used = transact(fd, 0, gw, 68 + glen, read, sizeof(read));
+        num("node getService reply: ", used);
+        unsigned long node_handle = get64(read, 84);
+        num("  node handle: ", node_handle);
+        ok = ok && used >= 72 && get32(read, 72) == 0
+             && get32(read, 76) == 0x73682a85u && node_handle >= 0x40000000UL;
+    }
+
     if (ok) { put("BINDER BRIDGE PASS\n", 20); sys3(93, 0, 0, 0); }
     else { put("BINDER BRIDGE FAIL\n", 20); sys3(93, 1, 0, 0); }
     for (;;) {}

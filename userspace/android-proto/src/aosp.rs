@@ -285,27 +285,35 @@ impl<'a> ParcelReader<'a> {
         Some(units)
     }
 
-    /// Reads a `flat_binder_object`. Returns `Some(None)` for a null object.
-    pub fn read_object(&mut self) -> Option<Option<u32>> {
+    /// Reads a `flat_binder_object` without losing its class. A local node
+    /// carries a pointer to the owner's BBinder and its cookie; a handle
+    /// carries the handle number. Returns `(0, 0, 0)` for a null object.
+    pub fn read_object_full(&mut self) -> Option<(u32, u64, u64)> {
         let kind = {
             let bytes = self.take(4)?;
             u32::from_le_bytes(bytes.try_into().unwrap())
         };
         if kind == 0 {
-            return Some(None);
+            return Some((0, 0, 0));
         }
         let _flags = self.take(4)?;
         let pointer = {
             let bytes = self.take(8)?;
             u64::from_le_bytes(bytes.try_into().unwrap())
         };
-        let _cookie = self.take(8)?;
-        if kind == FLAT_TYPE_HANDLE {
-            Some(Some(pointer as u32))
-        } else {
-            // Local binders and fds need the object table, which this layer
-            // does not model yet.
-            None
+        let cookie = {
+            let bytes = self.take(8)?;
+            u64::from_le_bytes(bytes.try_into().unwrap())
+        };
+        Some((kind, pointer, cookie))
+    }
+
+    /// Reads a `flat_binder_object`. Returns `Some(None)` for a null object.
+    pub fn read_object(&mut self) -> Option<Option<u32>> {
+        match self.read_object_full()? {
+            (0, _, _) => Some(None),
+            (FLAT_TYPE_HANDLE, pointer, _) => Some(Some(pointer as u32)),
+            _ => None,
         }
     }
 
@@ -372,6 +380,32 @@ impl<'a> ParcelWriter<'a> {
         self.offset = end;
         Some(())
     }
+}
+
+/// Writes the payload of a context-manager reply for `code` with `handle`.
+/// Shared by `ServiceManager::transact` and any caller that answers a request
+/// itself (local-node registration).
+pub fn write_service_reply(code: u32, handle: Option<u32>, out: &mut [u8]) -> Option<usize> {
+    let mut writer = ParcelWriter::new(out);
+    match code {
+        GET_SERVICE | CHECK_SERVICE => {
+            writer.write_i32(0)?;
+            writer.write_object(handle)?;
+            writer.write_i32(STABILITY_SYSTEM)?;
+        }
+        GET_SERVICE2 | CHECK_SERVICE2 => {
+            writer.write_i32(0)?; // status
+            writer.write_i32(1)?; // kNonNullParcelableFlag (Service)
+            writer.write_i32(0)?; // union tag: serviceWithMetadata
+            writer.write_i32(1)?; // kNonNullParcelableFlag (variant)
+            writer.write_i32(36)?; // variant size
+            writer.write_object(handle)?;
+            writer.write_i32(STABILITY_SYSTEM)?;
+            writer.write_i32(0)?; // isLazyService
+        }
+        _ => return None,
+    }
+    Some(writer.len())
 }
 
 #[cfg(test)]
