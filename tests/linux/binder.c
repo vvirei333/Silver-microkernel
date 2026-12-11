@@ -62,7 +62,7 @@ struct write_read {
     unsigned long read_size, read_consumed, read_buffer;
 };
 
-/* string16: i32 unit count, UTF-16LE units, pad to 4 bytes. */
+/* string16: i32 unit count, UTF-16LE units, terminating NUL, pad to 4 bytes. */
 static unsigned string16(unsigned char *out, unsigned at, const char *text) {
     unsigned n = 0;
     while (text[n]) n++;
@@ -73,6 +73,7 @@ static unsigned string16(unsigned char *out, unsigned at, const char *text) {
         out[at + i * 2 + 1] = 0;
     }
     at += n * 2;
+    at += 2; /* the NUL code unit */
     while (at & 3) out[at++] = 0;
     return at;
 }

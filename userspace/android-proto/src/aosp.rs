@@ -246,8 +246,12 @@ impl<'a> ParcelReader<'a> {
             let bytes = self.take(2)?;
             *slot = u16::from_le_bytes(bytes.try_into().unwrap());
         }
-        // string16 data is padded to a 4-byte boundary.
-        let padding = (4 - (units * 2) % 4) % 4;
+        // libbinder writes the terminating NUL (`size + 1` code units) and
+        // then pads the whole field to a 4-byte boundary. Omitting the NUL
+        // makes `Parcel::readString16Inplace` fail and turns a non-empty
+        // reply into an empty vector.
+        self.take(2)?;
+        let padding = (4 - (units * 2 + 2) % 4) % 4;
         self.take(padding)?;
         Some(units)
     }
@@ -311,7 +315,10 @@ impl<'a> ParcelWriter<'a> {
         for unit in units {
             self.put(&unit.to_le_bytes())?;
         }
-        let padding = (4 - (units.len() * 2) % 4) % 4;
+        // The wire format carries the terminating NUL; `readString16Inplace`
+        // reads `size + 1` code units and rejects a string without it.
+        self.put(&[0_u8; 2])?;
+        let padding = (4 - (units.len() * 2 + 2) % 4) % 4;
         self.put(&[0_u8; 4][..padding])
     }
 
@@ -358,16 +365,19 @@ mod tests {
     fn add_payload(name: &str, handle: u32) -> [u8; 128] {
         let mut out = [0_u8; 128];
         let desc = descriptor();
-        out[..4 + 25 * 2 + 2].copy_from_slice(&desc[..4 + 25 * 2 + 2]);
-        let mut at = 4 + 25 * 2 + 2;
+        // 26 UTF-16 units + terminating NUL, padded to 4 bytes = 60.
+        let desc_len = 4 + 26 * 2 + 2 + ((4 - (26 * 2 + 2) % 4) % 4);
+        out[..desc_len].copy_from_slice(&desc[..desc_len]);
+        let mut at = desc_len;
         out[at..at + 4].copy_from_slice(&(name.len() as i32).to_le_bytes());
         at += 4;
         for (i, &b) in name.as_bytes().iter().enumerate() {
             out[at + i * 2] = b;
         }
         at += name.len() * 2;
-        let padding = (4 - (name.len() * 2) % 4) % 4;
-        out[at + padding.saturating_sub(1)..at + padding].fill(0);
+        // Terminating NUL code unit, then 4-byte alignment (`out` is zeroed).
+        at += 2;
+        let padding = (4 - (name.len() * 2 + 2) % 4) % 4;
         at += padding;
         out[at..at + 4].copy_from_slice(&FLAT_TYPE_HANDLE.to_le_bytes());
         out[at + 4..at + 8].copy_from_slice(&0_u32.to_le_bytes());
@@ -387,8 +397,9 @@ mod tests {
 
         let mut payload = [0_u8; 128];
         let desc = descriptor();
-        payload[..4 + 25 * 2 + 2].copy_from_slice(&desc[..4 + 25 * 2 + 2]);
-        let at = 4 + 25 * 2 + 2;
+        let desc_len = 4 + 26 * 2 + 2 + ((4 - (26 * 2 + 2) % 4) % 4);
+        payload[..desc_len].copy_from_slice(&desc[..desc_len]);
+        let at = desc_len;
         payload[at..at + 4].copy_from_slice(&(12_i32).to_le_bytes());
         for (i, &b) in b"android.echo".iter().enumerate() {
             payload[at + 4 + i * 2] = b;
@@ -409,8 +420,9 @@ mod tests {
         let mut manager = ServiceManager::new();
         let mut payload = [0_u8; 128];
         let desc = descriptor();
-        payload[..4 + 25 * 2 + 2].copy_from_slice(&desc[..4 + 25 * 2 + 2]);
-        let at = 4 + 25 * 2 + 2;
+        let desc_len = 4 + 26 * 2 + 2 + ((4 - (26 * 2 + 2) % 4) % 4);
+        payload[..desc_len].copy_from_slice(&desc[..desc_len]);
+        let at = desc_len;
         payload[at..at + 4].copy_from_slice(&(7_i32).to_le_bytes());
         for (i, &b) in b"missing".iter().enumerate() {
             payload[at + 4 + i * 2] = b;
