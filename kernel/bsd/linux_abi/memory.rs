@@ -359,6 +359,36 @@ pub(super) fn linux_msync(address: u64, length: u64, flags: u64) -> u64 {
     }
 }
 
+/// `mremap`: the bionic CFI shadow writer moves a temporary mapping over a
+/// reserved PROT_NONE range with `MREMAP_FIXED|MREMAP_MAYMOVE`. Only the
+/// same-size, fixed-address case is accepted; other forms fail closed.
+pub(super) fn linux_mremap(
+    old_address: u64,
+    old_size: u64,
+    new_size: u64,
+    flags: u64,
+    new_address: u64,
+) -> u64 {
+    const MREMAP_FIXED: u64 = 2;
+    if old_address == 0
+        || old_size == 0
+        || old_size != new_size
+        || flags & MREMAP_FIXED == 0
+        || new_address == 0
+    {
+        return errno(EINVAL);
+    }
+    match scheduler::mremap_fixed(
+        old_address as usize,
+        old_size as usize,
+        new_size as usize,
+        new_address as usize,
+    ) {
+        Some(address) => address as u64,
+        None => errno(ENOMEM),
+    }
+}
+
 pub(super) fn linux_munmap(address: u64, length: u64) -> u64 {
     if address == 0 || length == 0 {
         return errno(EINVAL);
