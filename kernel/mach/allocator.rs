@@ -12,9 +12,16 @@ use crate::{console, exceptions, frame_allocator, memory};
 /// the ELF loader stages a whole `ld.so`/libc image on the heap and Mesa/GLib
 /// clients allocate more temporary state; shrinking them to 16 MiB was not
 /// verified, so the feature gate keeps that risk out of the console build.
-#[cfg(feature = "linux-abi")]
+/// The bionic probe stages a whole AOSP runtime (linker, libc++, libbinder,
+/// servicemanager) into a heap-backed RamFS, then loads ELF images from it.
+/// 32 MiB was enough for the client tools but fragmented before the larger
+/// libraries when the servicemanager closure was added; 64 MiB keeps the seed
+/// contiguous without pinning a meaningful slice of a 512 MiB VM.
+#[cfg(feature = "bionic-probe")]
+pub const HEAP_PAGES: usize = 16384;
+#[cfg(all(feature = "linux-abi", not(feature = "bionic-probe")))]
 pub const HEAP_PAGES: usize = 8192;
-#[cfg(not(feature = "linux-abi"))]
+#[cfg(all(not(feature = "linux-abi"), not(feature = "bionic-probe")))]
 pub const HEAP_PAGES: usize = 4096;
 pub const HEAP_SIZE: usize = HEAP_PAGES * crate::memory::PAGE_SIZE;
 

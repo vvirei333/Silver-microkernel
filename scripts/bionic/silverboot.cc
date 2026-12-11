@@ -35,7 +35,17 @@ extern Sp cppShimFromAidl(const Sp &) asm(
 extern void setDefaultServiceManager(const Sp &) asm(
     "_ZN7android24setDefaultServiceManagerERKNS_2spINS_15IServiceManagerEEE");
 
+extern "C" char *__progname;
+extern "C" int strncmp(const char *, const char *, unsigned long);
+
 __attribute__((constructor)) static void silver_force_kernel_binder() {
+    // The real servicemanager is itself the context manager: it must call
+    // ProcessState::initWithDriver and set its call restriction before any
+    // threadpool exists. This preload exists for *clients* of the EL0 broker;
+    // initialising ProcessState here would violate that ordering.
+    if (__progname && strncmp(__progname, "servicemanager", 14) == 0) {
+        return;
+    }
     Sp ps = processInitWithDriver("/dev/binder");
     (void)ps;
 
