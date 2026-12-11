@@ -140,6 +140,8 @@ mod ns16550;
 mod platform;
 #[path = "../kernel/platform/power.rs"]
 mod power;
+#[path = "../kernel/platform/pm.rs"]
+mod pm;
 #[path = "../kernel/platform/ram_log.rs"]
 mod ram_log;
 #[path = "../kernel/platform/rtc.rs"]
@@ -278,6 +280,12 @@ pub extern "C" fn kernel_main() -> ! {
     // high-half rebuild is deliberately skipped for this diagnostic build.
     #[cfg(not(feature = "gunyah-vm"))]
     mmu::init();
+    #[cfg(feature = "gunyah-vm")]
+    {
+        // Identity profile: no high-half rebuild, but the SMP self-test and the
+        // AP cache path still need this CPU's read-back SCTLR in the record.
+        cache::record_boot_current();
+    }
 
     // Devices before the console: on a new machine the tree is what names the
     // UART, so the console cannot be chosen before the tree is read. Parsing
