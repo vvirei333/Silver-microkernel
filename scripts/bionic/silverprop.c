@@ -27,6 +27,20 @@ static const struct entry entries[] = {
     // object when an out-of-process servicemanager is expected. silverboot
     // points ProcessState at /dev/binder, so this is the kernel path.
     { "servicemanager.installed", "true" },
+    // What init would set from the build fingerprint. The runtime reads these
+    // before parsing its own arguments: the ABI list decides which native
+    // library directories it accepts, and the SDK level gates API behaviour.
+    { "ro.product.cpu.abilist64", "arm64-v8a" },
+    { "ro.product.cpu.abilist32", "" },
+    { "ro.product.cpu.abilist", "arm64-v8a" },
+    { "ro.product.cpu.abi", "arm64-v8a" },
+    { "ro.build.version.sdk", "36" },
+    { "ro.build.version.release", "16" },
+    { "ro.build.version.codename", "REL" },
+    { "ro.build.type", "userdebug" },
+    { "ro.build.tags", "test-keys" },
+    { "ro.debuggable", "1" },
+    { "ro.zygote", "zygote64" },
 };
 
 #define ENTRY_COUNT (sizeof(entries) / sizeof(entries[0]))
