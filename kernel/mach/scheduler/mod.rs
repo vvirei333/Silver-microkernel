@@ -2349,6 +2349,51 @@ pub fn cow_fault(address: usize, esr: u64) -> bool {
 /// around it. Called only for a fault that repeats, to expose a mapping the
 /// handler leaves read-only (a permission-fault loop).
 #[cfg(feature = "linux-abi")]
+/// Prints the mmap region (and backing file) that contains `pc`, so a
+/// userspace crash can be symbolized without a working debuggerd.
+#[cfg(feature = "linux-abi")]
+pub fn debug_pc_region(pc: usize) {
+    let Some(task) = scheduler_manager()
+        .and_then(|manager| manager.tasks.iter().find(|task| task.id == current_tgid()))
+    else {
+        return;
+    };
+    for region in &task.mmap_regions {
+        let start = region.virtual_address;
+        let end = start + region.page_count * crate::memory::PAGE_SIZE;
+        if pc < start || pc >= end {
+            continue;
+        }
+        crate::console::write_str("  pc-region va=0x");
+        crate::console::write_hex_u64(start as u64);
+        crate::console::write_str(" off=0x");
+        crate::console::write_hex_u64((pc - start) as u64);
+        if let Some((path, file_offset)) = &region.file {
+            crate::console::write_str(" file=");
+            crate::console::write_str(path);
+            crate::console::write_str(" foff=0x");
+            crate::console::write_hex_u64(*file_offset as u64);
+        }
+        crate::console::write_str("\r\n");
+        return;
+    }
+    // The main image and interpreter are not mmap regions; report the image
+    // run so the offset is still meaningful for the executable/linker.
+    if let Some(image) = &task.linux_image {
+        for run in &image.runs {
+            let start = run.virtual_address;
+            if pc >= start && pc < start + run.page_count * crate::memory::PAGE_SIZE {
+                crate::console::write_str("  pc-image va=0x");
+                crate::console::write_hex_u64(start as u64);
+                crate::console::write_str(" off=0x");
+                crate::console::write_hex_u64((pc - start) as u64);
+                crate::console::write_str("\r\n");
+                return;
+            }
+        }
+    }
+}
+
 pub fn log_fault_region(address: usize) {
     let page = address & !(PAGE_SIZE - 1);
     let Some(task) = scheduler_manager()
