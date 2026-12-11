@@ -96,6 +96,7 @@ const SYS_KLOG: u64 = 110;
 const SYS_UART_INFO: u64 = 111;
 const SYS_PORT_ATTACH: u64 = 112;
 const SYS_PORT_FETCH: u64 = 113;
+const SYS_PORT_FETCH_ID: u64 = 127;
 const SYS_PORT_REPLY: u64 = 114;
 
 /// `prot` bits for `mmap`: read / write / execute.
@@ -606,6 +607,22 @@ pub fn port_attach() -> bool {
 /// Fetches one pending port request as `(seq, length)`.
 pub fn port_fetch(buffer: &mut [u8]) -> Option<(u64, usize)> {
     let packed = unsafe { syscall2(SYS_PORT_FETCH, buffer.as_mut_ptr() as u64, buffer.len() as u64) };
+    if packed == SYSCALL_ERROR {
+        return None;
+    }
+    Some((packed >> 32, (packed & 0xffff_ffff) as usize))
+}
+
+/// Fetches one pending request as `(seq, length)` and the submitting task id.
+pub fn port_fetch_id(buffer: &mut [u8], sender: &mut u64) -> Option<(u64, usize)> {
+    let packed = unsafe {
+        syscall3(
+            SYS_PORT_FETCH_ID,
+            buffer.as_mut_ptr() as u64,
+            buffer.len() as u64,
+            sender as *mut u64 as u64,
+        )
+    };
     if packed == SYSCALL_ERROR {
         return None;
     }

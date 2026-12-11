@@ -36,6 +36,9 @@ const DONE: u8 = 3;
 #[derive(Copy, Clone)]
 struct Slot {
     seq: u64,
+    /// Task that submitted the request. Binder delivery keys a looper read by
+    /// this id.
+    sender: u64,
     state: u8,
     write_len: usize,
     read_len: usize,
@@ -45,6 +48,7 @@ struct Slot {
 
 const EMPTY_SLOT: Slot = Slot {
     seq: 0,
+    sender: 0,
     state: FREE,
     write_len: 0,
     read_len: 0,
@@ -88,7 +92,7 @@ pub fn server_alive() -> bool {
 }
 
 /// Queues one request. Fails when every slot is busy or no server is attached.
-pub fn submit(bytes: &[u8]) -> Option<u64> {
+pub fn submit(sender: u64, bytes: &[u8]) -> Option<u64> {
     if bytes.len() > MAX_BUFFER {
         return None;
     }
@@ -106,13 +110,14 @@ pub fn submit(bytes: &[u8]) -> Option<u64> {
     slot.write_len = bytes.len();
     slot.read_len = 0;
     slot.seq = seq;
+    slot.sender = sender;
     slot.state = REQUEST;
     Some(seq)
 }
 
 /// Server side: copies the oldest untaken request into `out`, marks it taken
 /// and returns `(seq, len)`. A taken request is only released by `complete`.
-pub fn take_write(out: &mut [u8]) -> Option<(u64, usize)> {
+pub fn take_write(out: &mut [u8]) -> Option<(u64, u64, usize)> {
     let mut port = PORT.lock();
     let mut chosen: Option<usize> = None;
     for (index, slot) in port.slots.iter().enumerate() {
@@ -129,7 +134,7 @@ pub fn take_write(out: &mut [u8]) -> Option<(u64, usize)> {
     let slot = &mut port.slots[index];
     out[..slot.write_len].copy_from_slice(&slot.write[..slot.write_len]);
     slot.state = TAKEN;
-    Some((slot.seq, slot.write_len))
+    Some((slot.seq, slot.sender, slot.write_len))
 }
 
 /// Server side: publishes the reply for `seq`.
@@ -170,6 +175,22 @@ pub fn wait_done(seq: u64) -> bool {
         crate::scheduler::sleep(1);
     }
     false
+}
+
+/// Releases a request the server took but will never answer (the caller timed
+/// out or the server deferred it). Without this a deferred looper read would
+/// leak its slot forever.
+pub fn abandon(seq: u64) -> bool {
+    let mut port = PORT.lock();
+    let Some(slot) = port
+        .slots
+        .iter_mut()
+        .find(|slot| slot.seq == seq && slot.state == TAKEN)
+    else {
+        return false;
+    };
+    *slot = EMPTY_SLOT;
+    true
 }
 
 /// Client side: copies the completed reply for `seq` into `out`, frees the

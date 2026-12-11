@@ -115,9 +115,33 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
 
     let mut reassembler = Reassembler::new();
     let mut port_request = [0_u8; PORT_BUFFER];
+    // A looper thread with nothing to write blocks in the ioctl waiting for
+    // commands. Park its sequence instead of answering NOOP (which would make
+    // libbinder spin); a later transaction completes it. The kernel abandons a
+    // parked sequence after its wait timeout, and the entry is replaced on the
+    // next fetch from the same task.
+    const MAX_PENDING: usize = 16;
+    let mut pending: [(u64, u64); MAX_PENDING] = [(0, 0); MAX_PENDING];
     loop {
         if port_attached {
-            if let Some((seq, length)) = syscall::port_fetch(&mut port_request) {
+            let mut sender = 0_u64;
+            if let Some((seq, length)) = syscall::port_fetch_id(&mut port_request, &mut sender) {
+                if length == 0 {
+                    if let Some(slot) = pending
+                        .iter_mut()
+                        .find(|slot| slot.0 == sender || slot.0 == 0)
+                    {
+                        *slot = (sender, seq);
+                    }
+                    continue;
+                }
+                // A non-empty write means the task is active again; any parked
+                // read of its own is stale.
+                for slot in pending.iter_mut() {
+                    if slot.0 == sender {
+                        *slot = (0, 0);
+                    }
+                }
                 let mut read = [0_u8; android_proto::MAX_PAYLOAD];
                 let reply = match broker.write_read(&port_request[..length], &mut read) {
                     Ok(len) => &read[..len],
