@@ -1460,6 +1460,13 @@ impl Task {
         let Some(end) = address.checked_add(length) else {
             return false;
         };
+        // The kernel-provided stack is not an mmap region. Without this check a
+        // hint near the stack top (ART maps boot jars just below it) is
+        // considered free and the file mapping replaces the live stack pages;
+        // bionic then reads jar bytes as frame slots and faults in libdexfile.
+        if address < mmu::USER_STACK_VA + mmu::USER_STACK_SIZE && end > mmu::USER_STACK_GUARD_VA {
+            return false;
+        }
         self.mmap_regions.iter().all(|region| {
             let region_end = region
                 .virtual_address
@@ -1500,6 +1507,19 @@ impl Task {
                 if end > mmu::USER_MMAP_MAX_VA {
                     return None;
                 }
+                // `MAP_FIXED` over the running stack cannot be supported: the
+                // task would resume on file bytes. Reject even though Linux
+                // technically allows replacing the mapping.
+                if address < mmu::USER_STACK_VA + mmu::USER_STACK_SIZE
+                    && end > mmu::USER_STACK_GUARD_VA
+                {
+                    crate::console::write_str("MMAP FIXED-STACK reject va=0x");
+                    crate::console::write_hex_u64(address as u64);
+                    crate::console::write_str(" len=0x");
+                    crate::console::write_hex_u64(span as u64);
+                    crate::console::write_str("\r\n");
+                    return None;
+                }
                 // Linux `MAP_FIXED` replaces whatever was mapped in the range.
                 // The dynamic loader relies on this after reserving a whole
                 // library span with `PROT_NONE` and mapping each segment over
@@ -1519,6 +1539,15 @@ impl Task {
             )?,
         };
 
+        if virtual_address >= 0xEF00_0000 && virtual_address < 0xF100_0000 {
+            crate::console::write_str("MMAP NEARSTACK va=0x");
+            crate::console::write_hex_u64(virtual_address as u64);
+            crate::console::write_str(" fixed=");
+            crate::console::write_dec_u64(fixed.is_some() as u64);
+            crate::console::write_str(" len=0x");
+            crate::console::write_hex_u64(length as u64);
+            crate::console::write_str("\r\n");
+        }
         if self.mmap_regions.len() >= MAX_MMAP_REGIONS {
             return None;
         }

@@ -980,7 +980,7 @@ fn spawn_linux_argv(path_ptr: u64, extra: &[Vec<u8>]) -> u64 {
             b"XDG_CACHE_HOME=/tmp/.cache".to_vec(),
             // The SFS root is mounted at /sfs, so that is where shared
             // libraries live. A real distro would use /lib and /usr/lib.
-            b"LD_LIBRARY_PATH=/sfs:/system/lib64:/apex/com.android.art/lib64:/system/lib64/d1:/system/lib64/d2:/system/lib64/d3:/system/lib64/d4:/system/lib64/d5:/system/lib64/d6:/system/lib64/d7:/system/lib64/d8:/system/lib64/d9:/system/lib64/d10:/system/lib64/d11:/system/lib64/d12:/system/lib64/d13:/system/lib64/d14:/system/lib64/d15:/apex/com.android.art/lib64".to_vec(),
+            b"LD_LIBRARY_PATH=/sfs:/system/lib64:/apex/com.android.art/lib64:/apex/com.android.i18n/lib64:/system/lib64/d1:/system/lib64/d2:/system/lib64/d3:/system/lib64/d4:/system/lib64/d5:/system/lib64/d6:/system/lib64/d7:/system/lib64/d8:/system/lib64/d9:/system/lib64/d10:/system/lib64/d11:/system/lib64/d12:/system/lib64/d13:/system/lib64/d14:/system/lib64/d15:/apex/com.android.art/lib64".to_vec(),
             // Android's property area is created by init, which this image
             // does not run yet. The bionic probe preloads a tiny shim so
             // libbinder's servicemanager waits return instead of spinning.
