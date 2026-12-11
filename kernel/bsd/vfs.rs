@@ -61,6 +61,14 @@ pub const MAX_FILE_BYTES: usize = 256 * 1024 * 1024;
 /// backend. Accounting the logical length was not enough: `Vec` growth keeps
 /// spare capacity, so several backends could hold far more memory than
 /// `MAX_VFS_BYTES` while all lengths summed below it.
+/// The bionic probe seeds the linker, libc++, libbinder and the
+/// servicemanager closure. RamFs accounts `Vec` capacity rounded up to a power
+/// of two, so the logical ~5 MiB closure reserves well over 8 MiB. 32 MiB
+/// matches the 64 MiB kernel heap used by that image; every other profile
+/// keeps the original 8 MiB budget.
+#[cfg(feature = "bionic-probe")]
+pub const MAX_VFS_BYTES: usize = 32 * 1024 * 1024;
+#[cfg(not(feature = "bionic-probe"))]
 pub const MAX_VFS_BYTES: usize = 8 * 1024 * 1024;
 /// Payload capacity reserved by all live RamFs backends. Kept in one place so
 /// a second mount cannot get a fresh per-backend allowance.

@@ -23,14 +23,16 @@ pull() {
     fi
 }
 
-# Main executable and interpreter.
+# Main executables and interpreter.
 pull /system/bin/service
+pull /system/bin/servicemanager
 pull /apex/com.android.runtime/bin/linker64
-# Direct dependencies of `service` and `libbinder`.
+# Direct dependencies of `service`, `servicemanager` and `libbinder`.
 for lib in \
     libc.so libm.so libdl.so libdl_android.so libc++.so libstdc++.so \
     libutils.so libcutils.so liblog.so libbase.so libbinder.so \
-    libapexsupport.so libvndksupport.so; do
+    libapexsupport.so libvndksupport.so libvintf.so libtinyxml2.so libz.so \
+    libselinux.so libperfetto_c.so libpcre2.so libpackagelistparser.so; do
     if [ -e "/system/lib64/$lib" ]; then :; fi
     pull "/system/lib64/$lib"
 done
