@@ -619,7 +619,7 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
                     return errno(EAGAIN);
                 }
                 let mut reply = alloc::vec![0_u8; crate::port::MAX_BUFFER];
-                let Some(length) = crate::port::take_read(&mut reply) else {
+                let Some(length) = crate::port::take_read(seq, &mut reply) else {
                     return errno(EIO);
                 };
                 // `read_size == 0` is a write-only flush (BC_ACQUIRE,
