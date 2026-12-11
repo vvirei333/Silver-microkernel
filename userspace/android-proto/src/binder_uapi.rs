@@ -62,21 +62,21 @@ pub const BC_ATTEMPT_ACQUIRE: u32 = ioc(IOC_WRITE, b'c' as u32, 0x12, 8);
 // ---------------------------------------------------------------------------
 
 pub const BR_OK: u32 = ioc(0, b'r' as u32, 1, 0);
-pub const BR_TRANSACTION: u32 = ioc(IOC_WRITE, b'r' as u32, 2, TransactionData::LEN as u32);
-pub const BR_REPLY: u32 = ioc(IOC_WRITE, b'r' as u32, 3, TransactionData::LEN as u32);
-pub const BR_ACQUIRE_RESULT: u32 = ioc(IOC_WRITE, b'r' as u32, 4, 4);
+pub const BR_TRANSACTION: u32 = ioc(IOC_READ, b'r' as u32, 2, TransactionData::LEN as u32);
+pub const BR_REPLY: u32 = ioc(IOC_READ, b'r' as u32, 3, TransactionData::LEN as u32);
+pub const BR_ACQUIRE_RESULT: u32 = ioc(IOC_READ, b'r' as u32, 4, 4);
 pub const BR_DEAD_REPLY: u32 = ioc(0, b'r' as u32, 5, 0);
 pub const BR_TRANSACTION_COMPLETE: u32 = ioc(0, b'r' as u32, 6, 0);
-pub const BR_INCREFS: u32 = ioc(IOC_WRITE, b'r' as u32, 7, 16);
-pub const BR_ACQUIRE: u32 = ioc(IOC_WRITE, b'r' as u32, 8, 16);
-pub const BR_RELEASE: u32 = ioc(IOC_WRITE, b'r' as u32, 9, 16);
-pub const BR_DECREFS: u32 = ioc(IOC_WRITE, b'r' as u32, 0x0a, 16);
-pub const BR_ATTEMPT_ACQUIRE: u32 = ioc(IOC_WRITE, b'r' as u32, 0x0b, 8);
+pub const BR_INCREFS: u32 = ioc(IOC_READ, b'r' as u32, 7, 16);
+pub const BR_ACQUIRE: u32 = ioc(IOC_READ, b'r' as u32, 8, 16);
+pub const BR_RELEASE: u32 = ioc(IOC_READ, b'r' as u32, 9, 16);
+pub const BR_DECREFS: u32 = ioc(IOC_READ, b'r' as u32, 0x0a, 16);
+pub const BR_ATTEMPT_ACQUIRE: u32 = ioc(IOC_READ, b'r' as u32, 0x0b, 8);
 pub const BR_NOOP: u32 = ioc(0, b'r' as u32, 0x0c, 0);
 pub const BR_SPAWN_LOOPER: u32 = ioc(0, b'r' as u32, 0x0d, 0);
 pub const BR_FINISHED: u32 = ioc(0, b'r' as u32, 0x0e, 0);
-pub const BR_DEAD_BINDER: u32 = ioc(IOC_WRITE, b'r' as u32, 0x0f, 8);
-pub const BR_CLEAR_DEATH_NOTIFICATION_DONE: u32 = ioc(IOC_WRITE, b'r' as u32, 0x10, 8);
+pub const BR_DEAD_BINDER: u32 = ioc(IOC_READ, b'r' as u32, 0x0f, 8);
+pub const BR_CLEAR_DEATH_NOTIFICATION_DONE: u32 = ioc(IOC_READ, b'r' as u32, 0x10, 8);
 pub const BR_FAILED_REPLY: u32 = ioc(0, b'r' as u32, 0x11, 0);
 
 // ---------------------------------------------------------------------------
@@ -524,8 +524,8 @@ mod tests {
         assert_eq!(BC_REPLY, 0x4040_6301);
         assert_eq!(BC_ENTER_LOOPER, 0x0000_630c);
         assert_eq!(BC_FREE_BUFFER, 0x4008_6311);
-        assert_eq!(BR_TRANSACTION, 0x4040_7202);
-        assert_eq!(BR_REPLY, 0x4040_7203);
+        assert_eq!(BR_TRANSACTION, 0x8040_7202);
+        assert_eq!(BR_REPLY, 0x8040_7203);
         assert_eq!(BR_DEAD_REPLY, 0x0000_7205);
         assert_eq!(BR_TRANSACTION_COMPLETE, 0x0000_7206);
         assert_eq!(BR_FAILED_REPLY, 0x0000_7211);
