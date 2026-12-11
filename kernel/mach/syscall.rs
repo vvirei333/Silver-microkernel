@@ -136,6 +136,12 @@ pub const SYS_POWER_SUSPEND: u64 = 123;
 /// `pm_stats(buffer)`: process-lifecycle event counters since boot
 /// (`froze`/`thawed`/`killed`). Read-only; `dragon status` uses it.
 pub const SYS_PM_STATS: u64 = 124;
+/// `task_freeze_id(pid)`: freeze any live task by task id. Requires the
+/// global `CAP_POLICY` privilege; the policy daemon (`dragon`) uses it to
+/// suspend a victim selected from `SYS_TASK_LIST`.
+pub const SYS_TASK_FREEZE_ID: u64 = 125;
+/// `task_thaw_id(pid)`: reverse `SYS_TASK_FREEZE_ID`. Requires `CAP_POLICY`.
+pub const SYS_TASK_THAW_ID: u64 = 126;
 pub const SYS_MMAP: u64 = 72;
 pub const SYS_MUNMAP: u64 = 73;
 pub const SYS_MOUNT: u64 = 80;
@@ -515,6 +521,24 @@ fn dispatch_for_personality(frame: &mut [u64; FRAME_QUADWORDS], number: u64) -> 
         SYS_POWER_CHARGE => sys_power_charge(frame[0]),
         SYS_POWER_SUSPEND => sys_power_suspend(frame[0]),
         SYS_PM_STATS => sys_pm_stats(frame[0]),
+        SYS_TASK_FREEZE_ID => {
+            if scheduler::current_task_has_rights(capability::CAP_POLICY)
+                && scheduler::freeze_task(frame[0])
+            {
+                0
+            } else {
+                SYSCALL_ERROR
+            }
+        }
+        SYS_TASK_THAW_ID => {
+            if scheduler::current_task_has_rights(capability::CAP_POLICY)
+                && scheduler::thaw_task(frame[0])
+            {
+                0
+            } else {
+                SYSCALL_ERROR
+            }
+        }
         SYS_FS_OPEN => sys_fs_open(frame[0], frame[1]),
         SYS_FS_READ => sys_fs_read(frame[0], frame[1], frame[2]),
         SYS_FS_WRITE => sys_fs_write(frame[0], frame[1], frame[2]),
