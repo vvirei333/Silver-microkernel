@@ -483,7 +483,7 @@ pub(super) fn map_user_pages_at_inner(
     let Some(end) = virtual_address.checked_add(span) else {
         return false;
     };
-    if virtual_address < USER_MMAP_VA || end > USER_MMAP_MAX_VA {
+    if virtual_address < USER_MAP_VA_MIN || end > USER_MMAP_MAX_VA {
         return false;
     }
 
@@ -614,7 +614,7 @@ pub fn replace_user_page(ttbr0: usize, virtual_address: usize, physical: usize, 
     let Some(end) = virtual_address.checked_add(GRANULE) else {
         return false;
     };
-    if virtual_address < USER_MMAP_VA || end > USER_MMAP_MAX_VA {
+    if virtual_address < USER_MAP_VA_MIN || end > USER_MMAP_MAX_VA {
         return false;
     }
     let root = root_of(ttbr0);
