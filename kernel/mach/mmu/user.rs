@@ -588,6 +588,9 @@ pub(super) fn map_user_pages_at_inner(
     // kernel lock and the target space is not executing on another CPU, so no
     // translation can be observed between the individual entry writes.
     finish_table_changes_for(ttbr0);
+    if prot & PROT_EXEC != 0 {
+        super::invalidate_icache_range(virtual_address, page_count * GRANULE);
+    }
     true
 }
 
@@ -923,6 +926,9 @@ pub fn remap_user_pages_at(
         }
     }
     finish_table_changes_for(ttbr0);
+    if prot & PROT_EXEC != 0 {
+        super::invalidate_icache_range(virtual_address, page_count * GRANULE);
+    }
     true
 }
 
