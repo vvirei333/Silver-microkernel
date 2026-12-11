@@ -113,6 +113,34 @@ pub extern "C" fn silver_handle_user_fault(_frame: *mut u64, esr: u64, elr: u64,
         crate::gdb::serve(_frame, esr, elr, far);
         silver_handle_task_fault(esr, elr, far);
     }
+    // Only a translation/permission abort can be repaired by paging one
+    // page in. An "unknown reason" exception (EC=0) or any other class means
+    // the task is corrupt; retrying it loops on the same instruction forever
+    // and floods the console, so let the normal kill path take it.
+    let class = (esr >> 26) & 0x3f;
+    if class != 0x24 && class != 0x20 {
+        dump_user_frame(_frame, esr, elr, far);
+        silver_handle_task_fault(esr, elr, far);
+    }
+    // A fault that repeats at the same address is a handler bug or a PTE
+    // that never becomes mapped. Do not spin: kill the task after a bounded
+    // number of retries.
+    {
+        use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+        static LAST_FAR: AtomicU64 = AtomicU64::new(u64::MAX);
+        static REPEATS: AtomicUsize = AtomicUsize::new(0);
+        let last = LAST_FAR.load(Ordering::Relaxed);
+        if last == far {
+            let repeats = REPEATS.fetch_add(1, Ordering::Relaxed) + 1;
+            if repeats > 64 {
+                dump_user_frame(_frame, esr, elr, far);
+                silver_handle_task_fault(esr, elr, far);
+            }
+        } else {
+            LAST_FAR.store(far, Ordering::Relaxed);
+            REPEATS.store(0, Ordering::Relaxed);
+        }
+    }
     #[cfg(feature = "gdb-stub")]
     crate::debug::set_fault_context(far, elr);
     let recovered = {

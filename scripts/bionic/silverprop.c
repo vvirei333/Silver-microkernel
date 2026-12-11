@@ -35,12 +35,24 @@ static const struct entry entries[] = {
     { "ro.product.cpu.abilist", "arm64-v8a" },
     { "ro.product.cpu.abi", "arm64-v8a" },
     { "ro.build.version.sdk", "36" },
-    { "ro.build.version.release", "16" },
+    { "ro.build.version.sdk_full", "36.0.0" },
+    { "ro.build.version.release", "16.0" },
     { "ro.build.version.codename", "REL" },
     { "ro.build.type", "userdebug" },
     { "ro.build.tags", "test-keys" },
     { "ro.debuggable", "1" },
     { "ro.zygote", "zygote64" },
+    // The device boots with userfaultfd GC; ART picks the read-barrier state
+    // from this property, and the generated boot image was compiled to match.
+    { "ro.dalvik.vm.enable_uffd_gc", "true" },
+    { "dalvik.vm.usejit", "true" },
+    { "dalvik.vm.isa.arm64.variant", "cortex-a75" },
+    { "dalvik.vm.isa.arm64.features", "runtime" },
+    { "dalvik.vm.heapsize", "512m" },
+    { "dalvik.vm.heapstartsize", "16m" },
+    { "dalvik.vm.heapgrowthlimit", "256m" },
+    { "dalvik.vm.image-dex2oat-Xmx", "64m" },
+    { "dalvik.vm.dex2oat64.enabled", "true" },
 };
 
 #define ENTRY_COUNT (sizeof(entries) / sizeof(entries[0]))
