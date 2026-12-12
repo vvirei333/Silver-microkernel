@@ -449,6 +449,57 @@ pub(super) fn linux_wait4(pid: i64, status_pointer: u64, options: u64) -> Result
     }
 }
 
+/// `rt_sigsuspend(2)`: install `mask`, sleep until a deliverable signal is
+/// pending, then restore the caller's previous mask and return EINTR. The
+/// pending signal is delivered on the return to EL0, so the handler runs with
+/// the mask that was passed to sigsuspend; mksh waits for SIGCHLD this way and
+/// spins forever if the call is ENOSYS.
+pub(super) fn linux_rt_sigsuspend(mask_pointer: u64, size: u64) -> u64 {
+    if mask_pointer == 0 || size < 8 {
+        return errno(EINVAL);
+    }
+    let mut raw = [0_u8; 8];
+    if user_memory::copy_from_user(mask_pointer, &mut raw).is_err() {
+        return errno(EFAULT);
+    }
+    let mask = u64::from_le_bytes(raw);
+    let task = scheduler::current_task_id();
+    let previous = crate::linux_signal::blocked(task);
+    crate::linux_signal::set_blocked(task, mask);
+    let ready = loop {
+        let ready = crate::linux_signal::pending(task) & !crate::linux_signal::blocked(task);
+        if ready != 0 {
+            break ready;
+        }
+        scheduler::sleep(1);
+    };
+    // Default-ignored signals (SIGCHLD, SIGCONT, SIGWINCH, ...) wake
+    // sigsuspend but have no handler to run. Consume them here or the bit
+    // stays pending forever and every retry returns immediately (mksh spins
+    // on sigsuspend instead of reaping its child).
+    for signal in 1..=64_u32 {
+        let bit = 1_u64 << (signal - 1);
+        if ready & bit == 0 {
+            continue;
+        }
+        let handler = crate::linux_signal::action(task, signal)
+            .map(|action| action.handler)
+            .unwrap_or(crate::linux_signal::SIG_DFL);
+        let ignored = handler == crate::linux_signal::SIG_IGN
+            || (handler == crate::linux_signal::SIG_DFL
+                && !crate::linux_signal::default_terminates(signal));
+        if ignored {
+            crate::linux_signal::clear_pending(task, signal);
+        } else {
+            // The caller's previous mask (restored now) may block this
+            // signal; it still has to run the handler that woke sigsuspend.
+            crate::linux_signal::force_delivery(task, signal);
+        }
+    }
+    crate::linux_signal::set_blocked(task, previous);
+    errno(EINTR)
+}
+
 /// `rt_sigprocmask(2)`: block/unblock/set the calling task's signal mask.
 pub(super) fn linux_rt_sigprocmask(how: u64, set_pointer: u64, old_pointer: u64) -> u64 {
     let task = scheduler::current_task_id();

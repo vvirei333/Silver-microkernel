@@ -4446,7 +4446,7 @@ fn notify_parent_exit(manager: &TaskManager, id: u64) {
     let Some(parent) = task.ppid else {
         return;
     };
-    if task_alive(parent) && crate::linux_signal::has_table(parent) {
+    if task_alive(parent) {
         crate::linux_signal::raise(parent, crate::linux_signal::SIGCHLD);
     }
 }

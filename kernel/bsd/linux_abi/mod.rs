@@ -48,6 +48,7 @@ const EFAULT: u64 = 14;
 const ENOTDIR: u64 = 20;
 const EISDIR: u64 = 21;
 const EINVAL: u64 = 22;
+const EINTR: u64 = 4;
 const EMFILE: u64 = 24;
 const EEXIST: u64 = 17;
 const ENOTTY: u64 = 25;

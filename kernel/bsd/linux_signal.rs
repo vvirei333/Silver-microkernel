@@ -37,6 +37,10 @@ struct Table {
     actions: Vec<Option<Action>>,
     blocked: u64,
     pending: u64,
+    /// Signals that must be delivered despite `blocked`: a sigsuspend that
+    /// returns with the caller's old mask restored still has to run the
+    /// handler that woke it.
+    forced: u64,
     /// Registered `sigaltstack` (sp, size), if any.
     altstack: Option<(u64, u64)>,
     /// True while a handler is running on the alternate stack, so a nested
@@ -86,6 +90,7 @@ fn with_table<R>(task: u64, action: impl FnOnce(&mut Table) -> R) -> R {
                 actions,
                 blocked: 0,
                 pending: 0,
+                forced: 0,
                 altstack: None,
                 on_altstack: false,
             });
@@ -164,6 +169,22 @@ pub fn raise(task: u64, signal: u32) -> bool {
 pub fn clear_pending(task: u64, signal: u32) {
     if let Some(bit) = bit(signal) {
         with_table(task, |table| table.pending &= !bit);
+    }
+}
+
+pub fn forced(task: u64) -> u64 {
+    with_table(task, |table| table.forced)
+}
+
+pub fn force_delivery(task: u64, signal: u32) {
+    if let Some(bit) = bit(signal) {
+        with_table(task, |table| table.forced |= bit);
+    }
+}
+
+pub fn clear_forced(task: u64, signal: u32) {
+    if let Some(bit) = bit(signal) {
+        with_table(task, |table| table.forced &= !bit);
     }
 }
 
@@ -274,7 +295,7 @@ pub fn deliver_pending(
 ) {
     let task = scheduler::current_task_id();
     let blocked = blocked(task);
-    let deliverable = pending(task) & !blocked;
+    let deliverable = pending(task) & (!blocked | forced(task));
     if deliverable == 0 {
         return;
     }
@@ -289,10 +310,12 @@ pub fn deliver_pending(
         let action = action(task, signal).unwrap_or_default();
         if action.handler == SIG_IGN {
             clear_pending(task, signal);
+            clear_forced(task, signal);
             continue;
         }
         if action.handler == SIG_DFL {
             clear_pending(task, signal);
+            clear_forced(task, signal);
             if default_terminates(signal) {
                 terminate(signal);
             }
@@ -398,6 +421,7 @@ pub fn deliver_pending(
             set_action(task, signal, Action::default());
         }
         clear_pending(task, signal);
+        clear_forced(task, signal);
         return;
     }
 }

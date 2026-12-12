@@ -1023,6 +1023,7 @@ fn spawn_linux_argv(path_ptr: u64, extra: &[Vec<u8>]) -> u64 {
             "libsilverexit.so",
             "libsilverlog.so",
             "libsilverprop.so",
+            "libsilverselinux.so",
             "libsilverboot.so",
         ] {
             let path = format!("/system/lib64/{shim}");

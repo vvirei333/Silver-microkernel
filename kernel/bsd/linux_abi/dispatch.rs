@@ -84,6 +84,7 @@ const SYS_CLOCK_NANOSLEEP: u64 = 115;
 const SYS_NANOSLEEP: u64 = 101;
 const SYS_GETTIMEOFDAY: u64 = 169;
 const SYS_RT_SIGPROCMASK: u64 = 135;
+const SYS_RT_SIGSUSPEND: u64 = 133;
 const SYS_UNAME: u64 = 160;
 const SYS_GETPID: u64 = 172;
 const SYS_GETPPID: u64 = 173;
@@ -424,11 +425,15 @@ fn dispatch_inner(
         // x86-64, the thread pointer is the *fourth* argument and the child
         // tid pointer the fifth (see glibc's aarch64 clone.S).
         SYS_CLONE => linux_clone(frame, args[0], args[1], args[2], args[3], args[4]),
-        SYS_WAIT4 => finish(linux_wait4(args[0] as i64, args[1], args[2])),
+        // `pid_t` is a 32-bit int. AArch64 writes to w0 zero the upper half,
+        // so wait4(-1) arrives as 0x00000000FFFFFFFF and must be truncated
+        // and sign-extended again.
+        SYS_WAIT4 => finish(linux_wait4((args[0] as u32) as i32 as i64, args[1], args[2])),
         SYS_SET_TID_ADDRESS => scheduler::current_task_id(),
         SYS_SET_ROBUST_LIST => 0, // single-threaded: nothing to register
         SYS_CLOCK_GETTIME => linux_clock_gettime(args[0], args[1]),
         SYS_RT_SIGPROCMASK => linux_rt_sigprocmask(args[0], args[1], args[2]),
+        SYS_RT_SIGSUSPEND => linux_rt_sigsuspend(args[0], args[1]),
         SYS_SIGNALFD4 => linux_signalfd4(args[0], args[1], args[2], args[3]),
         SYS_FSYNC | SYS_FDATASYNC => {
             // The VFS is RAM-backed (scratch tree) or writes straight through
