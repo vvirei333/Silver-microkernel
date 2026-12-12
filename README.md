@@ -52,9 +52,10 @@ cargo build --release --target aarch64-unknown-none \
 scripts/build.sh kernel release
 ```
 
-The kernel embeds the distribution's EL0 payloads at build time (the console
-services, `silverd`, the shell, the Android personality stubs). Point the
-build at that checkout with:
+The kernel builds **standalone**; without a payload it embeds empty EL0
+placeholders and expects the distribution image to provide `init`. To embed
+the console services, `silverd`, the shell and the Android personality stubs,
+point the build at the distribution userspace:
 
 ```sh
 SILVER_USERSPACE_DIR=../WerewolfOS/os/userspace \
@@ -62,9 +63,10 @@ SILVER_USERSPACE_DIR=../WerewolfOS/os/userspace \
     --no-default-features --features no_std,android-personality,linux-abi
 ```
 
-A sibling `../WerewolfOS/os/userspace` is discovered automatically. The
-distribution also passes `SILVER_LINK_PA`, `SILVER_DRAM_BASE` and
-`SILVER_KERNEL_VIRT_BASE` for board placement.
+A sibling `../WerewolfOS/os/userspace` (or the `os/userspace` next to a
+`kernel/` submodule) is discovered automatically. The distribution also passes
+`SILVER_LINK_PA`, `SILVER_DRAM_BASE` and `SILVER_KERNEL_VIRT_BASE` for board
+placement; none of them are required for a generic build.
 
 ## Features
 

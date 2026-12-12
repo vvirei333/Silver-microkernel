@@ -22,7 +22,7 @@ writing a second POSIX kernel. Silver stays a microkernel; POSIX is a
 | IOKit | driver matching, services, user clients, power | `DRIVER_MODEL.md`, capability-gated driver tasks | `kernel/iokit/` |
 | libkern | alloc, collections, printf, crypto helpers | utility modules inside `src/` | `kernel/libkern/` |
 | platform | ARM64, GIC, timers, UART, PCI | `src/platform`-style modules | `kernel/platform/` |
-| libSystem / launchd | userspace POSIX + init | Howl, silverd, glibc stack | `userspace/libsystem`, `userspace/launchd` |
+| libSystem / launchd | userspace POSIX + init | Howl, silverd, glibc stack | WerewolfOS `os/userspace` (libsystem, launchd) |
 
 ## Proposed tree (target, not a big-bang move)
 
@@ -34,11 +34,11 @@ kernel/
   libkern/     alloc, collections, printf, checksum
   platform/    arm64, gic, timer, uart, pci, virtio
   conf/        platform configs and feature gates
-userspace/
-  libsystem/   POSIX/Darwin-compatible shims over Silver IPC
-  posix_server/ optional userspace personality host
-  launchd/     silverd (native init)
-  drivers/     user-space driver tasks
+# userspace/ is distribution content and lives in WerewolfOS os/userspace:
+#   libsystem/     POSIX/Darwin-compatible shims over Silver IPC
+#   posix_server/  optional userspace personality host
+#   launchd/       silverd (native init)
+#   drivers/       user-space driver tasks
 tests/
   mach/  bsd/  iokit/  linux-abi/
 ```

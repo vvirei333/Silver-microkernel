@@ -24,6 +24,7 @@ pub extern "C" fn silver_handle_task_fault(esr: u64, elr: u64, far: u64) -> ! {
         // Fault forensics: the mmap region around FAR and the dying task's
         // last syscalls. Both are read-only ring/region walks, no allocation.
         scheduler::debug_fault_region(far as usize);
+        #[cfg(feature = "linux-abi")]
         scheduler::debug_pc_region(elr as usize);
     }
     // The task touched something it must not (unmapped VA, privileged MSR,

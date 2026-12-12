@@ -635,8 +635,12 @@ fn dispatch_for_personality(frame: &mut [u64; FRAME_QUADWORDS], number: u64) -> 
         SYS_PCI_WRITE => sys_pci_write(frame[0], frame[1]),
         SYS_SPAWN_PATH => sys_spawn_path(frame[0]),
         #[cfg(feature = "linux-abi")]
+        #[cfg(feature = "linux-abi")]
         SYS_SPAWN_LINUX_PATH => sys_spawn_linux_path(frame[0]),
+        #[cfg(feature = "linux-abi")]
         SYS_SPAWN_LINUX_ARGS => sys_spawn_linux_args(frame[0], frame[1], frame[2]),
+        #[cfg(not(feature = "linux-abi"))]
+        SYS_SPAWN_LINUX_PATH | SYS_SPAWN_LINUX_ARGS => SYSCALL_ERROR,
         SYS_POWER_OFF => sys_power_off(),
         SYS_POWER_RESET => sys_power_reset(),
         SYS_MMAP => scheduler::mmap_anonymous(frame[1] as usize, frame[2])
@@ -897,6 +901,7 @@ fn sys_spawn_linux_path(path_ptr: u64) -> u64 {
     spawn_linux_argv(path_ptr, &[])
 }
 
+#[cfg(feature = "linux-abi")]
 fn sys_spawn_linux_args(path_ptr: u64, args_ptr: u64, args_len: u64) -> u64 {
     if args_len as usize > 1024 {
         return SYSCALL_ERROR;
@@ -915,6 +920,7 @@ fn sys_spawn_linux_args(path_ptr: u64, args_ptr: u64, args_len: u64) -> u64 {
     spawn_linux_argv(path_ptr, &extra)
 }
 
+#[cfg(feature = "linux-abi")]
 fn spawn_linux_argv(path_ptr: u64, extra: &[Vec<u8>]) -> u64 {
     if path_calls_denied() {
         return SYSCALL_ERROR;

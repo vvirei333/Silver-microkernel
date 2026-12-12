@@ -27,11 +27,13 @@ fn main() {
     println!("cargo:rerun-if-env-changed=SILVER_USERSPACE_DIR");
     println!("cargo:rerun-if-env-changed=SILVER_OS_DIR");
     println!("cargo:rerun-if-changed={}", userspace_dir.display());
-    assert!(
-        userspace_dir.join("Cargo.toml").is_file(),
-        "userspace not found at {}; set SILVER_USERSPACE_DIR to the WerewolfOS os/userspace checkout",
-        userspace_dir.display()
-    );
+    let embed_userspace = userspace_dir.join("Cargo.toml").is_file();
+    if !embed_userspace {
+        println!(
+            "cargo:warning=no distribution userspace at {}; building a bare kernel with empty EL0 payloads (set SILVER_USERSPACE_DIR for a bootable OS image)",
+            userspace_dir.display()
+        );
+    }
     // Cargo does not treat a feature flip as a build-script input, but the
     // userspace sub-build depends on these: without them the kernel can embed
     // a silverd compiled without the Android services.
@@ -103,52 +105,60 @@ fn main() {
         );
         println!("cargo:rustc-env=SILVER_BUNDLE_PUBKEY={text}");
     }
-    let profile = env::var("PROFILE").unwrap();
-    let target_dir = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target")).join("userspace");
-    let cargo = env::var_os("CARGO").unwrap();
-    let mut command = Command::new(cargo);
-    // The kernel's RUSTFLAGS (linker script selection) must NOT leak into the
-    // userspace sub-build: userspace has its own `-Tlinker.ld` in
-    // userspace/.cargo/config.toml, and an inherited CARGO_ENCODED_RUSTFLAGS
-    // would override it and link the user binaries at the wrong address.
-    command
-        .env("SILVER_VERSION", &version)
-        .env_remove("RUSTFLAGS")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .current_dir(&userspace_dir)
-        .arg("build")
-        .arg("--target")
-        .arg("aarch64-unknown-none")
-        .arg("--target-dir")
-        .arg(&target_dir);
-    // Always release: a debug-profile userspace ELF carries ~700 KiB of
-    // debug info and overflows the 1 MiB kernel heap at VFS seed time.
-    {
-        let _ = profile;
-        command.arg("--release");
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("target"))
+        .join("userspace");
+    if embed_userspace {
+        let profile = env::var("PROFILE").unwrap();
+        let cargo = env::var_os("CARGO").unwrap();
+        let mut command = Command::new(cargo);
+        // The kernel's RUSTFLAGS (linker script selection) must NOT leak into the
+        // userspace sub-build: userspace has its own `-Tlinker.ld` in
+        // userspace/.cargo/config.toml, and an inherited CARGO_ENCODED_RUSTFLAGS
+        // would override it and link the user binaries at the wrong address.
+        command
+            .env("SILVER_VERSION", &version)
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .current_dir(&userspace_dir)
+            .arg("build")
+            .arg("--target")
+            .arg("aarch64-unknown-none")
+            .arg("--target-dir")
+            .arg(&target_dir);
+        // Always release: a debug-profile userspace ELF carries ~700 KiB of
+        // debug info and overflows the 1 MiB kernel heap at VFS seed time.
+        {
+            let _ = profile;
+            command.arg("--release");
+        }
+        // User ELFs must link at the same base the kernel validates against
+        // (`elf::USER_IMAGE_VA`, 0x4000_0000).
+        // The Linux ABI is an optional module: when the kernel feature is off, the
+        // shell must not expose `linuxrun` or its syscall wrapper.
+        if env::var_os("CARGO_FEATURE_LINUX_ABI").is_some() {
+            command.arg("--features").arg("linux-abi");
+        }
+        if env::var_os("CARGO_FEATURE_FOG_DRM_TEST").is_some() {
+            command.arg("--features").arg("fog-drm-test");
+        }
+        if env::var_os("CARGO_FEATURE_ANDROID_PERSONALITY").is_some() {
+            command.arg("--features").arg("android-personality");
+        }
+        let status = command
+            .status()
+            .expect("failed to invoke userspace cargo build");
+        assert!(status.success(), "userspace ELF build failed");
     }
-    // User ELFs must link at the same base the kernel validates against
-    // (`elf::USER_IMAGE_VA`, 0x4000_0000).
-    // The Linux ABI is an optional module: when the kernel feature is off, the
-    // shell must not expose `linuxrun` or its syscall wrapper.
-    if env::var_os("CARGO_FEATURE_LINUX_ABI").is_some() {
-        command.arg("--features").arg("linux-abi");
-    }
-    if env::var_os("CARGO_FEATURE_FOG_DRM_TEST").is_some() {
-        command.arg("--features").arg("fog-drm-test");
-    }
-    if env::var_os("CARGO_FEATURE_ANDROID_PERSONALITY").is_some() {
-        command.arg("--features").arg("android-personality");
-    }
-    let status = command
-        .status()
-        .expect("failed to invoke userspace cargo build");
-    assert!(status.success(), "userspace ELF build failed");
+
 
     if env::var_os("CARGO_FEATURE_BINDER_PROBE").is_some() {
         build_binder_probe(&root);
     }
-    if env::var_os("CARGO_FEATURE_BIONIC_PROBE").is_some() {
+    if env::var_os("CARGO_FEATURE_BIONIC_PROBE").is_some()
+        && os_dir.join("scripts").join("bionic").join("build-silverprop.sh").is_file()
+    {
         // Bionic has no init/property area in this image, so libbinder would
         // wait forever for servicemanager. Rebuild the freestanding property
         // shim whenever its source changes so the embedded copy is current.
@@ -205,9 +215,16 @@ fn main() {
             .join("release")
             .join(binary);
         let out = out_dir.join(embedded);
-        fs::copy(&elf, &out).unwrap_or_else(|error| {
-            panic!("failed to embed {}: {error}", elf.display());
-        });
+        if embed_userspace {
+            fs::copy(&elf, &out).unwrap_or_else(|error| {
+                panic!("failed to embed {}: {error}", elf.display());
+            });
+        } else {
+            // A kernel-only build has no EL0 payloads. The boot path then
+            // needs an init from the distribution image; the placeholders
+            // keep the embedded-resource structure valid.
+            fs::write(&out, []).expect("write empty EL0 placeholder");
+        }
     }
 }
 
