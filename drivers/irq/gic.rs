@@ -102,6 +102,7 @@ const GICD_ICFGR: usize = 0xC00;
 const GICD_SGIR: usize = 0xF00;
 
 const GICC_CTLR: usize = 0x000;
+const GICC_HPPIR: usize = 0x18;
 const GICC_PMR: usize = 0x004;
 const GICC_BPR: usize = 0x008;
 const GICC_IAR: usize = 0x00C;
@@ -367,6 +368,41 @@ pub fn note_unknown_irq(intid: u32, masked: bool) -> bool {
         console::write_str("\r\n");
     }
     !halt
+}
+
+/// Read-only diagnostic snapshot of the timer PPI delivery path.
+pub fn debug_dump() {
+    if crate::driver_resources::gic_is_v3() {
+        crate::console::write_str("GIC: v3 (no v2 dump)\r\n");
+        return;
+    }
+    let enabled = read32(dist() + GICD_ISENABLER);
+    let pending = read32(dist() + GICD_ISPENDR);
+    let ctlr = read32(cpu_iface() + GICC_CTLR);
+    let pmr = read32(cpu_iface() + GICC_PMR);
+    let hppir = read32(cpu_iface() + GICC_HPPIR);
+    crate::console::write_str("GIC: en=");
+    crate::console::write_hex_u64(u64::from(enabled));
+    crate::console::write_str(" pend=");
+    crate::console::write_hex_u64(u64::from(pending));
+    crate::console::write_str(" ctlr=");
+    crate::console::write_hex_u64(u64::from(ctlr));
+    crate::console::write_str(" pmr=");
+    crate::console::write_hex_u64(u64::from(pmr));
+    crate::console::write_str(" hppir=");
+    crate::console::write_hex_u64(u64::from(hppir));
+    crate::console::write_str("\r\n");
+    let ttbr0: u64;
+    unsafe { core::arch::asm!("mrs {}, ttbr0_el1", out(reg) ttbr0, options(nostack)); }
+    crate::console::write_str("GICDBG kvb=");
+    crate::console::write_hex_u64(crate::memory::KERNEL_VIRT_BASE as u64);
+    crate::console::write_str(" pa=");
+    crate::console::write_hex_u64(DISTRIBUTOR_PA.load(Ordering::Relaxed));
+    crate::console::write_str(" va=");
+    crate::console::write_hex_u64(dist() as u64);
+    crate::console::write_str(" pte=");
+    crate::console::write_hex_u64(crate::mmu::debug_user_pte(ttbr0 as usize, 0x0800_0000));
+    crate::console::write_str("\r\n");
 }
 
 pub fn acknowledge() -> u32 {
