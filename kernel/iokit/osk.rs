@@ -16,7 +16,7 @@ use crate::fb_log;
 use crate::nvt_touch;
 use crate::memory;
 
-#[path = "../userspace/src/font5x7.rs"]
+#[path = "../platform/font5x7.rs"]
 mod font5x7;
 
 const SCALE: usize = 3;

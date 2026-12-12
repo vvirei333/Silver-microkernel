@@ -1,7 +1,37 @@
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
-    println!("cargo:rerun-if-changed=userspace");
+    // The EL0 userspace is OS content and lives in the WerewolfOS distribution
+    // repository; this kernel repository stays clean like the Linux tree. The
+    // distribution passes SILVER_USERSPACE_DIR, and a sibling checkout is
+    // found automatically for local development.
+    let os_dir = env::var_os("SILVER_OS_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            // Either a standalone kernel checkout next to WerewolfOS, or the
+            // kernel submodule inside the distribution (parent/os).
+            let parent = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap())
+                .parent()
+                .map(PathBuf::from)?;
+            for candidate in [parent.join("os"), parent.join("WerewolfOS").join("os")] {
+                if candidate.is_dir() {
+                    return Some(candidate);
+                }
+            }
+            None
+        })
+        .unwrap_or_else(|| PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()));
+    let userspace_dir = env::var_os("SILVER_USERSPACE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| os_dir.join("userspace"));
+    println!("cargo:rerun-if-env-changed=SILVER_USERSPACE_DIR");
+    println!("cargo:rerun-if-env-changed=SILVER_OS_DIR");
+    println!("cargo:rerun-if-changed={}", userspace_dir.display());
+    assert!(
+        userspace_dir.join("Cargo.toml").is_file(),
+        "userspace not found at {}; set SILVER_USERSPACE_DIR to the WerewolfOS os/userspace checkout",
+        userspace_dir.display()
+    );
     // Cargo does not treat a feature flip as a build-script input, but the
     // userspace sub-build depends on these: without them the kernel can embed
     // a silverd compiled without the Android services.
@@ -74,7 +104,7 @@ fn main() {
         println!("cargo:rustc-env=SILVER_BUNDLE_PUBKEY={text}");
     }
     let profile = env::var("PROFILE").unwrap();
-    let target_dir = root.join("target").join("userspace");
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target")).join("userspace");
     let cargo = env::var_os("CARGO").unwrap();
     let mut command = Command::new(cargo);
     // The kernel's RUSTFLAGS (linker script selection) must NOT leak into the
@@ -85,7 +115,7 @@ fn main() {
         .env("SILVER_VERSION", &version)
         .env_remove("RUSTFLAGS")
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .current_dir(root.join("userspace"))
+        .current_dir(&userspace_dir)
         .arg("build")
         .arg("--target")
         .arg("aarch64-unknown-none")
@@ -122,10 +152,10 @@ fn main() {
         // Bionic has no init/property area in this image, so libbinder would
         // wait forever for servicemanager. Rebuild the freestanding property
         // shim whenever its source changes so the embedded copy is current.
-        println!("cargo:rerun-if-changed=scripts/bionic/silverprop.c");
+        println!("cargo:rerun-if-changed={}", os_dir.join("scripts/bionic/silverprop.c").display());
         let shim = root.join("build").join("bionic").join("libsilverprop.so");
         let status = Command::new("sh")
-            .arg(root.join("scripts").join("bionic").join("build-silverprop.sh"))
+            .arg(os_dir.join("scripts").join("bionic").join("build-silverprop.sh"))
             .arg(&shim)
             .status()
             .expect("failed to build the silverprop shim");

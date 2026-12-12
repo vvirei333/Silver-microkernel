@@ -16,7 +16,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use silver_microkernel::simplefb::{Canvas, Info};
 
 // Reuse the browser's 5x7 font instead of keeping a second glyph table.
-#[path = "../../userspace/src/font5x7.rs"]
+#[path = "font5x7.rs"]
 mod font5x7;
 
 const SCALE: usize = 3;
