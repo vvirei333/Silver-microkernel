@@ -44,14 +44,14 @@ build() {
         android)
             cargo build --release --target "$target" \
                 --no-default-features \
-                --features no_std,android-personality,linux-abi,binder-probe,bionic-probe
+                --features no_std,android-personality,linux-abi,binder-probe
             ;;
         android-vm)
             SILVER_LINK_PA=0x80600000 SILVER_DRAM_BASE=0x80000000 \
                 SILVER_KERNEL_VIRT_BASE=0 \
                 cargo build --release --target "$target" \
                 --no-default-features \
-                --features no_std,gunyah-vm,android-personality,linux-abi,binder-probe,bionic-probe
+                --features no_std,gunyah-vm,android-personality,linux-abi,binder-probe
             ;;
         *)
             echo "dev.sh: unknown profile '$1' (qemu|vm|linux|android|android-vm)" >&2

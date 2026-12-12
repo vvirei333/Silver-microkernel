@@ -964,7 +964,7 @@ fn spawn_linux_argv(path_ptr: u64, extra: &[Vec<u8>]) -> u64 {
         };
         let mut argv = vec![path.as_bytes().to_vec()];
         argv.extend(extra.iter().cloned());
-        let envp = vec![
+        let mut envp = vec![
             b"PATH=/bin:/sbin:/usr/bin:/usr/sbin".to_vec(),
             b"HOME=/".to_vec(),
             b"TERM=vt100".to_vec(),
@@ -982,9 +982,11 @@ fn spawn_linux_argv(path_ptr: u64, extra: &[Vec<u8>]) -> u64 {
             // libraries live. A real distro would use /lib and /usr/lib.
             b"LD_LIBRARY_PATH=/sfs:/system/lib64:/apex/com.android.art/lib64:/apex/com.android.i18n/lib64:/system/lib64/d1:/system/lib64/d2:/system/lib64/d3:/system/lib64/d4:/system/lib64/d5:/system/lib64/d6:/system/lib64/d7:/system/lib64/d8:/system/lib64/d9:/system/lib64/d10:/system/lib64/d11:/system/lib64/d12:/system/lib64/d13:/system/lib64/d14:/system/lib64/d15:/apex/com.android.art/lib64".to_vec(),
             // Android's property area is created by init, which this image
-            // does not run yet. The bionic probe preloads a tiny shim so
-            // libbinder's servicemanager waits return instead of spinning.
-            b"LD_PRELOAD=/system/lib64/libsilverexit.so:/system/lib64/libsilverlog.so:/system/lib64/libsilverprop.so:/system/lib64/libsilverboot.so".to_vec(),
+            // does not run yet. The bring-up image carries tiny shims for the
+            // property area, logging and exit status. Preload only the ones
+            // that exist: a missing soname makes the linker abort before the
+            // main executable runs, and a complete GSI root has none of them.
+            b"".to_vec(),
             // The paths Android code reads from the environment. init sets
             // these on a real device; without ANDROID_DATA the runtime exits
             // before it parses its own arguments.
@@ -1010,6 +1012,24 @@ fn spawn_linux_argv(path_ptr: u64, extra: &[Vec<u8>]) -> u64 {
             // otherwise starve each other and the Init reply is never read.
             b"ASYNC_GLOBAL_EXECUTOR_THREADS=4".to_vec(),
         ];
+        let mut preload = alloc::string::String::new();
+        for shim in [
+            "libsilverexit.so",
+            "libsilverlog.so",
+            "libsilverprop.so",
+            "libsilverboot.so",
+        ] {
+            let path = format!("/system/lib64/{shim}");
+            if crate::vfs::file_len("/", &path).is_ok() {
+                if !preload.is_empty() {
+                    preload.push(':');
+                }
+                preload.push_str(&path);
+            }
+        }
+        if !preload.is_empty() {
+            envp.push(format!("LD_PRELOAD={preload}").into_bytes());
+        }
         scheduler::spawn_linux_elf_with_args(image, policy.write_prefix, policy.quota, argv, envp)
             .unwrap_or(SYSCALL_ERROR)
     })

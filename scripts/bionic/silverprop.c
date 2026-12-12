@@ -42,10 +42,11 @@ static const struct entry entries[] = {
     { "ro.build.tags", "test-keys" },
     { "ro.debuggable", "1" },
     { "ro.zygote", "zygote64" },
-    // The device boots with userfaultfd GC; ART picks the read-barrier state
-    // from this property, and the generated boot image was compiled to match.
-    { "ro.dalvik.vm.enable_uffd_gc", "true" },
-    { "dalvik.vm.usejit", "true" },
+    // The GSI runs image-less (or with a boot image compiled for the plain
+    // CC collector); userfaultfd is not implemented by the kernel, so ART
+    // must not select the UFFD GC (it aborts when configured true).
+    { "ro.dalvik.vm.enable_uffd_gc", "false" },
+    { "dalvik.vm.usejit", "false" },
     { "dalvik.vm.isa.arm64.variant", "cortex-a75" },
     { "dalvik.vm.isa.arm64.features", "runtime" },
     { "dalvik.vm.heapsize", "512m" },
