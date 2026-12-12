@@ -60,10 +60,12 @@ Planned:
 
 ## Host fuzz targets
 
-`fuzz/http_parse_fuzz.rs` compiles `userspace/src/http_parse.rs` directly with
-`rustc` and feeds it mutated responses: content-length edge values, chunked
-bodies, missing CRLF, oversized sizes, `received` larger than the buffer.
-Panics are findings; the harness prints the input as hex.
+The HTTP parser is distribution code, so its fuzz target now lives in
+WerewolfOS at `os/tests/fuzz/http_parse_fuzz.rs` next to
+`os/userspace/src/http_parse.rs`. It compiles the parser directly with `rustc`
+and feeds it mutated responses: content-length edge values, chunked bodies,
+missing CRLF, oversized sizes, `received` larger than the buffer. Panics are
+findings; the harness prints the input as hex.
 
 It found the first real bug on its first run: a chunk size of
 `0xFFFFFFFFFFFFFFFF` made `input = input.saturating_add(size)` reach
