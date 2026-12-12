@@ -829,6 +829,149 @@ pub(super) fn linux_nanosleep(request: u64, remaining: u64) -> u64 {
 /// Writes the real/effective/saved id triple. The Linux personality runs
 /// everything as root, so all three slots read back 0; a bad user pointer is
 /// ignored rather than failing the call.
+/// `process_vm_readv(2)` / `process_vm_writev(2)`: every thread group owns one
+/// address space and libunwindstack asks for its own process, so same-pid
+/// transfers copy through the normal user-memory helpers. A foreign pid is
+/// reported as ESRCH; partial transfers return the byte count like Linux.
+pub(super) fn linux_process_vm(pid: u64, local_iov: u64, liovcnt: u64,
+                               remote_iov: u64, riovcnt: u64, write: bool) -> u64 {
+    const ESRCH: u64 = 3;
+    const IOV_MAX: u64 = 1024;
+    const CHUNK: usize = 4096;
+    if liovcnt == 0 || riovcnt == 0 || liovcnt > IOV_MAX || riovcnt > IOV_MAX {
+        return errno(EINVAL);
+    }
+    if pid == 0 || pid != crate::scheduler::current_linux_pid() {
+        return errno(ESRCH);
+    }
+    fn read_iovecs(base: u64, count: u64) -> Option<alloc::vec::Vec<(u64, usize)>> {
+        let mut out = alloc::vec::Vec::with_capacity(count as usize);
+        for index in 0..count {
+            let mut raw = [0_u8; 16];
+            let at = base.checked_add(index.checked_mul(16)?)?;
+            user_memory::copy_from_user(at, &mut raw).ok()?;
+            let pointer = u64::from_le_bytes(raw[0..8].try_into().ok()?);
+            let length = u64::from_le_bytes(raw[8..16].try_into().ok()?);
+            out.push((pointer, usize::try_from(length).ok()?));
+        }
+        Some(out)
+    }
+    let (Some(local), Some(remote)) = (read_iovecs(local_iov, liovcnt),
+                                      read_iovecs(remote_iov, riovcnt)) else {
+        return errno(EFAULT);
+    };
+    let mut buffer = alloc::vec![0_u8; CHUNK];
+    let mut left = 0_usize;
+    let mut right = 0_usize;
+    let mut local_offset = 0_usize;
+    let mut remote_offset = 0_usize;
+    let mut copied = 0_u64;
+    loop {
+        while left < local.len() && local_offset >= local[left].1 {
+            left += 1;
+            local_offset = 0;
+        }
+        while right < remote.len() && remote_offset >= remote[right].1 {
+            right += 1;
+            remote_offset = 0;
+        }
+        if left >= local.len() || right >= remote.len() {
+            break;
+        }
+        let available_local = local[left].1 - local_offset;
+        let available_remote = remote[right].1 - remote_offset;
+        let mut wanted = available_local.min(available_remote);
+        if wanted == 0 {
+            break;
+        }
+        while wanted > 0 {
+            let step = wanted.min(buffer.len());
+            let local_pointer = local[left].0 + local_offset as u64;
+            let remote_pointer = remote[right].0 + remote_offset as u64;
+            let result = if write {
+                user_memory::copy_from_user(local_pointer, &mut buffer[..step])
+                    .and_then(|()| user_memory::copy_to_user(&buffer[..step], remote_pointer))
+            } else {
+                user_memory::copy_from_user(remote_pointer, &mut buffer[..step])
+                    .and_then(|()| user_memory::copy_to_user(&buffer[..step], local_pointer))
+            };
+            if result.is_err() {
+                return if copied > 0 { copied } else { errno(EFAULT) };
+            }
+            copied += step as u64;
+            local_offset += step;
+            remote_offset += step;
+            wanted -= step;
+        }
+    }
+    copied
+}
+
+/// `capget(2)`/`capset(2)`: Linux capability sets do not exist in this
+/// personality (uid 0 is implicit and the kernel checks capabilities through
+/// its own object graph), so report an empty set and accept writes. Zygote
+/// reads its capabilities before forking system_server and aborts if
+/// capget is missing; the zero result also makes the child's capset a no-op.
+pub(super) fn linux_capget(header: u64, data: u64) -> u64 {
+    const VERSION_3: u32 = 0x2008_0522;
+    if header == 0 {
+        return errno(EFAULT);
+    }
+    let mut raw = [0_u8; 8];
+    if user_memory::copy_from_user(header, &mut raw).is_err() {
+        return errno(EFAULT);
+    }
+    let version = u32::from_le_bytes(raw[0..4].try_into().unwrap());
+    if version != VERSION_3 && version != 0x1998_0338 && version != 0x2007_1026 {
+        return errno(EINVAL);
+    }
+    if data != 0 {
+        // Two `__user_cap_data_struct` records for _LINUX_CAPABILITY_VERSION_3
+        // (effective, permitted, inheritable), all zero.
+        let empty = [0_u8; 24];
+        if user_memory::copy_to_user(&empty, data).is_err() {
+            return errno(EFAULT);
+        }
+    }
+    0
+}
+
+pub(super) fn linux_capset(_header: u64, _data: u64) -> u64 {
+    0
+}
+
+/// `prctl(2)`: only the thread name is meaningful for the staged runtime;
+/// everything else keeps the old permissive success.
+pub(super) fn linux_prctl(option: u64, argument: u64) -> u64 {
+    const PR_SET_NAME: u64 = 15;
+    const PR_GET_NAME: u64 = 16;
+    match option {
+        PR_SET_NAME => {
+            if argument == 0 {
+                return errno(EFAULT);
+            }
+            let mut raw = [0_u8; 16];
+            if user_memory::copy_from_user(argument, &mut raw).is_err() {
+                return errno(EFAULT);
+            }
+            let length = raw.iter().position(|byte| *byte == 0).unwrap_or(raw.len());
+            crate::scheduler::set_current_task_name(&raw[..length]);
+            0
+        }
+        PR_GET_NAME => {
+            if argument == 0 {
+                return errno(EFAULT);
+            }
+            let raw = [0_u8; 16];
+            if user_memory::copy_to_user(&raw, argument).is_err() {
+                return errno(EFAULT);
+            }
+            0
+        }
+        _ => 0,
+    }
+}
+
 pub(super) fn linux_getres_id(real: u64, effective: u64, saved: u64) -> u64 {
     let zero = 0_u32.to_le_bytes();
     for pointer in [real, effective, saved] {

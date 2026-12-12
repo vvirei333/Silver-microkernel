@@ -1382,6 +1382,22 @@ pub fn proc_maps_text() -> alloc::string::String {
     out
 }
 
+/// Number of live tasks in a thread group, including its leader. ART's
+/// `Runtime::PreZygoteFork` polls `/proc/<tgid>/task/<tid>/stat` until this
+/// drops to one before it forks.
+pub fn thread_group_size(tgid: u64) -> u64 {
+    scheduler_manager()
+        .map(|manager| {
+            manager
+                .tasks
+                .iter()
+                .filter(|task| task.tgid == tgid && task.state != TaskState::Dead)
+                .count() as u64
+        })
+        .unwrap_or(1)
+        .max(1)
+}
+
 pub fn current_tgid() -> u64 {
     scheduler_manager()
         .and_then(|manager| manager.tasks.get(smp::current_index()))
@@ -1509,6 +1525,28 @@ pub fn space_is_running(ttbr0: usize) -> bool {
 /// Parent PID of the calling task, or `None` for boot-spawned tasks.
 pub fn current_task_ppid() -> Option<u64> {
     current_task_mut().and_then(|task| task.ppid)
+}
+
+/// Records the calling thread's Linux name (`prctl(PR_SET_NAME)`); ART names
+/// its JIT/GC/signal threads, so a fault dump can say which one died.
+pub fn set_current_task_name(bytes: &[u8]) {
+    if let Some(task) = current_task_mut() {
+        let length = bytes.len().min(task.name.len());
+        task.name = [0; 16];
+        task.name[..length].copy_from_slice(&bytes[..length]);
+        task.name_len = length as u8;
+    }
+}
+
+/// Prints the current thread's Linux name when it has one.
+pub fn debug_task_name() {
+    if let Some(task) = current_task_mut() {
+        let length = (task.name_len as usize).min(task.name.len());
+        if length > 0 {
+            console::write_str(" name=");
+            console::write_str(core::str::from_utf8(&task.name[..length]).unwrap_or("?"));
+        }
+    }
 }
 
 /// Linux `getpid`: PID 1 for an init task, the thread-group id otherwise.
@@ -3615,6 +3653,8 @@ pub fn fork_current_with_sp(
         owns_space: true,
         tgid: child_id,
         pid_one: false,
+        name: [0; 16],
+        name_len: 0,
         is_thread: false,
         clear_child_tid: None,
         id: child_id,

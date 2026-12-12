@@ -1001,6 +1001,53 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
             )
             .ok_or(EMFILE);
         }
+        // ART's GetOsThreadStat opens `/proc/<tgid>/task/<tid>/stat` and
+        // Runtime::PreZygoteFork polls the num_threads field until only the
+        // main thread remains. Serve it for the caller's own thread group;
+        // the value is the live task count, not a hard-coded 1.
+        if let Some(rest) = resolved.strip_prefix("/proc/") {
+            let thread_stat = rest.split_once("/task/").and_then(|(pid, tail)| {
+                let tid = tail.strip_suffix("/stat")?;
+                let own = pid == "self"
+                    || pid == "1"
+                    || pid
+                        .parse::<u64>()
+                        .map(|id| {
+                            id == crate::scheduler::current_tgid()
+                                || id == crate::scheduler::current_task_id()
+                        })
+                        .unwrap_or(false);
+                let tid_ok = tid.parse::<u64>().map(|id| id != 0).unwrap_or(false);
+                (own && tid_ok).then_some(())
+            });
+            if thread_stat.is_some() {
+                use core::fmt::Write;
+                let mut text = alloc::string::String::new();
+                let stack_top = crate::mmu::USER_STACK_VA + crate::mmu::USER_STACK_SIZE;
+                let threads = crate::scheduler::thread_group_size(crate::scheduler::current_tgid());
+                let _ = write!(
+                    text,
+                    "{} (app) R 0 0 0 0 0 0 0 0 0 0 0 0 0 0 20 0 {} 0 0 0 0 0 0 0 {}",
+                    crate::scheduler::current_linux_pid(),
+                    threads,
+                    stack_top,
+                );
+                let bytes = text.into_bytes();
+                let length = bytes.len();
+                return insert(
+                    task,
+                    Target::MemFd(Arc::new(Mutex::new(MemFdState {
+                        data: bytes,
+                        len: length,
+                        offset: 0,
+                        frames: None,
+                        maps: 0,
+                        seals: 0,
+                    }))),
+                )
+                .ok_or(EMFILE);
+            }
+        }
         // bionic's pthread_getattr_np reads field 28 (startstack) from
         // /proc/self/stat to derive a thread's stack bounds. A missing file
         // makes it abort, which is what killed ART's Thread::Init.

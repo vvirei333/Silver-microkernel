@@ -68,6 +68,7 @@ const MC_SP: usize = MC_REGS + 31 * 8;
 const MC_PC: usize = MC_SP + 8;
 const MC_PSTATE: usize = MC_PC + 8;
 /// Offsets inside the whole rt_sigframe.
+const FRAME_FAULT: usize = SIGINFO_SIZE + UC_MCONTEXT;
 const FRAME_REGS: usize = SIGINFO_SIZE + MC_REGS;
 const FRAME_SP: usize = SIGINFO_SIZE + MC_SP;
 const FRAME_PC: usize = SIGINFO_SIZE + MC_PC;
@@ -357,7 +358,12 @@ pub fn deliver_pending(
         // ucontext: uc_flags/uc_link/uc_stack stay zero; save the old mask.
         block[SIGINFO_SIZE + UC_SIGMASK..SIGINFO_SIZE + UC_SIGMASK + 8]
             .copy_from_slice(&blocked.to_le_bytes());
-        // sigcontext: fault_address zero, all 31 registers, sp, pc, pstate.
+        // sigcontext: fault_address, all 31 registers, sp, pc, pstate. ARM64
+        // ART reads the fault address from `uc_mcontext.fault_address`, not
+        // from `siginfo.si_addr`, so both must be published.
+        if let Some((address, _)) = fault {
+            block[FRAME_FAULT..FRAME_FAULT + 8].copy_from_slice(&address.to_le_bytes());
+        }
         for (index, value) in frame[..31].iter().enumerate() {
             let slot = FRAME_REGS + index * 8;
             block[slot..slot + 8].copy_from_slice(&value.to_le_bytes());

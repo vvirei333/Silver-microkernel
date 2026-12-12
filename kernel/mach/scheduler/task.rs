@@ -908,6 +908,9 @@ impl ExitStatus {
 
 pub struct Task {
     pub id: u64,
+    /// Linux `prctl(PR_SET_NAME)` name, kept for fault-dump forensics.
+    pub name: [u8; 16],
+    pub name_len: u8,
     pub state: TaskState,
     pub(super) resume_state: Option<TaskState>,
     pub program: u64,
@@ -1326,6 +1329,8 @@ impl Task {
             is_thread: false,
             clear_child_tid: None,
             id,
+            name: [0; 16],
+            name_len: 0,
             state: TaskState::Ready,
             resume_state: None,
             is_idle: false,

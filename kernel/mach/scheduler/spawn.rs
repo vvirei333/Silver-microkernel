@@ -264,6 +264,8 @@ pub fn spawn_thread(
         owns_space: false,
         tgid,
         pid_one: false,
+        name: [0; 16],
+        name_len: 0,
         is_thread: true,
         clear_child_tid,
         id,

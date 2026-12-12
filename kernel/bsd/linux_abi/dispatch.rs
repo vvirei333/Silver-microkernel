@@ -97,6 +97,8 @@ const SYS_SETRESGID: u64 = 149;
 const SYS_GETRESGID: u64 = 150;
 const SYS_SETFSUID: u64 = 151;
 const SYS_SETFSGID: u64 = 152;
+const SYS_PROCESS_VM_READV: u64 = 270;
+const SYS_PROCESS_VM_WRITEV: u64 = 271;
 const SYS_GETGROUPS: u64 = 158;
 const SYS_SETGROUPS: u64 = 159;
 const SYS_GETUID: u64 = 174;
@@ -134,6 +136,9 @@ const SYS_RENAMEAT: u64 = 38;
 const SYS_RENAMEAT2: u64 = 276;
 const SYS_UMOUNT2: u64 = 39;
 const SYS_MOUNT: u64 = 40;
+const SYS_UNSHARE: u64 = 97;
+const SYS_CAPGET: u64 = 90;
+const SYS_CAPSET: u64 = 91;
 const SYS_PIVOT_ROOT: u64 = 41;
 const SYS_STATFS: u64 = 43;
 const SYS_FSTATFS: u64 = 44;
@@ -337,6 +342,9 @@ fn dispatch_inner(
         SYS_FCHMODAT | SYS_FCHOWNAT => linux_fchmodat(args[0], args[1]),
         SYS_CLOSE_RANGE => linux_close_range(args[0], args[1], args[2]),
         SYS_MOUNT => linux_mount(args[0], args[1], args[2], args[3]),
+        SYS_UNSHARE => linux_unshare(args[0]),
+        SYS_CAPGET => linux_capget(args[0], args[1]),
+        SYS_CAPSET => linux_capset(args[0], args[1]),
         SYS_UMOUNT2 => linux_umount(args[0], args[1]),
         // The Linux root already is the SFS mount; a chroot cannot narrow it
         // further because every path is mapped onto `/sfs`.
@@ -386,8 +394,30 @@ fn dispatch_inner(
             scheduler::yield_current();
             0
         }
-        SYS_EXIT => scheduler::exit_current_with_status(args[0]),
-        SYS_EXIT_GROUP => scheduler::exit_group(args[0]),
+        SYS_EXIT => {
+            if args[0] != 0 {
+                crate::console::write_str("EXITDBG status=");
+                crate::console::write_dec_u64(args[0]);
+                crate::console::write_str(" tid=");
+                crate::console::write_dec_u64(scheduler::current_task_id());
+                crate::scheduler::debug_task_name();
+                crate::console::write_str("\r\n");
+                crate::exceptions::dump_user_backtrace(frame.as_ptr());
+            }
+            scheduler::exit_current_with_status(args[0])
+        }
+        SYS_EXIT_GROUP => {
+            if args[0] != 0 {
+                crate::console::write_str("EXITDBG status=");
+                crate::console::write_dec_u64(args[0]);
+                crate::console::write_str(" tid=");
+                crate::console::write_dec_u64(scheduler::current_task_id());
+                crate::scheduler::debug_task_name();
+                crate::console::write_str("\r\n");
+                crate::exceptions::dump_user_backtrace(frame.as_ptr());
+            }
+            scheduler::exit_group(args[0])
+        }
         SYS_EXECVE => linux_execve(frame, args[0], args[1], args[2]),
         SYS_EXECVEAT => linux_execveat(frame, args[0], args[1], args[2], args[3], args[4]),
         // arm64 clone(flags, stack, parent_tid, tls, child_tid): unlike
@@ -478,7 +508,22 @@ fn dispatch_inner(
         // for bring-up; deliver the signal to the target tid.
         SYS_RT_TGSIGQUEUEINFO => linux_kill(args[1] as i64, args[2]),
         SYS_RT_SIGQUEUEINFO => linux_kill(0, args[1]),
-        SYS_TGKILL => linux_kill(args[1] as i64, args[2]),
+        SYS_TGKILL => {
+            // bionic's abort() raises SIGABRT against the calling thread. The
+            // default action tears the group down, so capture the abandoned
+            // user stack now: that is the only trace of where ART decided to
+            // LOG(FATAL) after failing to inflate a monitor.
+            if args[2] == 6 && args[1] == scheduler::current_task_id() {
+                crate::console::write_str("SIGABRT tid=");
+                crate::console::write_dec_u64(scheduler::current_task_id());
+                crate::scheduler::debug_task_name();
+                crate::console::write_str(" tgid=");
+                crate::console::write_dec_u64(scheduler::current_linux_pid());
+                crate::console::write_str("\r\n");
+                crate::exceptions::dump_user_backtrace(frame.as_ptr());
+            }
+            linux_kill(args[1] as i64, args[2])
+        }
         SYS_UNAME => linux_uname(args[0]),
         SYS_GETPID => scheduler::current_linux_pid(),
         SYS_GETTID => scheduler::current_task_id(),
@@ -491,9 +536,15 @@ fn dispatch_inner(
         | SYS_SETRESGID | SYS_SETFSUID | SYS_SETFSGID | SYS_SETGROUPS => 0,
         SYS_GETRESUID | SYS_GETRESGID => linux_getres_id(args[0], args[1], args[2]),
         SYS_GETGROUPS => 0,
+        SYS_PROCESS_VM_READV => {
+            linux_process_vm(args[0], args[1], args[2], args[3], args[4], false)
+        }
+        SYS_PROCESS_VM_WRITEV => {
+            linux_process_vm(args[0], args[1], args[2], args[3], args[4], true)
+        }
         SYS_GETRLIMIT => linux_getrlimit(args[0], args[1]),
         SYS_SCHED_GETAFFINITY => linux_sched_getaffinity(args[1], args[2]),
-        SYS_PRCTL => 0,
+        SYS_PRCTL => linux_prctl(args[0], args[1]),
         SYS_BRK => linux_brk(args[0]),
         SYS_MUNMAP => linux_munmap(args[0], args[1]),
         SYS_MREMAP => linux_mremap(args[0], args[1], args[2], args[3], args[4]),

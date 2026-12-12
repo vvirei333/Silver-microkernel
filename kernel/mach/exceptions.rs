@@ -73,7 +73,7 @@ fn fault_ring_record(esr: u64, elr: u64, far: u64) {
 /// library/offset. Called only on the final kill path, where the process can
 /// no longer run a debuggerd.
 #[cfg(feature = "linux-abi")]
-fn dump_user_backtrace(frame: *const u64) {
+pub(crate) fn dump_user_backtrace(frame: *const u64) {
     let mut fp = unsafe { *frame.add(29) };
     let mut pc = unsafe { *frame.add(30) };
     for depth in 0..6 {
@@ -278,6 +278,7 @@ pub extern "C" fn silver_handle_user_fault(_frame: *mut u64, esr: u64, elr: u64,
                 unsafe { core::arch::asm!("mrs {}, tpidr_el0", out(reg) tpidr); }
                 crate::console::write_str("REGS tid=");
                 crate::console::write_dec_u64(crate::scheduler::current_task_id());
+                crate::scheduler::debug_task_name();
                 for (name, value) in [(" x0=", regs[0]), (" x1=", regs[1]), (" x2=", regs[2]),
                                       (" x3=", regs[3]), (" x8=", regs[4]), (" x29=", regs[5]),
                                       (" x30=", regs[6]), (" tpidr=", tpidr)] {

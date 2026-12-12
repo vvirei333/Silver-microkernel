@@ -1721,7 +1721,7 @@ pub(super) fn linux_pwrite(fd: u64, buffer: u64, count: u64, offset: u64) -> u64
 /// view: `proc`/`sysfs`/`devtmpfs`/`cgroup*` are synthetic and answered from
 /// the kernel tables, and `tmpfs` becomes a `ramfs` backend inside the
 /// writable service subtrees. Flags are accepted and ignored.
-pub(super) fn linux_mount(source: u64, target: u64, filesystem: u64, _flags: u64) -> u64 {
+pub(super) fn linux_mount(source: u64, target: u64, filesystem: u64, flags: u64) -> u64 {
     if scheduler::current_task_capability_mode() {
         return errno(EPERM);
     }
@@ -1737,6 +1737,14 @@ pub(super) fn linux_mount(source: u64, target: u64, filesystem: u64, _flags: u64
             None => return errno(EFAULT),
         }
     };
+    // Zygote marks the root mount private with `mount("rootfs", "/", NULL,
+    // MS_SLAVE|MS_REC)`. There is one mount namespace, so propagation flags
+    // are a no-op; do not turn this into a real ramfs mount over "/".
+    const MS_REC: u64 = 1 << 14;
+    const MS_SLAVE: u64 = 1 << 18;
+    if filesystem.is_empty() && target == "/" && flags & (MS_SLAVE | MS_REC) != 0 {
+        return 0;
+    }
     match filesystem.as_str() {
         "proc" | "sysfs" | "devtmpfs" | "devpts" | "cgroup" | "cgroup2" | "securityfs"
         | "debugfs" | "tracefs" | "mqueue" | "efivarfs" | "fusectl" | "configfs" => 0,
@@ -1757,6 +1765,19 @@ pub(super) fn linux_mount(source: u64, target: u64, filesystem: u64, _flags: u64
             }
         }
         _ => errno(EINVAL),
+    }
+}
+
+/// `unshare(2)`: only CLONE_NEWNS is accepted, and it is a no-op. The
+/// personality has a single mount namespace shared by every task, so there is
+/// nothing to detach; Zygote aborts the boot if this call fails, and the
+/// subsequent MS_SLAVE remount is likewise a no-op.
+pub(super) fn linux_unshare(flags: u64) -> u64 {
+    const CLONE_NEWNS: u64 = 0x0002_0000;
+    if flags == CLONE_NEWNS {
+        0
+    } else {
+        errno(EINVAL)
     }
 }
 
