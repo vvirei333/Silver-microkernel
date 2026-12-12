@@ -312,7 +312,7 @@ pub extern "C" fn silver_irq_signal_return(frame: *mut u64) {
     #[cfg(feature = "linux-abi")]
     if scheduler::current_personality() == scheduler::Personality::Linux {
         let _kernel_lock = crate::smp::BklGuard::new();
-        crate::linux_signal::deliver_pending(frame);
+        crate::linux_signal::deliver_pending(frame, None);
     }
 }
 
@@ -357,7 +357,7 @@ extern "C" fn silver_handle_syscall(frame: *mut u64) {
     // the signal number.
     #[cfg(feature = "linux-abi")]
     if scheduler::current_personality() == scheduler::Personality::Linux {
-        crate::linux_signal::deliver_pending(frame);
+        crate::linux_signal::deliver_pending(frame, None);
     }
 }
 

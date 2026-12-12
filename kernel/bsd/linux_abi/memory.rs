@@ -13,12 +13,14 @@ static FUTEX_WAITERS: Mutex<Vec<FutexWaiter>> = Mutex::new(Vec::new());
 
 pub(super) fn linux_brk(requested: u64) -> u64 {
     let current = scheduler::change_program_break(0).unwrap_or(0) as u64;
-    if requested == 0 {
-        return current;
-    }
-    scheduler::change_program_break(requested as usize)
-        .map(|address| address as u64)
-        .unwrap_or(current)
+    let result = if requested == 0 {
+        current
+    } else {
+        scheduler::change_program_break(requested as usize)
+            .map(|address| address as u64)
+            .unwrap_or(current)
+    };
+    result
 }
 
 /// `futex(2)`: without thread support a contended wait cannot be woken by
@@ -29,6 +31,9 @@ pub(super) fn linux_brk(requested: u64) -> u64 {
 pub(super) fn linux_futex(address: u64, operation: u64, value: u64, timeout: u64) -> u64 {
     const FUTEX_WAIT: u64 = 0;
     const FUTEX_WAKE: u64 = 1;
+    const FUTEX_REQUEUE: u64 = 3;
+    const FUTEX_CMP_REQUEUE: u64 = 4;
+    const FUTEX_WAKE_OP: u64 = 5;
     const FUTEX_WAIT_BITSET: u64 = 9;
     const FUTEX_WAKE_BITSET: u64 = 10;
     const ETIMEDOUT: u64 = 110;
@@ -99,6 +104,11 @@ pub(super) fn linux_futex(address: u64, operation: u64, value: u64, timeout: u64
             }
         }
         FUTEX_WAKE | FUTEX_WAKE_BITSET => futex_wake_address(address, tgid, value as usize) as u64,
+        // No second address space for waiters yet: wake the source queue.
+        // ART's SignalCatcher only needs the call to succeed, not to move
+        // waiters to the destination futex.
+        FUTEX_REQUEUE | FUTEX_CMP_REQUEUE => futex_wake_address(address, tgid, value as usize) as u64,
+        FUTEX_WAKE_OP => 0,
         _ => errno(ENOSYS),
     }
 }

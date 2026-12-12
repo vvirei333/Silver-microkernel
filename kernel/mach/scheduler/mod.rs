@@ -4869,6 +4869,8 @@ fn linux_auxv(image: AuxvImage) -> Vec<(u64, u64)> {
     const AT_EUID: u64 = 12;
     const AT_GID: u64 = 13;
     const AT_EGID: u64 = 14;
+    const AT_HWCAP: u64 = 16;
+    const AT_HWCAP2: u64 = 26;
     const AT_SECURE: u64 = 23;
     const AT_EXECFN: u64 = 31;
     let mut entries = Vec::new();
@@ -4883,6 +4885,12 @@ fn linux_auxv(image: AuxvImage) -> Vec<(u64, u64)> {
     entries.push((AT_EUID, 0));
     entries.push((AT_GID, 0));
     entries.push((AT_EGID, 0));
+    // Android's runtime compares the boot image's `-march` feature string
+    // with the feature bits exported here. A missing HWCAP made ART log
+    // `-a53,-crc,-lse,-fp16,-dotprod` on a CPU that has all of them.
+    let (hwcap, hwcap2) = crate::platform::hwcap();
+    entries.push((AT_HWCAP, hwcap));
+    entries.push((AT_HWCAP2, hwcap2));
     entries.push((AT_SECURE, 0));
     // The stack builder replaces the zero with a pointer to argv[0].
     entries.push((AT_EXECFN, 0));

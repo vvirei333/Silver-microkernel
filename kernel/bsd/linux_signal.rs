@@ -240,7 +240,10 @@ fn terminate(signal: u32) -> ! {
 /// default-terminating signal exits the task, and a handler without a
 /// restorer falls back to the default action rather than returning into an
 /// unknown address.
-pub fn deliver_pending(frame: &mut [u64; crate::syscall::FRAME_QUADWORDS]) {
+pub fn deliver_pending(
+    frame: &mut [u64; crate::syscall::FRAME_QUADWORDS],
+    fault: Option<(u64, u32)>,
+) {
     let task = scheduler::current_task_id();
     let blocked = blocked(task);
     let deliverable = pending(task) & !blocked;
@@ -315,9 +318,15 @@ pub fn deliver_pending(frame: &mut [u64; crate::syscall::FRAME_QUADWORDS]) {
         }
 
         let mut block = alloc::vec![0u8; SIGFRAME_SIZE];
-        // siginfo: signo, errno, code (SI_USER = 0); the union stays zero.
+        // siginfo: signo, errno, code; for a hardware fault the kernel must
+        // say SEGV_MAPERR/SEGV_ACCERR and publish si_addr, otherwise bionic
+        // reports SI_USER and ART treats the signal as user-raised (fatal).
         block[0..4].copy_from_slice(&(signal as i32).to_le_bytes());
-        block[8..12].copy_from_slice(&0i32.to_le_bytes());
+        let code = fault.map_or(0, |(_, code)| code);
+        block[8..12].copy_from_slice(&(code as i32).to_le_bytes());
+        if let Some((address, _)) = fault {
+            block[16..24].copy_from_slice(&address.to_le_bytes());
+        }
         // ucontext: uc_flags/uc_link/uc_stack stay zero; save the old mask.
         block[SIGINFO_SIZE + UC_SIGMASK..SIGINFO_SIZE + UC_SIGMASK + 8]
             .copy_from_slice(&blocked.to_le_bytes());

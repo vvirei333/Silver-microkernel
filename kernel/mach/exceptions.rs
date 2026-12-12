@@ -222,6 +222,26 @@ pub extern "C" fn silver_handle_user_fault(_frame: *mut u64, esr: u64, elr: u64,
     if recovered {
         0
     } else {
+        // Android's ART installs a SIGSEGV handler for implicit null checks
+        // and for its fault manager. A fault that paging cannot repair must
+        // become a signal, not an instant kill, or every Java-level null
+        // check tears the runtime down.
+        #[cfg(feature = "linux-abi")]
+        if crate::scheduler::current_personality() == scheduler::Personality::Linux {
+            let task = crate::scheduler::current_task_id();
+            crate::linux_signal::raise(task, 11); // SIGSEGV
+            let frame = unsafe {
+                &mut *(_frame as *mut [u64; crate::syscall::FRAME_QUADWORDS])
+            };
+            // Translation faults are MAPERR; permission faults are ACCERR.
+            // Address zero is special: the identity profile maps the kernel's
+            // first gigabyte, so a null access faults with AP=EL1 (ACCERR)
+            // instead of translation. Android's implicit-null-check handler
+            // only recognises MAPERR, so report the null page that way.
+            let code = if far < 0x1000 || (esr & 0x3f) < 0xd { 1_u32 } else { 2_u32 };
+            crate::linux_signal::deliver_pending(frame, Some((far, code)));
+            return 0;
+        }
         dump_user_frame(_frame, esr, elr, far);
         dump_user_backtrace(_frame);
         #[cfg(feature = "gdb-stub")]
@@ -332,7 +352,6 @@ fn dump_user_frame(frame: *mut u64, esr: u64, elr: u64, far: u64) {
     }
     push_bytes(&mut line[..], &mut length, b"SP_EL0=0x");
     push_hex(&mut line[..], &mut length, sp);
-    push_bytes(&mut line[..], &mut length, b"\r\n");
     {
         let mut diag = [0_u8; 160];
         let diag_length = crate::scheduler::cow_diagnostic(far as usize, &mut diag);

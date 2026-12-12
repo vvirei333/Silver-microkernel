@@ -68,3 +68,56 @@ fn midr_el1() -> u64 {
     }
     value
 }
+
+/// Linux `AT_HWCAP`/`AT_HWCAP2` for the running CPU, derived from the
+/// ID registers. Android compares these bits with the boot image's
+/// `-march` feature string; returning zero made ART believe a CPU with
+/// LSE/CRC/FP16/dotprod had none of them.
+pub fn hwcap() -> (u64, u64) {
+    let isar0: u64;
+    let pfr0: u64;
+    unsafe {
+        core::arch::asm!("mrs {}, id_aa64isar0_el1", out(reg) isar0, options(nostack));
+        core::arch::asm!("mrs {}, id_aa64pfr0_el1", out(reg) pfr0, options(nostack));
+    }
+    let field = |value: u64, shift: u32| (value >> shift) & 0xF;
+    let mut hwcap = 0u64;
+    let fp = field(pfr0, 16);
+    let asimd = field(pfr0, 20);
+    if fp != 0xF {
+        hwcap |= 1 << 0; // HWCAP_FP
+        if fp >= 1 {
+            hwcap |= 1 << 9; // HWCAP_FPHP
+        }
+    }
+    if asimd != 0xF {
+        hwcap |= 1 << 1; // HWCAP_ASIMD
+        if asimd >= 1 {
+            hwcap |= 1 << 10; // HWCAP_ASIMDHP
+        }
+    }
+    if field(isar0, 4) >= 1 {
+        hwcap |= 1 << 3; // HWCAP_AES
+    }
+    if field(isar0, 8) >= 1 {
+        hwcap |= 1 << 5; // HWCAP_SHA1
+    }
+    if field(isar0, 12) >= 1 {
+        hwcap |= 1 << 6; // HWCAP_SHA2
+    }
+    if field(isar0, 16) >= 1 {
+        hwcap |= 1 << 7; // HWCAP_CRC32
+    }
+    if field(isar0, 20) >= 2 {
+        hwcap |= 1 << 8; // HWCAP_ATOMICS (LSE)
+    }
+    if field(isar0, 44) >= 1 {
+        hwcap |= 1 << 20; // HWCAP_ASIMDDP (dotprod)
+    }
+    let mut hwcap2 = 0u64;
+    let sve = field(pfr0, 32);
+    if sve != 0 && sve != 0xF {
+        hwcap2 |= 1 << 1; // HWCAP2_SVE
+    }
+    (hwcap, hwcap2)
+}
