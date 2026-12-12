@@ -56,6 +56,7 @@ namespace.default.search.paths += /apex/com.android.conscrypt/lib64
 namespace.default.search.paths += /apex/com.android.tzdata/lib64
 namespace.default.search.paths += /apex/com.android.os.statsd/lib64
 namespace.default.search.paths += /apex/com.android.profiling/lib64
+namespace.default.search.paths += /apex/com.android.adbd/lib64
 namespace.default.permitted.paths = /system/lib64
 namespace.default.permitted.paths += /system/framework
 namespace.default.permitted.paths += /system/etc
@@ -154,6 +155,7 @@ def main() -> int:
     parser.add_argument("--shim-dir", default="", help="libsilver*.so preload shims")
     parser.add_argument("--boot-image-dir", default="", help="dex2oat boot image output")
     parser.add_argument("--apex-info", default="", help="apex-info-list.xml matching the boot image")
+    parser.add_argument("--ld-config", default="", help="linker namespace config (device ld.config.txt)")
     parser.add_argument("--out", required=True)
     parser.add_argument("--size-mib", type=int, default=1024)
     parser.add_argument("--inodes", type=int, default=16384)
@@ -190,6 +192,13 @@ def main() -> int:
     for name, root in apex_roots.items():
         add_tree(image, root, name, [root])
 
+    if args.ld_config:
+        with open(args.ld_config, "rb") as handle:
+            config = handle.read()
+        image.write_file_at("etc/ld.config.txt", config)
+        image.write_file_at("etc/ld.config.arm64.txt", config)
+        image.write_file_at("etc/ld.config.vndk_lite.txt", config)
+
     if args.apex_info:
         with open(args.apex_info, "rb") as handle:
             image.write_file_at("apex-info-list.xml", handle.read())
@@ -219,8 +228,9 @@ def main() -> int:
         # and lets -Xnoimage-dex2oat take the image-less path.
         image.write_file_at("framework/arm64/boot.art", b"")
 
-    image.write_file_at("etc/ld.config.arm64.txt", LD_CONFIG.encode())
-    image.write_file_at("etc/ld.config.txt", LD_CONFIG.encode())
+    if not args.ld_config:
+        image.write_file_at("etc/ld.config.arm64.txt", LD_CONFIG.encode())
+        image.write_file_at("etc/ld.config.txt", LD_CONFIG.encode())
     image.write_file_at(
         "bin/zygote-gsi.sh",
         ZYGOTE_SH.format(bootclasspath=":".join(BOOTCLASSPATH)).encode(),
