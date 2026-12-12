@@ -91,6 +91,24 @@ pub(crate) fn invalidate_icache_range(mut address: usize, length: usize) {
     }
 }
 
+/// True when the calling task must obey the kernel W^X rule. Android's ART
+/// asks for `PROT_READ|PROT_WRITE|PROT_EXEC` on its JIT code cache; until the
+/// kernel provides dual RW/RX aliases, the Linux personality is exempt.
+#[cfg(feature = "linux-abi")]
+#[inline]
+pub(crate) fn wx_enforced() -> bool {
+    !matches!(
+        crate::scheduler::current_personality(),
+        crate::scheduler::Personality::Linux
+    )
+}
+
+#[cfg(not(feature = "linux-abi"))]
+#[inline]
+pub(crate) fn wx_enforced() -> bool {
+    true
+}
+
 const ENTRIES: usize = 512;
 const GRANULE: usize = 4096;
 const TABLE_BYTES: usize = ENTRIES * 8;

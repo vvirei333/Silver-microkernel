@@ -1489,7 +1489,7 @@ impl Task {
         // same time. Validate before placement, frame allocation, PTE
         // publication or `mmap_regions` bookkeeping, so a rejected request
         // leaves no state behind.
-        if prot & mmu::PROT_WRITE != 0 && prot & mmu::PROT_EXEC != 0 {
+        if mmu::wx_enforced() && prot & mmu::PROT_WRITE != 0 && prot & mmu::PROT_EXEC != 0 {
             return None;
         }
 
@@ -3094,7 +3094,7 @@ impl Task {
     /// every fully covered region records the new `prot` for `fork`.
     pub(super) fn mprotect_range(&mut self, address: usize, length: usize, prot: u64) -> bool {
 
-        if prot & mmu::PROT_WRITE != 0 && prot & mmu::PROT_EXEC != 0 {
+        if mmu::wx_enforced() && prot & mmu::PROT_WRITE != 0 && prot & mmu::PROT_EXEC != 0 {
             return false;
         }
         let page_count = length.div_ceil(PAGE_SIZE);
@@ -3112,14 +3112,35 @@ impl Task {
         // mmap regions, but a real loader still calls mprotect for RELRO and
         // for read-only text. Protect the mapped pages directly; unmapped
         // holes are skipped leniently instead of failing the whole call.
-        if !(address >= mmu::USER_MMAP_VA && end <= mmu::USER_MMAP_MAX_VA) {
+        // A range that is below the kernel's mmap window can still be an
+        // explicit mapping (ART's JIT cache is reserved near 3.4 GiB). Only a
+        // range that no region covers is an ELF image and needs the lenient
+        // page-table walk.
+        let mut range_is_region = true;
+        let mut probe = address;
+        while probe < end {
+            let mut next = 0;
+            for region in &self.mmap_regions {
+                let region_end = region.virtual_address + region.page_count * PAGE_SIZE;
+                if probe >= region.virtual_address && probe < region_end {
+                    next = region_end;
+                    break;
+                }
+            }
+            if next == 0 {
+                range_is_region = false;
+                break;
+            }
+            probe = next.min(end);
+        }
+        if !(address >= mmu::USER_MMAP_VA && end <= mmu::USER_MMAP_MAX_VA) && !range_is_region {
             let pages = length.div_ceil(PAGE_SIZE);
             return mmu::protect_user_pages_at_lenient(self.ttbr0, address, pages, prot);
         }
 
         // Anonymous/file-backed mappings use the region list so `fork` and
         // `munmap` see the updated protection.
-        if address >= mmu::USER_MMAP_VA && end <= mmu::USER_MMAP_MAX_VA {
+        {
             // Loaded ELF segments can fall inside the numeric mmap window
             // without being mmap regions. If any page is not covered by a
             // region, treat the call as a protection change on the image and
