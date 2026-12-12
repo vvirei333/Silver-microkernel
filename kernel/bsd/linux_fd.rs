@@ -3409,6 +3409,19 @@ pub fn status_flags(task: u64, fd: u64) -> Option<u64> {
 }
 
 /// `fcntl(F_SETFL)` for the descriptors that can actually block.
+/// `fcntl(F_GETPIPE_SZ)`: report the pipe buffer capacity. The kernel pipe
+/// ring uses one fixed `PIPE_CAPACITY`, so this is also the value
+/// `F_SETPIPE_SZ` answers with; bionic's ART only checks that the call
+/// succeeds.
+pub fn pipe_capacity(task: u64, fd: u64) -> Result<usize, u64> {
+    with_table(task, |table| {
+        match table.slots.get(fd as usize).and_then(|slot| slot.as_ref()) {
+            Some(Target::Pipe { .. }) => Ok(PIPE_CAPACITY),
+            _ => Err(EBADF),
+        }
+    })
+}
+
 pub fn set_nonblock(task: u64, fd: u64, nonblock: bool) -> Result<(), u64> {
     with_table(task, |table| {
         match table

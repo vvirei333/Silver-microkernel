@@ -369,7 +369,14 @@ pub(super) fn linux_clone(
         return match scheduler::spawn_thread(
             frame,
             stack,
-            if flags & CLONE_SETTLS != 0 { tls } else { 0 },
+            // Without CLONE_SETTLS the child keeps the caller's TLS value
+            // (Linux semantics); zero would make its first thread-pointer
+            // dereference fault at address 8.
+            if flags & CLONE_SETTLS != 0 {
+                tls
+            } else {
+                scheduler::current_user_tls()
+            },
             parent_tid,
             child_tid,
             flags & CLONE_PARENT_SETTID != 0,
@@ -493,9 +500,10 @@ pub(super) fn linux_signalfd4(fd: u64, set_pointer: u64, size: u64, flags: u64) 
 }
 
 /// `rt_sigtimedwait(2)`: dequeue one pending signal from the set atomically.
-/// With a null timeout this is the polling variant; a timeout polls and
-/// sleeps until a matching signal arrives or the deadline passes.
-pub(super) fn linux_rt_sigtimedwait(set_pointer: u64, info_pointer: u64, _size: u64) -> u64 {
+/// A null timeout blocks until a matching signal arrives (bionic's
+/// `sigwaitinfo`); a non-null pointer is a relative timespec after which the
+/// call returns `EAGAIN`.
+pub(super) fn linux_rt_sigtimedwait(set_pointer: u64, info_pointer: u64, timeout_pointer: u64) -> u64 {
     const SIGINFO_SIZE: usize = 128;
     let task = scheduler::current_task_id();
     let mut set = [0_u8; 8];
@@ -510,7 +518,23 @@ pub(super) fn linux_rt_sigtimedwait(set_pointer: u64, info_pointer: u64, _size: 
     if mask == 0 {
         return errno(EINVAL);
     }
-    let deadline = timer::ticks().saturating_add(timer::milliseconds_to_ticks(100));
+    // NULL timeout means "wait forever", which is what bionic's
+    // `sigwaitinfo` uses. A non-NULL pointer is a relative timespec.
+    let deadline = if timeout_pointer == 0 {
+        u64::MAX
+    } else {
+        let mut raw = [0_u8; 16];
+        if user_memory::copy_from_user(timeout_pointer, &mut raw).is_err() {
+            return errno(EFAULT);
+        }
+        let seconds = u64::from_le_bytes(raw[0..8].try_into().unwrap()) as i64;
+        let nanos = i64::from_le_bytes(raw[8..16].try_into().unwrap());
+        if seconds < 0 || nanos < 0 || nanos >= 1_000_000_000 {
+            return errno(EINVAL);
+        }
+        let millis = seconds.saturating_mul(1000) + nanos / 1_000_000;
+        timer::ticks().saturating_add(timer::milliseconds_to_ticks(millis as u64))
+    };
     loop {
         let pending = crate::linux_signal::pending(task) & mask;
         for signal in 1..=64_u32 {
@@ -846,7 +870,7 @@ pub(super) fn linux_uname(buffer: u64) -> u64 {
     let fields: [&[u8]; 6] = [
         b"Linux",
         b"werewolf",
-        silver_microkernel::VERSION.as_bytes(),
+        crate::platform::LINUX_RELEASE.as_bytes(),
         b"#1 SMP",
         b"aarch64",
         b"(none)",

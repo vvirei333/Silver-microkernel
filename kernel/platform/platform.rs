@@ -73,6 +73,13 @@ fn midr_el1() -> u64 {
 /// ID registers. Android compares these bits with the boot image's
 /// `-march` feature string; returning zero made ART believe a CPU with
 /// LSE/CRC/FP16/dotprod had none of them.
+/// `uname.release` reported to the Linux personality. Android userland gates
+/// features on the kernel version with a simple numeric parse (ART's
+/// `art::membarrier` refuses to even issue the syscall below 4.14), so the
+/// string must parse as a modern kernel. It describes the *interface* this
+/// personality implements, not the microkernel's own version.
+pub const LINUX_RELEASE: &str = "6.6.0-silver";
+
 pub fn hwcap() -> (u64, u64) {
     let isar0: u64;
     let pfr0: u64;

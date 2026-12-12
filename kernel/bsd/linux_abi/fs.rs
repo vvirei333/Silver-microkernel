@@ -1416,6 +1416,8 @@ pub(super) fn linux_fcntl(fd: u64, command: u64, argument: u64) -> u64 {
     const F_GETFL: u64 = 3;
     const F_SETFL: u64 = 4;
     const F_DUPFD_CLOEXEC: u64 = 1030;
+    const F_SETPIPE_SZ: u64 = 1031;
+    const F_GETPIPE_SZ: u64 = 1032;
     const F_ADD_SEALS: u64 = 1033;
     const F_GET_SEALS: u64 = 1034;
     const EPERM: u64 = 1;
@@ -1437,6 +1439,17 @@ pub(super) fn linux_fcntl(fd: u64, command: u64, argument: u64) -> u64 {
             let _ = linux_fd::set_nonblock(task, fd, argument & 0x800 != 0);
             0
         }
+        F_SETPIPE_SZ => match linux_fd::pipe_capacity(task, fd) {
+            // The ring has one fixed capacity; report it as the accepted
+            // size. linux accepts any request <= pipe-max-size and returns
+            // the rounded value.
+            Ok(capacity) => capacity as u64,
+            Err(code) => errno(code),
+        },
+        F_GETPIPE_SZ => match linux_fd::pipe_capacity(task, fd) {
+            Ok(capacity) => capacity as u64,
+            Err(code) => errno(code),
+        },
         F_ADD_SEALS => {
             let result = linux_fd::memfd_add_seals(task, fd, argument as u32).map(|_| 0);
             if result.is_err() {

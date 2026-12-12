@@ -264,6 +264,10 @@ fn dispatch_inner(
         // the two vCPUs, so every command is a successful no-op; QUERY reports
         // the subset that uses only register/expedite semantics.
         SYS_MEMBARRIER => {
+            // ART gates the call on `uname.release` (>= 4.14). With a modern
+            // release string it issues QUERY/REGISTER PRIVATE EXPEDITED; the
+            // kernel keeps memory coherent, so every command succeeds and
+            // QUERY reports the register/expedite subset.
             if args[0] == 0 { 0x7f } else { 0 }
         }
         SYS_FTRUNCATE => {
@@ -374,6 +378,9 @@ fn dispatch_inner(
         SYS_EXIT_GROUP => scheduler::exit_group(args[0]),
         SYS_EXECVE => linux_execve(frame, args[0], args[1], args[2]),
         SYS_EXECVEAT => linux_execveat(frame, args[0], args[1], args[2], args[3], args[4]),
+        // arm64 clone(flags, stack, parent_tid, tls, child_tid): unlike
+        // x86-64, the thread pointer is the *fourth* argument and the child
+        // tid pointer the fifth (see glibc's aarch64 clone.S).
         SYS_CLONE => linux_clone(frame, args[0], args[1], args[2], args[3], args[4]),
         SYS_WAIT4 => finish(linux_wait4(args[0] as i64, args[1], args[2])),
         SYS_SET_TID_ADDRESS => scheduler::current_task_id(),
@@ -386,7 +393,7 @@ fn dispatch_inner(
             // to the SFS image; there is no dirty page cache to flush.
             finish(Ok(0))
         }
-        SYS_RT_SIGTIMEDWAIT => linux_rt_sigtimedwait(args[0], args[1], args[3]),
+        SYS_RT_SIGTIMEDWAIT => linux_rt_sigtimedwait(args[0], args[1], args[2]),
         SYS_SCHED_SETPARAM => 0,
         // SCHED_OTHER for everything: the worker-priority warnings from
         // deniald's cpu_scheduling want a clean "accepted" answer.
@@ -508,9 +515,6 @@ fn dispatch_inner(
         // glibc probes rseq and falls back when it is unsupported.
         SYS_RSEQ => errno(ENOSYS),
         _ => {
-            if number == 283 {
-                crate::console::write_str("MB MISS 283\r\n");
-            }
             #[cfg(feature = "linux-abi-trace")]
             trace_unsupported(number);
             errno(ENOSYS)

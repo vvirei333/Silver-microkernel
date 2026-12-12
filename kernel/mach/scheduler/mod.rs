@@ -1444,7 +1444,7 @@ pub fn task_has_target_rights(task: u64, target: u64, rights: u32) -> bool {
 /// Live user TLS register. `TaskContext::tls` is only refreshed when the task
 /// is switched out, so a task that is currently running (and is therefore the
 /// caller of `fork`) must read the register itself.
-fn current_user_tls() -> u64 {
+pub(crate) fn current_user_tls() -> u64 {
     let value: u64;
     unsafe {
         core::arch::asm!("mrs {}, tpidr_el0", out(reg) value, options(nostack, preserves_flags));
@@ -2453,6 +2453,12 @@ pub fn log_fault_region(address: usize) {
         console::write_dec_u64(if region.pages.contains_key(&offset) { 1 } else { 0 });
         console::write_str(" cow_page=");
         console::write_dec_u64(if region.cow_pages.contains_key(&offset) { 1 } else { 0 });
+        if let Some((path, file_offset)) = &region.file {
+            console::write_str(" path=");
+            console::write_str(path);
+            console::write_str(" off=0x");
+            console::write_hex_u64(*file_offset as u64 + (offset as u64) * PAGE_SIZE as u64);
+        }
         console::write_str("\r\n");
         return;
     }
