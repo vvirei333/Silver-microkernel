@@ -86,7 +86,7 @@ distribution also passes `SILVER_LINK_PA`, `SILVER_DRAM_BASE` and
 - [docs/SFS2_DESIGN.md](docs/SFS2_DESIGN.md) — storage format
 - [docs/SECURITY.md](docs/SECURITY.md) — threat model and capability rules
 - [docs/audit/](docs/audit/) — milestone audits and snapshots
-- [SMP_STATUS.md](SMP_STATUS.md) — current SMP verification status
+- [docs/SMP_STATUS.md](docs/SMP_STATUS.md) — current SMP verification status
 
 OS-level documentation (install, userspace, Android bring-up, board notes) is
 in WerewolfOS.

@@ -112,11 +112,16 @@ QEMU -machine virt -cpu cortex-a72 -smp N
 
 | Path | Contents |
 |---|---|
-| `src/` | The kernel crate (single binary, feature-gated layers) |
-| `src/scheduler/` | Scheduler module: `mod.rs` (queues, spawn/wait/exit, switch) and `selftest.rs` (boot probes) |
-| `userspace/` | Native userspace crate (silverd, Howl, net_server, tools, ELF engine) |
-| `tests/linux/` | Freestanding Linux-ABI test programs (glibc-free probes) |
-| `tools/` | Image builders (Alpine edge + Debian trixie staging), boot/dump scripts |
-| `scripts/` | SFS image creation/injection/fsck tooling, release bundle (`make_release.sh`), release gate (`release_smoke.py`) |
-| `docs/` | This documentation set; start at [README.md](README.md), modularisation in [REFACTOR.md](REFACTOR.md) |
-| `docs/archive/` | Superseded documents, kept for provenance only |
+| `kernel/mach/` | Scheduler, address spaces, IPC, capabilities, exceptions, SMP |
+| `kernel/bsd/` | SFS/VFS, ELF loader, Linux ABI and signal layer |
+| `kernel/platform/`, `kernel/iokit/` | Console, timers, interrupt controllers, platform glue |
+| `drivers/` | virtio, SDHCI, display, input and board drivers |
+| `src/` | The `no_std` kernel binary, vectors and boot hand-off |
+| `tests/` | Host unit tests and freestanding Linux-ABI EL0 fixtures |
+| `scripts/` | Kernel build, SFS formatting/injection/fsck and bundle signing |
+| `tools/` | Kernel-side dump/debug utilities |
+| `docs/` | This documentation set; start at [README.md](README.md) |
+
+The distribution (EL0 userspace, bootloader, board data, image builders and OS
+docs) lives in [WerewolfOS](https://github.com/vvirei333/WerewolfOS). The
+kernel repository deliberately contains no userspace or board images.

@@ -43,7 +43,7 @@ fn main() {
     // value, so the kernel banner, `uname` and `utsname` can never disagree.
     let version = env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION");
     println!("cargo:rustc-env=SILVER_VERSION={version}");
-    println!("cargo:rerun-if-changed=logo.txt");
+    println!("cargo:rerun-if-changed=kernel/platform/logo.txt");
     if env::var_os("CARGO_FEATURE_NO_STD").is_none() {
         return;
     }
