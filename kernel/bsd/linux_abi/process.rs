@@ -345,6 +345,7 @@ pub(super) fn linux_clone(
                 if stack != 0 { Some(stack) } else { None },
             ) {
                 Some(pid) => {
+                    crate::linux_signal::inherit(scheduler::current_task_id(), pid);
                     if flags & CLONE_PARENT_SETTID != 0 && parent_tid != 0 {
                         let _ = user_memory::copy_to_user(&(pid as u32).to_le_bytes(), parent_tid);
                     }
@@ -375,7 +376,10 @@ pub(super) fn linux_clone(
             flags & CLONE_CHILD_SETTID != 0,
             clear,
         ) {
-            Some(tid) => tid,
+            Some(tid) => {
+                crate::linux_signal::inherit(scheduler::current_task_id(), tid);
+                tid
+            }
             None => errno(EAGAIN),
         };
     }
@@ -388,8 +392,7 @@ pub(super) fn linux_clone(
     }
     match scheduler::fork_current(frame) {
         Some(pid) => {
-            crate::console::write_dec_u64(pid);
-            crate::console::write_str("\r\n");
+            crate::linux_signal::inherit(scheduler::current_task_id(), pid);
             if flags & CLONE_PARENT_SETTID != 0 && parent_tid != 0 {
                 let _ = user_memory::copy_to_user(&(pid as u32).to_le_bytes(), parent_tid);
             }

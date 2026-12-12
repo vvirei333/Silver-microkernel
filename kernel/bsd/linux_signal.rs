@@ -31,6 +31,7 @@ pub struct Action {
     pub mask: u64,
 }
 
+#[derive(Clone)]
 struct Table {
     task: u64,
     actions: Vec<Option<Action>>,
@@ -199,6 +200,32 @@ pub fn close_task(task: u64) {
 
 /// True when the task ever set a disposition or mask. Used to avoid creating a
 /// Linux signal table for a native parent that simply forked a Linux child.
+/// fork/clone inheritance: Linux signal dispositions, the blocked mask and
+/// the alternate stack survive into the child. Without this, ART's SIGSEGV
+/// handler (installed in the parent) is absent in the forked zygote child and
+/// every implicit null check becomes a fatal signal.
+pub fn inherit(parent: u64, child: u64) {
+    let source = {
+        let tables = TABLES.lock();
+        tables
+            .iter()
+            .find(|table| table.task == owner(parent))
+            .cloned()
+    };
+    let Some(mut table) = source else {
+        return;
+    };
+    table.task = child;
+    table.pending = 0;
+    table.on_altstack = false;
+    let mut tables = TABLES.lock();
+    if let Some(index) = tables.iter().position(|entry| entry.task == child) {
+        tables[index] = table;
+    } else {
+        tables.push(table);
+    }
+}
+
 pub fn has_table(task: u64) -> bool {
     let owner = owner(task);
     TABLES.lock().iter().any(|table| table.task == owner)

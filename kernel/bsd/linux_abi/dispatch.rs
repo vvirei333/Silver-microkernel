@@ -35,6 +35,8 @@ const SYS_RT_SIGTIMEDWAIT: u64 = 137;
 const SYS_SCHED_SETPARAM: u64 = 118;
 const SYS_SCHED_SETSCHEDULER: u64 = 119;
 const SYS_SCHED_GETSCHEDULER: u64 = 120;
+const SYS_RT_SIGQUEUEINFO: u64 = 129;
+const SYS_RT_TGSIGQUEUEINFO: u64 = 240;
 const SYS_SCHED_GETPARAM: u64 = 121;
 const SYS_SCHED_SETAFFINITY: u64 = 122;
 const SYS_SCHED_GET_PRIORITY_MAX: u64 = 125;
@@ -452,6 +454,11 @@ fn dispatch_inner(
         }
         SYS_SIGALTSTACK => linux_sigaltstack(args[0], args[1]),
         SYS_KILL => linux_kill(args[0] as i64, args[1]),
+        // bionic re-raises a fatal signal through rt_tgsigqueueinfo when it
+        // forwards the crash to debuggerd. The siginfo payload is not needed
+        // for bring-up; deliver the signal to the target tid.
+        SYS_RT_TGSIGQUEUEINFO => linux_kill(args[1] as i64, args[2]),
+        SYS_RT_SIGQUEUEINFO => linux_kill(0, args[1]),
         SYS_TGKILL => linux_kill(args[1] as i64, args[2]),
         SYS_UNAME => linux_uname(args[0]),
         SYS_GETPID => scheduler::current_linux_pid(),
