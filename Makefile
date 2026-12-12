@@ -17,7 +17,7 @@ kernel:
 test: host-test kernel-test
 
 host-test:
-	cargo test
+	cargo test --lib
 
 kernel-test:
 	cargo build --$(PROFILE) --target $(TARGET) \

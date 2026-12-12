@@ -29,7 +29,7 @@ bring-up, release notes) lives in the
 
 | Claim | Command |
 |---|---|
-| host-side unit tests | `cargo test` |
+| host-side unit tests | `cargo test --lib` |
 | standalone kernel build | `make kernel` |
 | SMP scheduler probes | `FEATURES=no_std,smp-selftest make kernel`, boot with `-smp 4` |
 | filesystem structure | `scripts/sfs_fsck.py disk.img` |

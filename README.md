@@ -42,7 +42,7 @@ WerewolfOS under `os/`, `platforms/`, `bootloader/` and `docs/`.
 
 ```sh
 # host-side unit tests
-cargo test
+cargo test --lib
 
 # standalone kernel, AArch64
 cargo build --release --target aarch64-unknown-none \
