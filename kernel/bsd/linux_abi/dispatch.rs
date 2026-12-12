@@ -87,6 +87,18 @@ const SYS_RT_SIGPROCMASK: u64 = 135;
 const SYS_UNAME: u64 = 160;
 const SYS_GETPID: u64 = 172;
 const SYS_GETPPID: u64 = 173;
+const SYS_SETREGID: u64 = 143;
+const SYS_SETGID: u64 = 144;
+const SYS_SETREUID: u64 = 145;
+const SYS_SETUID: u64 = 146;
+const SYS_SETRESUID: u64 = 147;
+const SYS_GETRESUID: u64 = 148;
+const SYS_SETRESGID: u64 = 149;
+const SYS_GETRESGID: u64 = 150;
+const SYS_SETFSUID: u64 = 151;
+const SYS_SETFSGID: u64 = 152;
+const SYS_GETGROUPS: u64 = 158;
+const SYS_SETGROUPS: u64 = 159;
 const SYS_GETUID: u64 = 174;
 const SYS_GETEUID: u64 = 175;
 const SYS_GETGID: u64 = 176;
@@ -472,6 +484,13 @@ fn dispatch_inner(
         SYS_GETTID => scheduler::current_task_id(),
         SYS_GETPPID => scheduler::current_linux_ppid(),
         SYS_GETUID | SYS_GETEUID | SYS_GETGID | SYS_GETEGID => 0,
+        // Zygote drops to and restores uid/gid around preload. The Linux
+        // personality has a single implicit uid (root); accept the calls and
+        // report the root ids back, otherwise preload aborts with ENOSYS.
+        SYS_SETREGID | SYS_SETGID | SYS_SETREUID | SYS_SETUID | SYS_SETRESUID
+        | SYS_SETRESGID | SYS_SETFSUID | SYS_SETFSGID | SYS_SETGROUPS => 0,
+        SYS_GETRESUID | SYS_GETRESGID => linux_getres_id(args[0], args[1], args[2]),
+        SYS_GETGROUPS => 0,
         SYS_GETRLIMIT => linux_getrlimit(args[0], args[1]),
         SYS_SCHED_GETAFFINITY => linux_sched_getaffinity(args[1], args[2]),
         SYS_PRCTL => 0,

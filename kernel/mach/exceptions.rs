@@ -262,8 +262,31 @@ pub extern "C" fn silver_handle_user_fault(_frame: *mut u64, esr: u64, elr: u64,
             // instruction/field is uninitialised".
             crate::console::write_str("FAULTPC elr=0x");
             crate::console::write_hex_u64(elr);
+            crate::console::write_str(" far=0x");
+            crate::console::write_hex_u64(far);
+            crate::console::write_str(" esr=0x");
+            crate::console::write_hex_u64(esr);
             crate::console::write_str("\r\n");
             crate::scheduler::log_fault_region(elr as usize);
+            crate::scheduler::debug_fault_region(far as usize);
+            crate::scheduler::debug_lazy_fail(task, 4);
+            {
+                let f = _frame;
+                let regs = unsafe { [*f.add(0), *f.add(1), *f.add(2), *f.add(3),
+                                     *f.add(8), *f.add(29), *f.add(30)] };
+                let tpidr: u64;
+                unsafe { core::arch::asm!("mrs {}, tpidr_el0", out(reg) tpidr); }
+                crate::console::write_str("REGS tid=");
+                crate::console::write_dec_u64(crate::scheduler::current_task_id());
+                for (name, value) in [(" x0=", regs[0]), (" x1=", regs[1]), (" x2=", regs[2]),
+                                      (" x3=", regs[3]), (" x8=", regs[4]), (" x29=", regs[5]),
+                                      (" x30=", regs[6]), (" tpidr=", tpidr)] {
+                    crate::console::write_str(name);
+                    crate::console::write_hex_u64(value);
+                }
+                crate::console::write_str("\r\n");
+            }
+            dump_user_backtrace(_frame);
             crate::linux_signal::deliver_pending(frame, Some((far, code)));
             return 0;
         }

@@ -826,6 +826,19 @@ pub(super) fn linux_nanosleep(request: u64, remaining: u64) -> u64 {
     0
 }
 
+/// Writes the real/effective/saved id triple. The Linux personality runs
+/// everything as root, so all three slots read back 0; a bad user pointer is
+/// ignored rather than failing the call.
+pub(super) fn linux_getres_id(real: u64, effective: u64, saved: u64) -> u64 {
+    let zero = 0_u32.to_le_bytes();
+    for pointer in [real, effective, saved] {
+        if pointer != 0 {
+            let _ = crate::user_memory::copy_to_user(&zero, pointer);
+        }
+    }
+    0
+}
+
 pub(super) fn linux_getrlimit(resource: u64, buffer: u64) -> u64 {
     const RLIMIT_STACK: u64 = 3;
     const RLIMIT_NOFILE: u64 = 7;
