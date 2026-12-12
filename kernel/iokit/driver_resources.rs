@@ -238,12 +238,20 @@ pub fn gic_bound_from_tree() -> bool {
 pub fn gic_bases() -> Option<(u64, u64)> {
     // GICv2 exposes a distributor + CPU interface; GICv3 uses the
     // system-register path and is dispatched by `gic::init` from `gic_is_v3`.
-    if GIC_KIND.load(Ordering::Acquire) != 1 {
-        return None;
+    let kind = GIC_KIND.load(Ordering::Acquire);
+    if kind == 1 {
+        let dist = GIC_BASE.load(Ordering::Acquire);
+        let cpu = GIC_CPU_BASE.load(Ordering::Acquire);
+        return (dist != 0 && cpu != 0).then_some((dist, cpu));
     }
-    let dist = GIC_BASE.load(Ordering::Acquire);
-    let cpu = GIC_CPU_BASE.load(Ordering::Acquire);
-    (dist != 0 && cpu != 0).then_some((dist, cpu))
+    // The QEMU platform has no FDT binding pass in this build. Its GICv2 is
+    // fixed by the machine: distributor at 0x0800_0000, CPU interface at
+    // 0x0801_0000. Without this the controller is never programmed and every
+    // timer tick is lost (the old "TIMER TEST" only measured CNTPCT).
+    if kind == 0 && platform::detect() == Kind::Qemu {
+        return Some((QEMU_GIC.base, 0x0801_0000));
+    }
+    None
 }
 
 /// True when the live tree describes a GICv3 (system-register interface).

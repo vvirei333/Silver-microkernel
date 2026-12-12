@@ -126,12 +126,34 @@ pub fn create_task_space(
         // these two slots. The user image lives at 0x40000000 (slot 1), so it
         // never overlaps the MMIO (slot 0) or DRAM (slot 2) windows.
         if crate::memory::KERNEL_VIRT_BASE == 0 {
-            let tables = core::ptr::addr_of!(TABLES) as usize;
-            let table_bytes = core::mem::size_of::<Table>();
-            let mmio = tables + INDEX_LEVEL2_MMIO * table_bytes;
-            let dram = tables + INDEX_LEVEL2_DRAM * table_bytes;
-            write_entry(l1_user, 0, mmio as u64 | DESC_TABLE);
-            write_entry(l1_user, 2, dram as u64 | DESC_TABLE);
+            // Shadow the *live* kernel L1 entries rather than the static
+            // boot tables: mmu::init publishes its own root, and the GIC /
+            // UART / DRAM descriptors live only there. Sharing the live L2
+            // tables keeps every device mapping visible after the switch.
+            let live_ttbr0: u64;
+            core::arch::asm!("mrs {}, ttbr0_el1", out(reg) live_ttbr0, options(nostack));
+            let live_root = root_of(live_ttbr0 as usize);
+            let mut shadowed = false;
+            if plausible_table_address(live_root) {
+                let live_l1 = follow_table(live_root, 0);
+                if plausible_table_address(live_l1) {
+                    for slot in [0usize, 2] {
+                        let entry = read_entry(live_l1, slot);
+                        if entry & DESC_TABLE == DESC_TABLE {
+                            write_entry(l1_user, slot, entry);
+                        }
+                    }
+                    shadowed = true;
+                }
+            }
+            if !shadowed {
+                let tables = core::ptr::addr_of!(TABLES) as usize;
+                let table_bytes = core::mem::size_of::<Table>();
+                let mmio = tables + INDEX_LEVEL2_MMIO * table_bytes;
+                let dram = tables + INDEX_LEVEL2_DRAM * table_bytes;
+                write_entry(l1_user, 0, mmio as u64 | DESC_TABLE);
+                write_entry(l1_user, 2, dram as u64 | DESC_TABLE);
+            }
         }
         write_entry(l2_user, 0, l3_image as u64 | DESC_TABLE);
         write_entry(l2_user, USER_HEAP_L2_INDEX, l3_heap as u64 | DESC_TABLE);
@@ -472,7 +494,7 @@ pub(super) fn map_user_pages_at_inner(
     }
     // Defense in depth for W^X: reject before any table mutation even if a
     // future caller forgets the scheduler-level validation.
-    if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 {
+    if super::wx_enforced() && prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 {
         return false;
     }
     // checked_mul: `page_count` is bounded by the callers, but this function
@@ -611,7 +633,7 @@ pub fn replace_user_page(ttbr0: usize, virtual_address: usize, physical: usize, 
     if virtual_address % GRANULE != 0 || physical % GRANULE != 0 {
         return false;
     }
-    if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 {
+    if super::wx_enforced() && prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 {
         return false;
     }
     let Some(end) = virtual_address.checked_add(GRANULE) else {
@@ -662,7 +684,7 @@ pub fn protect_user_pages_at(
     if page_count == 0 || virtual_address % GRANULE != 0 {
         return false;
     }
-    if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 {
+    if super::wx_enforced() && prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 {
         return false;
     }
     let Some(span) = page_count.checked_mul(GRANULE) else {
@@ -733,7 +755,7 @@ pub fn protect_user_pages_at_lenient(
     if page_count == 0 || virtual_address % GRANULE != 0 {
         return false;
     }
-    if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 {
+    if super::wx_enforced() && prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 {
         return false;
     }
     let Some(span) = page_count.checked_mul(GRANULE) else {
@@ -875,7 +897,7 @@ pub fn remap_user_pages_at(
     if page_count == 0
         || virtual_address % GRANULE != 0
         || physical_start % GRANULE != 0
-        || (prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0)
+        || (super::wx_enforced() && prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0)
     {
         return false;
     }

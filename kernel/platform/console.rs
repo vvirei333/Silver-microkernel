@@ -30,7 +30,7 @@ const WRITER_SPIN_LIMIT: u32 = 100_000;
 // Software input queue. The on-screen keyboard injects bytes here; the shell
 // drains them through SYS_READ exactly as it would drain the UART. Keeping it
 // in the console means no driver or syscall contract changes are needed.
-const INPUT_CAPACITY: usize = 128;
+const INPUT_CAPACITY: usize = 512;
 static INPUT_BYTES: [AtomicU8; INPUT_CAPACITY] = [const { AtomicU8::new(0) }; INPUT_CAPACITY];
 static INPUT_HEAD: AtomicUsize = AtomicUsize::new(0);
 static INPUT_TAIL: AtomicUsize = AtomicUsize::new(0);
