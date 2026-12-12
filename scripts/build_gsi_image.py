@@ -88,8 +88,8 @@ export ANDROID_ROOT=/system
 export ANDROID_DATA=/data
 export LD_LIBRARY_PATH=/system/lib64:/apex/com.android.runtime/lib64/bionic:/apex/com.android.art/lib64:/apex/com.android.i18n/lib64:/apex/com.android.conscrypt/lib64:/apex/com.android.tzdata/lib64
 export BOOTCLASSPATH="{bootclasspath}"
-exec /system/bin/app_process64 -Xzygote -Xint \\
-    -Ximage:/data/dalvik-cache/arm64/boot.art -Xnoimage-dex2oat -Xgc:MS \\
+exec /system/bin/app_process64 -Xzygote \\
+    -Ximage:/system/framework/arm64/boot.art -XjdwpProvider:none -Xgc:MS \\
     /system/bin --zygote --nice-name=zygote64 "$@"
 """
 
@@ -152,8 +152,10 @@ def main() -> int:
     parser.add_argument("--art", required=True, help="extracted com.android.art root")
     parser.add_argument("--apex-dir", required=True, help="contains <name>/root trees")
     parser.add_argument("--shim-dir", default="", help="libsilver*.so preload shims")
+    parser.add_argument("--boot-image-dir", default="", help="dex2oat boot image output")
+    parser.add_argument("--apex-info", default="", help="apex-info-list.xml matching the boot image")
     parser.add_argument("--out", required=True)
-    parser.add_argument("--size-mib", type=int, default=768)
+    parser.add_argument("--size-mib", type=int, default=1024)
     parser.add_argument("--inodes", type=int, default=16384)
     args = parser.parse_args()
 
@@ -188,18 +190,34 @@ def main() -> int:
     for name, root in apex_roots.items():
         add_tree(image, root, name, [root])
 
+    if args.apex_info:
+        with open(args.apex_info, "rb") as handle:
+            image.write_file_at("apex-info-list.xml", handle.read())
+
     if args.shim_dir:
         for name in sorted(os.listdir(args.shim_dir)):
             if name.startswith("libsilver") and name.endswith(".so"):
                 with open(os.path.join(args.shim_dir, name), "rb") as handle:
                     image.write_file_at("lib64/" + name, handle.read())
 
-    # A user-build ART refuses to initialise without a boot image and the
-    # GSI ships none (a real first boot runs odrefresh). Touch the default
-    # location so the runtime's "default boot image" lookup is non-empty and
-    # lets -Xnoimage-dex2oat take the image-less path; a real image written
-    # later replaces this placeholder.
-    image.write_file_at("framework/arm64/boot.art", b"")
+    if args.boot_image_dir:
+        for name in sorted(os.listdir(args.boot_image_dir)):
+            path = os.path.join(args.boot_image_dir, name)
+            if os.path.isfile(path) and name.startswith("boot"):
+                with open(path, "rb") as handle:
+                    payload = handle.read()
+                image.write_file_at("framework/arm64/" + name, payload)
+                # ART resolves a named image component relative to the image
+                # directory plus the ISA directory; the device layout keeps
+                # them in one directory, but the runtime also probes
+                # <image_dir>/<isa>/<component>. Cover both.
+                image.write_file_at("framework/arm64/arm64/" + name, payload)
+    else:
+        # A user-build ART refuses to initialise without a boot image and the
+        # GSI ships none (a real first boot runs odrefresh). Touch the default
+        # location so the runtime's "default boot image" lookup is non-empty
+        # and lets -Xnoimage-dex2oat take the image-less path.
+        image.write_file_at("framework/arm64/boot.art", b"")
 
     image.write_file_at("etc/ld.config.arm64.txt", LD_CONFIG.encode())
     image.write_file_at("etc/ld.config.txt", LD_CONFIG.encode())

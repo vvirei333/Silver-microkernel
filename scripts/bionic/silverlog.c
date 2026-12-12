@@ -85,3 +85,46 @@ void __android_log_assert(const char *condition, const char *tag, const char *fo
     }
     write(2, "log: fatal\n", 11);
 }
+
+/*
+ * New liblog logger ABI (Android 11+). libbase's LogMessage goes through
+ * __android_log_write_log_message instead of __android_log_print, so the
+ * old shims above never see a FATAL from libart/libbase. Defining the new
+ * entry points keeps those messages on the console.
+ */
+struct silver_log_message {
+    int struct_size;
+    int buffer_id;
+    int priority;
+    const char *tag;
+    const char *file;
+    unsigned int line;
+    const char *message;
+};
+
+static void emit_message(const struct silver_log_message *message) {
+    if (message == 0 || message->message == 0) return;
+    write(2, "log: ", 5);
+    if (message->tag != 0) {
+        write(2, message->tag, text_len(message->tag));
+        write(2, ": ", 2);
+    }
+    write(2, message->message, text_len(message->message));
+    write(2, "\n", 1);
+}
+
+__attribute__((visibility("default")))
+void __android_log_write_log_message(struct silver_log_message *message) {
+    emit_message(message);
+}
+
+__attribute__((visibility("default")))
+void __android_log_logd_logger(const struct silver_log_message *message) {
+    emit_message(message);
+}
+
+__attribute__((visibility("default")))
+void *__android_log_set_logger(void *logger) {
+    (void)logger;
+    return 0;
+}

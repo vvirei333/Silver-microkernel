@@ -45,10 +45,13 @@ static const struct entry entries[] = {
     // The GSI runs image-less (or with a boot image compiled for the plain
     // CC collector); userfaultfd is not implemented by the kernel, so ART
     // must not select the UFFD GC (it aborts when configured true).
-    { "ro.dalvik.vm.enable_uffd_gc", "false" },
+    { "ro.dalvik.vm.enable_uffd_gc", "true" },
     { "dalvik.vm.usejit", "false" },
-    { "dalvik.vm.isa.arm64.variant", "cortex-a75" },
-    { "dalvik.vm.isa.arm64.features", "runtime" },
+    // The image we compile with dex2oat lives under /system/framework; naming
+    // it here makes AndroidRuntime pass -Ximage without any argv parsing.
+    { "dalvik.vm.boot-image", "/system/framework/arm64/boot.art" },
+    { "dalvik.vm.isa.arm64.variant", "generic" },
+    { "dalvik.vm.isa.arm64.features", "default" },
     { "dalvik.vm.heapsize", "512m" },
     { "dalvik.vm.heapstartsize", "16m" },
     { "dalvik.vm.heapgrowthlimit", "256m" },
