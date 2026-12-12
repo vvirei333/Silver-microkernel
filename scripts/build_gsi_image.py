@@ -209,6 +209,13 @@ def main() -> int:
                 with open(os.path.join(args.shim_dir, name), "rb") as handle:
                     image.write_file_at("lib64/" + name, handle.read())
 
+    # A GSI's preloaded-classes list covers every jar in its full boot class
+    # path (adservices, media, wifi, ...). This closure has a smaller boot
+    # class path, so preloading a class from a missing jar throws
+    # NoClassDefFoundError and kills zygote. An empty list is valid: classes
+    # are still resolved lazily from the image/jars.
+    image.write_file_at("etc/preloaded-classes", b"")
+
     if args.boot_image_dir:
         for name in sorted(os.listdir(args.boot_image_dir)):
             path = os.path.join(args.boot_image_dir, name)
