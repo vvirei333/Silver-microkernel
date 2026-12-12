@@ -7,9 +7,15 @@
 #   scripts/dev.sh qemu [plain|linux]      boot QEMU (linux profile by default)
 #
 # Profiles:
-#   qemu   no_std console OS
-#   vm     Gunyah VM + Android personality
-#   linux  Linux ABI (run foreign ELFs from /sfs)
+#   qemu       no_std console OS
+#   vm         Gunyah VM + Android personality (legacy feature set)
+#   linux      Linux ABI (run foreign ELFs from /sfs)
+#   android    Android userland, host/QEMU placement
+#   android-vm Android userland, Gunyah/CrosVM placement
+#
+# `android` and `android-vm` differ ONLY in where the image is placed: the
+# feature list is identical, so the same userland runs the same way on the
+# tablet and in QEMU. Neither enables `smp`: both machines boot one vCPU.
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -35,8 +41,20 @@ build() {
             cargo build --release --target "$target" \
                 --no-default-features --features no_std,linux-abi
             ;;
+        android)
+            cargo build --release --target "$target" \
+                --no-default-features \
+                --features no_std,android-personality,linux-abi,binder-probe,bionic-probe
+            ;;
+        android-vm)
+            SILVER_LINK_PA=0x80600000 SILVER_DRAM_BASE=0x80000000 \
+                SILVER_KERNEL_VIRT_BASE=0 \
+                cargo build --release --target "$target" \
+                --no-default-features \
+                --features no_std,gunyah-vm,android-personality,linux-abi,binder-probe,bionic-probe
+            ;;
         *)
-            echo "dev.sh: unknown profile '$1' (qemu|vm|linux)" >&2
+            echo "dev.sh: unknown profile '$1' (qemu|vm|linux|android|android-vm)" >&2
             exit 1
             ;;
     esac
@@ -63,7 +81,7 @@ case "${1:-help}" in
         ;;
     image)
         out=${2:-silver-vm.img}
-        build vm
+        build android-vm
         python3 scripts/make_image.py \
             --dram-base 0x80600000 --elf "$elf" --out "$out"
         echo "image: $out"
@@ -75,10 +93,12 @@ case "${1:-help}" in
         ;;
     help|*)
         cat <<'USAGE'
-dev.sh build [qemu|vm|linux]   release build of one profile
+dev.sh build [qemu|vm|linux|android|android-vm]
+                               release build of one profile
 dev.sh test                    host tests + both kernel builds
 dev.sh image [path]            Gunyah VM image (default silver-vm.img)
-dev.sh qemu [plain|linux]      boot QEMU (linux profile by default)
+dev.sh qemu [plain|linux|android]
+                               boot QEMU (linux profile by default)
 USAGE
         ;;
 esac
