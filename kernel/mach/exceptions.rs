@@ -106,6 +106,24 @@ pub extern "C" fn silver_handle_user_fault(_frame: *mut u64, esr: u64, elr: u64,
     // Software region lookups must see the same untagged address or a tagged
     // bionic/scudo pointer finds no mapping.
     let far = far & 0x00ff_ffff_ffff_ffff;
+    // A CPU without Pointer Authentication (QEMU cortex-a72, early ARMv8)
+    // traps the AAC instruction `RETAA`/`RETAB`. Android 16 userland is built
+    // with `-mbranch-protection=standard`, so every signed return uses it.
+    // Authenticating in software is not possible without the key registers;
+    // the portable emulation is to treat a signed return as the plain `RET`
+    // it wraps: branch to x30. The HINT-space PAC/AUT forms already execute
+    // as NOP on such CPUs.
+    if (esr >> 26) & 0x3f == 0 {
+        let mut raw = [0_u8; 4];
+        if crate::user_memory::copy_from_user(elr, &mut raw).is_ok() {
+            let insn = u32::from_le_bytes(raw);
+            if insn == 0xD65F_0BFF || insn == 0xD65F_0FFF {
+                let x30 = unsafe { *_frame.add(30) };
+                unsafe { *_frame.add(31) = x30; }
+                return 0;
+            }
+        }
+    }
     // Handled faults are silent by design; a page that is remapped without
     // dropping its fault condition would spin here forever. Log the first
     // handful and every 256th so such a loop is visible.
