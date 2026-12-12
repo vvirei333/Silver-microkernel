@@ -122,6 +122,22 @@ pub extern "C" fn silver_handle_user_fault(_frame: *mut u64, esr: u64, elr: u64,
                 unsafe { *_frame.add(31) = x30; }
                 return 0;
             }
+            // Pointer-authentication register forms (XPACI/XPACD/PACIA*/
+            // AUTIA*) live in the 0xDAC1 space and are UNDEFINED on a CPU
+            // without ARMv8.3-PAuth — unlike the HINT-space PAC/AUT aliases,
+            // which retire as NOP. Without the key registers the only
+            // faithful software behaviour is to leave the value untouched,
+            // which is exactly the point of a hint; skip the instruction.
+            if insn & 0xffff_0000 == 0xdac1_0000 {
+                unsafe { *_frame.add(31) = elr + 4; }
+                return 0;
+            }
+            // Android's arm64 baseline includes ARMv8.1 LSE atomics. A CPU
+            // without them traps here; the userland cannot run without
+            // `ldapr`/`ldadd`/`swp`/`cas`, so execute them in software.
+            if crate::lse::emulate(_frame, elr) {
+                return 0;
+            }
         }
     }
     // Handled faults are silent by design; a page that is remapped without
@@ -239,6 +255,14 @@ pub extern "C" fn silver_handle_user_fault(_frame: *mut u64, esr: u64, elr: u64,
             // instead of translation. Android's implicit-null-check handler
             // only recognises MAPERR, so report the null page that way.
             let code = if far < 0x1000 || (esr & 0x3f) < 0xd { 1_u32 } else { 2_u32 };
+            // Record the faulting PC in the serial log: the mapping tells
+            // which library/AOT image ran and at what file offset, which is
+            // the difference between "a signal plumbing bug" and "this exact
+            // instruction/field is uninitialised".
+            crate::console::write_str("FAULTPC elr=0x");
+            crate::console::write_hex_u64(elr);
+            crate::console::write_str("\r\n");
+            crate::scheduler::log_fault_region(elr as usize);
             crate::linux_signal::deliver_pending(frame, Some((far, code)));
             return 0;
         }

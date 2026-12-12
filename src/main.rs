@@ -59,6 +59,9 @@ mod elf_loader;
 #[path = "../kernel/mach/exceptions.rs"]
 mod exceptions;
 #[cfg(not(feature = "std"))]
+#[path = "../kernel/mach/lse.rs"]
+mod lse;
+#[cfg(not(feature = "std"))]
 #[path = "../kernel/platform/fb_log.rs"]
 mod fb_log;
 #[cfg(not(feature = "std"))]
