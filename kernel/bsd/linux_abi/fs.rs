@@ -1365,6 +1365,45 @@ pub(super) fn linux_readlinkat(dirfd: u64, path_ptr: u64, buffer: u64, size: u64
         Ok(cwd) => cwd,
         Err(code) => return code,
     };
+    // `/proc/self/fd/N` is a synthetic magic link. procfs carries no such
+    // directory, so resolving first failed with ENOENT. Answer it from the
+    // raw path; bionic/libcutils recognises memfds by this target.
+    let raw = if path.starts_with('/') {
+        path.clone()
+    } else {
+        let mut joined = cwd.clone();
+        if !joined.ends_with('/') {
+            joined.push('/');
+        }
+        joined.push_str(&path);
+        joined
+    };
+    if let Some(rest) = raw.strip_prefix("/proc/") {
+        if let Some((pid, fd)) = rest.split_once("/fd/") {
+            let own = pid == "self"
+                || pid == "1"
+                || pid
+                    .parse::<u64>()
+                    .map(|id| {
+                        id == scheduler::current_tgid() || id == scheduler::current_task_id()
+                    })
+                    .unwrap_or(false);
+            if own && !fd.contains('/') {
+                if let Ok(number) = fd.parse::<u64>() {
+                    if let Some(target) =
+                        linux_fd::path_of_fd(scheduler::current_task_id(), number)
+                    {
+                        let bytes = target.as_bytes();
+                        let take = bytes.len().min(size as usize);
+                        if user_memory::copy_to_user(&bytes[..take], buffer).is_err() {
+                            return errno(EFAULT);
+                        }
+                        return take as u64;
+                    }
+                }
+            }
+        }
+    }
     let Ok(resolved) = resolve(&cwd, &path) else {
         return errno(ENOENT);
     };

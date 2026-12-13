@@ -2052,6 +2052,10 @@ pub fn path_of_fd(task: u64, fd: u64) -> Option<String> {
         Target::Vfs(vfs_fd) => vfs::fd_path(task, vfs_fd)
             .map(|path| crate::linux_abi::fs::display_path(&path)),
         Target::SysfsDir { path, .. } => Some(path),
+        // bionic/libcutils identifies memfds by readlink("/proc/self/fd/N")
+        // returning a "/memfd:" target; ashmem_set_prot_region refuses the
+        // descriptor without it. The name itself is not inspected.
+        Target::MemFd(_) => Some("/memfd:silver".into()),
         _ => None,
     }
 }

@@ -21,7 +21,7 @@ pub(super) use silver_microkernel::table_registry::{
 
 pub(super) use crate::{
     frame_allocator,
-    memory::{phys_to_virt, virt_to_phys, DRAM_BASE, DRAM_END, KERNEL_VIRT_BASE},
+    memory::{phys_to_virt, virt_to_phys, DRAM_BASE, DRAM_END, DRAM_SIZE, KERNEL_VIRT_BASE},
     smp::SpinLock,
 };
 
@@ -379,8 +379,8 @@ struct Table {
     entries: [u64; ENTRIES],
 }
 
-/// One DRAM gigabyte needs one L2 table.
-const TABLE_COUNT: usize = 7;
+/// One DRAM gigabyte needs one L2 table; the QEMU profile maps three.
+const TABLE_COUNT: usize = 9;
 const EMPTY_TABLE: Table = Table {
     entries: [0; ENTRIES],
 };
@@ -398,6 +398,8 @@ const INDEX_LEVEL2_MMIO: usize = 3;
 const INDEX_LEVEL2_DRAM: usize = 4;
 const INDEX_LEVEL2_PCI: usize = 5;
 const INDEX_LEVEL2_BCM: usize = 6;
+const INDEX_LEVEL2_DRAM_HIGH: usize = 7;
+const INDEX_LEVEL2_DRAM_HIGH_2: usize = 8;
 
 /// Installs empty-low/high-kernel TTBRs. The boot stub has already enabled
 /// translation, so this runs entirely through the high alias.

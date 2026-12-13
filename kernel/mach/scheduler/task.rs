@@ -2051,6 +2051,9 @@ impl Task {
                     self.mmap_bytes,
                     self.mmap_regions.len(),
                 );
+                if &$reason[..] == b"alloc" {
+                    crate::scheduler::mmap_ring_dump(crate::scheduler::current_task_id());
+                }
                 return false;
             }};
         }

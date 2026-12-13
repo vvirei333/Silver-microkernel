@@ -22,6 +22,8 @@ pub fn init() {
         let dram = &mut *base.add(INDEX_LEVEL2_DRAM);
         let pci = &mut *base.add(INDEX_LEVEL2_PCI);
         let bcm = &mut *base.add(INDEX_LEVEL2_BCM);
+        let dram_high = &mut *base.add(INDEX_LEVEL2_DRAM_HIGH);
+        let dram_high_2 = &mut *base.add(INDEX_LEVEL2_DRAM_HIGH_2);
 
         // We execute through TTBR1 now; the low identity alias is no longer
         // needed by the kernel. User TTBR0s are installed by the scheduler.
@@ -36,6 +38,28 @@ pub fn init() {
             mmio.entries[index] = block_descriptor(index * BLOCK_2M, ATTR_DEVICE, SH_NONE);
             dram.entries[index] =
                 block_descriptor(DRAM_BASE + index * BLOCK_2M, ATTR_NORMAL, SH_INNER);
+        }
+        // The bring-up profile maps a second DRAM gigabyte; smaller profiles
+        // (fog, Gunyah) leave the extra L1 slot invalid.
+        if DRAM_SIZE > 0x4000_0000 {
+            level1.entries[DRAM_L1_INDEX + 1] = table_descriptor(dram_high);
+            for index in 0..ENTRIES {
+                dram_high.entries[index] = block_descriptor(
+                    DRAM_BASE + 0x4000_0000 + index * BLOCK_2M,
+                    ATTR_NORMAL,
+                    SH_INNER,
+                );
+            }
+        }
+        if DRAM_SIZE > 0x8000_0000 {
+            level1.entries[DRAM_L1_INDEX + 2] = table_descriptor(dram_high_2);
+            for index in 0..ENTRIES {
+                dram_high_2.entries[index] = block_descriptor(
+                    DRAM_BASE + 0x8000_0000 + index * BLOCK_2M,
+                    ATTR_NORMAL,
+                    SH_INNER,
+                );
+            }
         }
         for index in 0..PCI_ECAM_L2_BLOCKS {
             pci.entries[PCI_ECAM_L2_INDEX + index] =

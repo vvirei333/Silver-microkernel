@@ -20,7 +20,7 @@ use crate::{console, exceptions, frame_allocator, memory};
 #[cfg(feature = "bionic-probe")]
 pub const HEAP_PAGES: usize = 16384;
 #[cfg(all(feature = "linux-abi", not(feature = "bionic-probe")))]
-pub const HEAP_PAGES: usize = 8192;
+pub const HEAP_PAGES: usize = 32768;
 #[cfg(all(not(feature = "linux-abi"), not(feature = "bionic-probe")))]
 pub const HEAP_PAGES: usize = 4096;
 pub const HEAP_SIZE: usize = HEAP_PAGES * crate::memory::PAGE_SIZE;

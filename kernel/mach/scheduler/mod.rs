@@ -2580,6 +2580,35 @@ pub static MMAP_RING_INDEX: core::sync::atomic::AtomicUsize =
 #[no_mangle]
 pub static mut MMAP_RING: [[u64; 5]; MMAP_RING_LEN] = [[0; 5]; MMAP_RING_LEN];
 
+/// Prints the most recent mmap/munmap records for `task`; used when the
+/// frame allocator refuses a lazy fault so the request behind a huge region
+/// is visible.
+#[cfg(feature = "linux-abi")]
+pub fn mmap_ring_dump(task: u64) {
+    let index = MMAP_RING_INDEX.load(core::sync::atomic::Ordering::Relaxed);
+    let mut shown = 0;
+    let mut cursor = index;
+    while shown < 12 && cursor > 0 {
+        cursor -= 1;
+        let slot = unsafe {
+            (*core::ptr::addr_of!(MMAP_RING))[cursor % MMAP_RING_LEN]
+        };
+        if slot[4] != task {
+            continue;
+        }
+        crate::console::write_str("  mmap k=");
+        crate::console::write_dec_u64(slot[0]);
+        crate::console::write_str(" a=0x");
+        crate::console::write_hex_u64(slot[1]);
+        crate::console::write_str(" l=0x");
+        crate::console::write_hex_u64(slot[2]);
+        crate::console::write_str(" p=0x");
+        crate::console::write_hex_u64(slot[3]);
+        crate::console::write_str("\r\n");
+        shown += 1;
+    }
+}
+
 #[cfg(feature = "linux-abi")]
 pub fn mmap_ring_record(kind: u64, address: usize, length: usize, prot: u64) {
     let index = MMAP_RING_INDEX.fetch_add(1, core::sync::atomic::Ordering::Relaxed);

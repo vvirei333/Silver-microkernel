@@ -24,7 +24,7 @@ use crate::mutex::Mutex;
 pub const MAX_BUFFER: usize = 4096;
 /// In-flight requests. Enough for the binder looper threads plus a burst of
 /// clients; a full queue fails the ioctl instead of overwriting a live buffer.
-const SLOTS: usize = 8;
+const SLOTS: usize = 64;
 /// Generous upper bound so a wedged server cannot hang an ioctl forever.
 const WAIT_TICKS: u32 = 2000;
 

@@ -24,15 +24,16 @@ impl MemoryRegion {
 
 pub const PAGE_SIZE: usize = 4096;
 
-/// QEMU `virt`: one 1 GiB DRAM bank at 0x4000_0000. A GTK3 Phosh session
-/// maps ~120 MiB of libraries, then needs several 5 MiB GDK shm pools; at
-/// 256 MiB the kernel reserve left no room for them. The kernel linear map
-/// already covers a full gigabyte, so this is the largest window the current
-/// page tables can address without a second L2 table.
+/// QEMU `virt`: DRAM starts at 0x4000_0000. The bring-up profile maps three
+/// gigabytes: the GSI's system_server charges close to a gigabyte of frames
+/// while starting bootstrap services (ART heap, boot image, native
+/// allocator), which leaves no room under a 1 GiB window. `kernel::init`
+/// installs a second 1 GiB L2 table for the high gigabyte when DRAM_SIZE
+/// exceeds 1 GiB.
 #[cfg(all(not(feature = "fog"), not(feature = "gunyah-vm")))]
 pub const DRAM_BASE: usize = 0x4000_0000;
 #[cfg(all(not(feature = "fog"), not(feature = "gunyah-vm")))]
-pub const DRAM_SIZE: usize = 1024 * 1024 * 1024;
+pub const DRAM_SIZE: usize = 3 * 1024 * 1024 * 1024;
 
 /// crosvm/Gunyah pseudo-unprotected VM profile.
 #[cfg(feature = "gunyah-vm")]

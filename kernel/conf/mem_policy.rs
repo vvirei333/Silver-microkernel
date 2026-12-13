@@ -46,8 +46,8 @@ pub fn user_alloc_ok(free: usize, requested: usize, total: usize) -> bool {
 /// half of a 256 MiB machine is not enough. Three quarters still leaves the
 /// kernel reserve intact, and the reserve check in `user_alloc_ok` remains the
 /// hard floor for every individual allocation.
-pub const TASK_LIMIT_NUMERATOR: usize = 3;
-pub const TASK_LIMIT_DENOMINATOR: usize = 4;
+pub const TASK_LIMIT_NUMERATOR: usize = 15;
+pub const TASK_LIMIT_DENOMINATOR: usize = 16;
 
 /// Floor for the per-task charge on a tiny window, so the flat spawn cost
 /// (page tables, stacks, private page) still fits.

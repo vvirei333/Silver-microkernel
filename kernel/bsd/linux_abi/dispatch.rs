@@ -496,8 +496,9 @@ fn dispatch_inner(
             }
         }
         SYS_SET_PRIORITY => 0,
-        // The nice value is the return value itself.
-        SYS_GET_PRIORITY => 0,
+        // The raw syscall returns `20 - nice`; bionic's getpriority wrapper
+        // subtracts it from 20 to recover the nice value. Every task is nice 0.
+        SYS_GET_PRIORITY => 20,
         SYS_SCHED_SETATTR => 0,
         SYS_SCHED_GETATTR => linux_sched_getattr(args[1], args[2]),
         SYS_CLOCK_ADJTIME => 0,
