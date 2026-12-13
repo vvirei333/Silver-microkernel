@@ -499,14 +499,13 @@ fn binder_fixup_reply(
         }
     }
 
-    // Pass 2: compact the commands, then park each parcel after them and point
-    // its `data.ptr.buffer` at the receiver's copy of that region.
-    // Alignment padding before the first parcel can make the compacted
-    // buffer up to 7 bytes longer than the broker's command stream.
+    // Pass 2: compact only the command stream into the read buffer. Parcels
+    // go into a fresh anonymous mapping in the receiving task. libbinder
+    // reads `data.ptr.buffer` directly and its `mIn` starts at 256 bytes
+    // because the real driver keeps parcels in its mmap, not in the read
+    // buffer; copying a 700-byte transaction into mIn fails with ENOMEM.
     let mut out = alloc::vec![0_u8; reply.len() + 8];
-    let mut scratch = (command_bytes + 7) & !7usize;
     let mut command_at = 0usize;
-    let mut payload_seen = false;
     let mut src = 0usize;
     while src + 4 <= reply.len() {
         let command = u32_at(src);
@@ -518,87 +517,84 @@ fn binder_fixup_reply(
             let offsets_size = u64_at(src + 4 + 40) as usize;
             let inline_at = src + 68;
             let offsets_at = inline_at + data_size;
+            if command_at + 68 > read_size {
+                return None;
+            }
             out[command_at..command_at + 68].copy_from_slice(&reply[src..src + 68]);
             if (data_size != 0 || offsets_size != 0)
                 && offsets_at.saturating_add(offsets_size) <= reply.len()
             {
-                let mut payload_at = 0usize;
-                let mut at = scratch;
+                let offsets_off = (data_size + 7) & !7usize;
+                let total = (offsets_off + offsets_size).max(1);
+                let total = (total + 4095) & !4095usize;
+                let Some(base) = crate::scheduler::mmap_anonymous_lazy(total, 0x3) else {
+                    return None;
+                };
+                let base = base as u64;
                 if data_size != 0 {
-                    if at + data_size > read_size {
+                    if user_memory::copy_to_user(
+                        &reply[inline_at..inline_at + data_size],
+                        base,
+                    )
+                    .is_err()
+                    {
                         return None;
                     }
-                    payload_at = at;
-                    out[at..at + data_size]
-                        .copy_from_slice(&reply[inline_at..inline_at + data_size]);
-                    let user_ptr = read_buffer.wrapping_add(at as u64);
                     out[command_at + 4 + 48..command_at + 4 + 56]
-                        .copy_from_slice(&user_ptr.to_le_bytes());
-                    at += data_size;
+                        .copy_from_slice(&base.to_le_bytes());
                 } else {
                     out[command_at + 4 + 48..command_at + 4 + 56]
                         .copy_from_slice(&0_u64.to_le_bytes());
                 }
-                // A reply with a flat_binder_object carries an offsets table;
-                // without it libbinder cannot translate the embedded handle.
                 if offsets_size != 0 {
-                    at = (at + 7) & !7usize;
-                    if at + offsets_size > read_size {
+                    let offsets_base = base + offsets_off as u64;
+                    if user_memory::copy_to_user(
+                        &reply[offsets_at..offsets_at + offsets_size],
+                        offsets_base,
+                    )
+                    .is_err()
+                    {
                         return None;
                     }
-                    out[at..at + offsets_size]
-                        .copy_from_slice(&reply[offsets_at..offsets_at + offsets_size]);
                     // Translate `BINDER_TYPE_FD` objects from the broker's
                     // descriptor table into this process, as the driver does.
-                    // libbinder uses `flat_binder_object.handle` directly as
-                    // an fd number, so it must exist in the caller already.
                     const BINDER_TYPE_FD: u32 = 0x6664_2a85;
                     let server = crate::port::server_task();
                     let client = crate::scheduler::current_task_id();
                     let entries = offsets_size / 8;
-                    let entries = offsets_size / 8;
-                    crate::console::write_str("BTRANSLATE entries=");
-                    crate::console::write_dec_u64(entries as u64);
-                    crate::console::write_str("\r\n");
                     for entry in 0..entries {
-                        let base = at + entry * 8;
-                        let offset =
-                            u64::from_le_bytes(out[base..base + 8].try_into().unwrap()) as usize;
-                        let object = payload_at.saturating_add(offset);
-                        if object + 24 > out.len() {
+                        let word_at = offsets_base + (entry * 8) as u64;
+                        let mut word = [0_u8; 8];
+                        if user_memory::copy_from_user(word_at, &mut word).is_err() {
                             continue;
                         }
-                        let kind =
-                            u32::from_le_bytes(out[object..object + 4].try_into().unwrap());
+                        let offset = u64::from_le_bytes(word) as u64;
+                        let object = base + offset;
+                        let mut flat = [0_u8; 24];
+                        if user_memory::copy_from_user(object, &mut flat).is_err() {
+                            continue;
+                        }
+                        let kind = u32::from_le_bytes(flat[0..4].try_into().unwrap());
                         if kind != BINDER_TYPE_FD {
                             continue;
                         }
-                        let fd = u64::from_le_bytes(
-                            out[object + 8..object + 16].try_into().unwrap(),
-                        );
+                        let fd = u64::from_le_bytes(flat[8..16].try_into().unwrap());
                         if let Ok(installed) = crate::linux_fd::transfer(server, client, fd) {
-                            out[object + 8..object + 16]
-                                .copy_from_slice(&installed.to_le_bytes());
+                            flat[8..16].copy_from_slice(&installed.to_le_bytes());
                             // The recipient now owns the descriptor.
-                            out[object + 16..object + 24]
-                                .copy_from_slice(&1_u64.to_le_bytes());
+                            flat[16..24].copy_from_slice(&1_u64.to_le_bytes());
+                            let _ = user_memory::copy_to_user(&flat, object);
                         }
                     }
-                    let offsets_ptr = read_buffer.wrapping_add(at as u64);
                     out[command_at + 4 + 56..command_at + 4 + 64]
-                        .copy_from_slice(&offsets_ptr.to_le_bytes());
-                    at += offsets_size;
+                        .copy_from_slice(&offsets_base.to_le_bytes());
                 } else {
                     out[command_at + 4 + 56..command_at + 4 + 64]
                         .copy_from_slice(&0_u64.to_le_bytes());
                 }
-                payload_seen = true;
-                scratch = at;
             } else {
-                if data_size != 0 {
-                    out[command_at + 4 + 48..command_at + 4 + 56]
-                        .copy_from_slice(&0_u64.to_le_bytes());
-                }
+                out[command_at + 4 + 48..command_at + 4 + 56]
+                    .copy_from_slice(&0_u64.to_le_bytes());
                 out[command_at + 4 + 56..command_at + 4 + 64]
                     .copy_from_slice(&0_u64.to_le_bytes());
             }
@@ -606,13 +602,16 @@ fn binder_fixup_reply(
             src = offsets_at.saturating_add(offsets_size);
         } else {
             let size = ((command >> 16) & 0x3fff) as usize;
+            if command_at + 4 + size > read_size {
+                return None;
+            }
             out[command_at..command_at + 4 + size].copy_from_slice(&reply[src..src + 4 + size]);
             command_at += 4 + size;
             src += 4 + size;
         }
     }
-    let used = if payload_seen { scratch } else { command_bytes };
-    Some((out, command_bytes, used))
+    let used = command_at;
+    Some((out, command_at, used))
 }
 
 fn binder_ioctl(request: u64, argument: u64) -> u64 {
@@ -674,9 +673,19 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
             // inspect binder semantics; it only materialises the transaction
             // parcels the broker's inline parser expects.
             if crate::port::server_alive() {
-                if write_size as usize > crate::port::MAX_BUFFER
-                    || read_size as usize > crate::port::MAX_BUFFER
-                {
+                // `read_size` is the caller's *capacity*, not the amount the
+                // broker will return: libbinder grows `mIn` and then uses it
+                // for every later ioctl. Rejecting a large capacity made the
+                // first reply after a big parcel fail with ENOMEM (installd's
+                // `sendReply` for reconcileAppsData). Only the write buffer
+                // must fit a port slot; the copy below is bounded by the real
+                // capacity anyway.
+                if write_size as usize > crate::port::MAX_BUFFER {
+                    crate::console::write_str("BINDER ENOMEM write=");
+                    crate::console::write_dec_u64(write_size);
+                    crate::console::write_str(" read_size=");
+                    crate::console::write_dec_u64(read_size);
+                    crate::console::write_str("\r\n");
                     return errno(ENOMEM);
                 }
                 let mut request = alloc::vec![0_u8; write_size as usize];
@@ -717,6 +726,27 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
                     let Some((out, command_bytes, used)) =
                         binder_fixup_reply(&reply[..length], read_buffer, read_size as usize)
                     else {
+                        crate::console::write_str("BINDER ENOMEM task=");
+                        crate::console::write_dec_u64(crate::scheduler::current_task_id());
+                        crate::console::write_str(" write=");
+                        crate::console::write_dec_u64(write_size);
+                        crate::console::write_str(" read_size=");
+                        crate::console::write_dec_u64(read_size);
+                        crate::console::write_str(" len=");
+                        crate::console::write_dec_u64(length as u64);
+                        if length >= 4 {
+                            crate::console::write_str(" r0=0x");
+                            crate::console::write_hex_u64(u32::from_le_bytes(
+                                reply[0..4].try_into().unwrap(),
+                            ) as u64);
+                        }
+                        if request.len() >= 4 {
+                            crate::console::write_str(" w0=0x");
+                            crate::console::write_hex_u64(u32::from_le_bytes(
+                                request[0..4].try_into().unwrap(),
+                            ) as u64);
+                        }
+                        crate::console::write_str("\r\n");
                         return errno(ENOMEM);
                     };
                     let copy = used.min(read_size as usize);
