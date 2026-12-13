@@ -571,8 +571,6 @@ fn dispatch_inner(
                 crate::console::write_str(" lr=0x");
                 crate::console::write_hex_u64(frame[30]);
                 crate::console::write_str("\r\n");
-                crate::scheduler::debug_pc_region(frame[31] as usize);
-                crate::scheduler::debug_pc_region(frame[30] as usize);
             }
             linux_mmap(args[0], args[1], args[2], args[3], args[4], args[5])
         }
