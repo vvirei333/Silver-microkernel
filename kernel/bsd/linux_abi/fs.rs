@@ -395,30 +395,50 @@ fn binder_inline_write_request(request: &[u8], write_buffer: u64) -> alloc::vec:
             let data_size = u64::from_le_bytes(
                 request[offset + 36..offset + 44].try_into().unwrap(),
             ) as usize;
+            let offsets_size = u64::from_le_bytes(
+                request[offset + 44..offset + 52].try_into().unwrap(),
+            ) as usize;
             let data_ptr = u64::from_le_bytes(
                 request[offset + 52..offset + 60].try_into().unwrap(),
             );
-            let end = offset + 68 + data_size;
-            if data_size != 0
+            let offsets_ptr = u64::from_le_bytes(
+                request[offset + 60..offset + 68].try_into().unwrap(),
+            );
+            let end = offset + 68 + data_size + offsets_size;
+            if (data_size != 0 || offsets_size != 0)
                 && data_ptr >= write_buffer
                 && data_ptr < write_buffer.saturating_add(request.len() as u64)
                 && end <= request.len()
             {
-                // The caller already placed the parcel inline (the ABI test
-                // harness does this); keep it rather than copying it twice.
+                // The caller already placed the parcel and its offsets table
+                // inline (the ABI test harness does this); keep them rather
+                // than copying twice.
                 out.extend_from_slice(&request[offset..end]);
                 offset = end;
                 continue;
             }
             out.extend_from_slice(&request[offset..offset + 68]);
-            if data_size != 0 {
-                let mut parcel = alloc::vec![0_u8; data_size.min(1 << 20)];
-                if user_memory::copy_from_user(data_ptr, &mut parcel).is_ok() {
-                    out.extend_from_slice(&parcel);
-                } else {
-                    out.extend(core::iter::repeat(0).take(data_size.min(1 << 20)));
-                }
+            // The broker parses `[parcel][offsets]` right after the 64-byte
+            // transaction struct. The offsets table describes embedded
+            // flat_binder_objects, so it must be forwarded too — without it a
+            // transaction carrying a binder fails to decode.
+            let mut parcel = alloc::vec![0_u8; data_size.min(1 << 20) + offsets_size.min(1 << 20)];
+            if data_size != 0
+                && user_memory::copy_from_user(data_ptr, &mut parcel[..data_size.min(1 << 20)])
+                    .is_err()
+            {
+                // Leave the parcel zeroed rather than truncating it.
             }
+            if offsets_size != 0
+                && user_memory::copy_from_user(
+                    offsets_ptr,
+                    &mut parcel[data_size.min(1 << 20)..],
+                )
+                .is_err()
+            {
+                // Same: keep the length so the broker sees a complete frame.
+            }
+            out.extend_from_slice(&parcel);
             offset += 68;
         } else {
             let size = ((command >> 16) & 0x3fff) as usize;
@@ -632,9 +652,15 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
                 else {
                     return errno(EAGAIN);
                 };
-                if !crate::port::wait_done(seq) {
-                    // A deferred looper read never answers; release its slot so
-                    // the next retry does not exhaust the queue.
+                // A read-only ioctl is a looper waiting for the next
+                // transaction. It must block: libbinder aborts the thread on
+                // EAGAIN ("Driver returned error (WOULD_BLOCK)").
+                let done = if write_size == 0 {
+                    crate::port::wait_done_blocking(seq)
+                } else {
+                    crate::port::wait_done(seq)
+                };
+                if !done {
                     crate::port::abandon(seq);
                     return errno(EAGAIN);
                 }
@@ -649,7 +675,7 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
                 // stale bytes, and the next transaction parses them as
                 // commands instead of issuing its own ioctl.
                 let want_read = read_size != 0;
-                let (out, command_bytes) = if want_read {
+                let command_bytes = if want_read {
                     let Some((out, command_bytes, used)) =
                         binder_fixup_reply(&reply[..length], read_buffer, read_size as usize)
                     else {
@@ -659,9 +685,9 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
                     if copy != 0 && user_memory::copy_to_user(&out[..copy], read_buffer).is_err() {
                         return errno(EFAULT);
                     }
-                    (out, command_bytes)
+                    command_bytes
                 } else {
-                    (alloc::vec::Vec::new(), 0usize)
+                    0usize
                 };
                 raw[8..16].copy_from_slice(&write_size.to_le_bytes());
                 raw[32..40].copy_from_slice(&(command_bytes as u64).to_le_bytes());
@@ -837,6 +863,16 @@ pub(super) fn linux_ioctl(fd: u64, request: u64, argument: u64) -> u64 {
             return result;
         }
         return errno(ENOTTY);
+    }
+    // Android's libcutils probes memfd-backed ashmem with ASHMEM_GET_SIZE
+    // during its capability check; it only adopts memfd when the size comes
+    // back correctly. `/dev/ashmem` does not exist in this guest.
+    const ASHMEM_GET_SIZE: u64 = 0x7704;
+    if request == ASHMEM_GET_SIZE && linux_fd::is_memfd(task, fd) {
+        return match linux_fd::memfd_size(task, fd) {
+            Ok(size) => size as u64,
+            Err(code) => errno(code),
+        };
     }
     if request == GPU_IOCTL_FLUSH && linux_fd::is_gpufb(task, fd) {
         return if crate::virtio_gpu::flush() {

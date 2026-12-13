@@ -177,6 +177,29 @@ pub fn wait_done(seq: u64) -> bool {
     false
 }
 
+/// Client side: block until the server completes `seq`, the server dies, or
+/// the slot disappears. Blocking reads are normal for binder looper threads:
+/// a `BINDER_WRITE_READ` with no write buffer must wait for the next
+/// transaction instead of reporting `EAGAIN`, which libbinder treats as a
+/// permanently broken connection.
+pub fn wait_done_blocking(seq: u64) -> bool {
+    loop {
+        {
+            let port = PORT.lock();
+            let Some(slot) = port.slots.iter().find(|slot| slot.seq == seq) else {
+                return false;
+            };
+            if slot.state == DONE {
+                return true;
+            }
+            if port.server == 0 || !crate::scheduler::task_alive(port.server) {
+                return false;
+            }
+        }
+        crate::scheduler::sleep(1);
+    }
+}
+
 /// Releases a request the server took but will never answer (the caller timed
 /// out or the server deferred it). Without this a deferred looper read would
 /// leak its slot forever.

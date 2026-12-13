@@ -4916,6 +4916,11 @@ fn linux_auxv(image: AuxvImage) -> Vec<(u64, u64)> {
     const AT_GID: u64 = 13;
     const AT_EGID: u64 = 14;
     const AT_HWCAP: u64 = 16;
+    /// `_SC_CLK_TCK`: Android's `ProcessCpuTracker` divides 1000 by
+    /// `Os.sysconf(_SC_CLK_TCK)`, and bionic serves that from `AT_CLKTCK`.
+    /// A missing entry reads as zero and the Watchdog dies with a divide by
+    /// zero the first time it tries to collect thread dumps.
+    const AT_CLKTCK: u64 = 17;
     const AT_HWCAP2: u64 = 26;
     const AT_SECURE: u64 = 23;
     const AT_EXECFN: u64 = 31;
@@ -4936,6 +4941,7 @@ fn linux_auxv(image: AuxvImage) -> Vec<(u64, u64)> {
     // `-a53,-crc,-lse,-fp16,-dotprod` on a CPU that has all of them.
     let (hwcap, hwcap2) = crate::platform::hwcap();
     entries.push((AT_HWCAP, hwcap));
+    entries.push((AT_CLKTCK, 100));
     entries.push((AT_HWCAP2, hwcap2));
     entries.push((AT_SECURE, 0));
     // The stack builder replaces the zero with a pointer to argv[0].

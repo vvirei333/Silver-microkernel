@@ -2817,6 +2817,17 @@ pub fn memfd_truncate(task: u64, fd: u64, length: usize) -> Result<(), u64> {
     Ok(())
 }
 
+/// Current size of a memfd, as reported by `ASHMEM_GET_SIZE`.
+pub fn memfd_size(task: u64, fd: u64) -> Result<usize, u64> {
+    require_right(task, fd, FD_FSTAT)?;
+    let target = lookup(task, fd).ok_or(EBADF)?;
+    let Target::MemFd(state) = target else {
+        return Err(EINVAL);
+    };
+    let size = state.lock().len;
+    Ok(size)
+}
+
 /// `fcntl(F_ADD_SEALS)` on a memfd.
 pub fn memfd_add_seals(task: u64, fd: u64, seals: u32) -> Result<(), u64> {
     require_right(task, fd, FD_WRITE)?;
