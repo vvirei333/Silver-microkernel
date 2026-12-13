@@ -522,11 +522,13 @@ fn binder_fixup_reply(
             if (data_size != 0 || offsets_size != 0)
                 && offsets_at.saturating_add(offsets_size) <= reply.len()
             {
+                let mut payload_at = 0usize;
                 let mut at = scratch;
                 if data_size != 0 {
                     if at + data_size > read_size {
                         return None;
                     }
+                    payload_at = at;
                     out[at..at + data_size]
                         .copy_from_slice(&reply[inline_at..inline_at + data_size]);
                     let user_ptr = read_buffer.wrapping_add(at as u64);
@@ -546,6 +548,42 @@ fn binder_fixup_reply(
                     }
                     out[at..at + offsets_size]
                         .copy_from_slice(&reply[offsets_at..offsets_at + offsets_size]);
+                    // Translate `BINDER_TYPE_FD` objects from the broker's
+                    // descriptor table into this process, as the driver does.
+                    // libbinder uses `flat_binder_object.handle` directly as
+                    // an fd number, so it must exist in the caller already.
+                    const BINDER_TYPE_FD: u32 = 0x6664_2a85;
+                    let server = crate::port::server_task();
+                    let client = crate::scheduler::current_task_id();
+                    let entries = offsets_size / 8;
+                    let entries = offsets_size / 8;
+                    crate::console::write_str("BTRANSLATE entries=");
+                    crate::console::write_dec_u64(entries as u64);
+                    crate::console::write_str("\r\n");
+                    for entry in 0..entries {
+                        let base = at + entry * 8;
+                        let offset =
+                            u64::from_le_bytes(out[base..base + 8].try_into().unwrap()) as usize;
+                        let object = payload_at.saturating_add(offset);
+                        if object + 24 > out.len() {
+                            continue;
+                        }
+                        let kind =
+                            u32::from_le_bytes(out[object..object + 4].try_into().unwrap());
+                        if kind != BINDER_TYPE_FD {
+                            continue;
+                        }
+                        let fd = u64::from_le_bytes(
+                            out[object + 8..object + 16].try_into().unwrap(),
+                        );
+                        if let Ok(installed) = crate::linux_fd::transfer(server, client, fd) {
+                            out[object + 8..object + 16]
+                                .copy_from_slice(&installed.to_le_bytes());
+                            // The recipient now owns the descriptor.
+                            out[object + 16..object + 24]
+                                .copy_from_slice(&1_u64.to_le_bytes());
+                        }
+                    }
                     let offsets_ptr = read_buffer.wrapping_add(at as u64);
                     out[command_at + 4 + 56..command_at + 4 + 64]
                         .copy_from_slice(&offsets_ptr.to_le_bytes());

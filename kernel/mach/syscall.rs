@@ -180,6 +180,11 @@ pub const SYS_PORT_FETCH: u64 = 113;
 /// Like `SYS_PORT_FETCH`, but also writes the submitting task id to a pointer.
 pub const SYS_PORT_FETCH_ID: u64 = 127;
 pub const SYS_PORT_REPLY: u64 = 114;
+/// Creates a non-blocking `AF_UNIX` socket pair for the caller and writes the
+/// two descriptor numbers (`u64` each) to the given buffer. Used by the EL0
+/// binder broker to make `BitTube`s for services that hand file descriptors
+/// to clients; descriptor policy stays in EL0.
+pub const SYS_SOCKETPAIR: u64 = 115;
 
 const ARGUMENT_LIMIT: usize = 192;
 const PATH_LIMIT: usize = 191;
@@ -449,6 +454,7 @@ fn dispatch_for_personality(frame: &mut [u64; FRAME_QUADWORDS], number: u64) -> 
         SYS_PORT_FETCH => sys_port_fetch(frame[0], frame[1]),
         SYS_PORT_FETCH_ID => sys_port_fetch_id(frame[0], frame[1], frame[2]),
         SYS_PORT_REPLY => sys_port_reply(frame[0], frame[1], frame[2]),
+        SYS_SOCKETPAIR => sys_socketpair(frame[0]),
         SYS_PLATFORM_INFO => sys_platform_info(frame[0], frame[1]),
         SYS_TASK_LIST => sys_task_list(frame[0], frame[1]),
         SYS_SPAWN_ARGS => sys_spawn_with_args(frame[0], frame[1], frame[2], frame[3]),
@@ -1784,6 +1790,26 @@ fn sys_port_fetch_id(ptr: u64, capacity: u64, sender_ptr: u64) -> u64 {
         return SYSCALL_ERROR;
     }
     ((seq & 0xffff_ffff) << 32) | (len as u64 & 0xffff_ffff)
+}
+
+/// `SYS_SOCKETPAIR(buffer)`: creates a socket pair and writes both fd numbers.
+#[cfg(feature = "linux-abi")]
+fn sys_socketpair(ptr: u64) -> u64 {
+    let task = scheduler::current_task_id();
+    match crate::linux_fd::socketpair(task, true) {
+        Ok((first, second)) => {
+            let mut out = [0_u8; 16];
+            out[0..8].copy_from_slice(&first.to_le_bytes());
+            out[8..16].copy_from_slice(&second.to_le_bytes());
+            if user_memory::copy_to_user(&out, ptr).is_err() {
+                let _ = crate::linux_fd::close(task, first);
+                let _ = crate::linux_fd::close(task, second);
+                return SYSCALL_ERROR;
+            }
+            0
+        }
+        Err(_) => SYSCALL_ERROR,
+    }
 }
 
 /// `SYS_PORT_REPLY(seq, buffer, length)`: publishes the reply for `seq`.

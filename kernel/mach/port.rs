@@ -86,6 +86,12 @@ pub fn attach() -> bool {
     true
 }
 
+/// Task id of the attached device server (0 when none is attached). The
+/// binder shim needs it to translate descriptors carried by a reply.
+pub fn server_task() -> u64 {
+    PORT.lock().server
+}
+
 pub fn server_alive() -> bool {
     let port = PORT.lock();
     port.server != 0 && crate::scheduler::task_alive(port.server)

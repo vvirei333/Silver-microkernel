@@ -2975,6 +2975,29 @@ fn insert_transferred(
     }
 }
 
+/// Duplicates `fd` from `source`'s descriptor table into `target`'s table.
+/// The binder shim uses this to translate `BINDER_TYPE_FD` objects: the real
+/// driver installs the sender's descriptor in the receiving process.
+pub fn exists(task: u64, fd: u64) -> bool {
+    with_table(task, |table| {
+        table
+            .slots
+            .get(fd as usize)
+            .map(|slot| slot.is_some())
+            .unwrap_or(false)
+    })
+}
+
+pub fn transfer(source: u64, target: u64, fd: u64) -> Result<u64, u64> {
+    let Some(passed_target) = lookup(source, fd) else {
+        return Err(EBADF);
+    };
+    let passed_rights = rights(source, fd)?;
+    let passed_ioctls = with_table(source, |table| ioctls_at(table, fd));
+    passed_target.retain_endpoint();
+    insert_transferred(target, passed_target, passed_rights, passed_ioctls).ok_or(EMFILE)
+}
+
 /// Creates an unnamed `AF_UNIX` stream pair (`socketpair(2)`).
 pub fn socketpair(task: u64, nonblock: bool) -> Result<(u64, u64), u64> {
     let state = Arc::new(Mutex::new(SocketState {
