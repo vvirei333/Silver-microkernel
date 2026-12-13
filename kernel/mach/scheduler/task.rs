@@ -3054,6 +3054,61 @@ impl Task {
         true
     }
 
+    /// `madvise(MADV_DONTNEED/FREE)` on an anonymous lazy region: drop the
+    /// frames but keep the reservation, so a later touch faults in a fresh
+    /// zero page. ART's concurrent-copying region space releases reclaimed
+    /// chunks this way; ignoring it made the heap charge grow to gigabytes.
+    pub(super) fn discard_range(&mut self, address: usize, length: usize) -> bool {
+        let page_count = length.div_ceil(PAGE_SIZE);
+        if page_count == 0 || address % PAGE_SIZE != 0 {
+            return false;
+        }
+        let Some(span) = page_count.checked_mul(PAGE_SIZE) else {
+            return false;
+        };
+        let Some(end) = address.checked_add(span) else {
+            return false;
+        };
+        let mut index = self.mmap_regions.len();
+        while index > 0 {
+            index -= 1;
+            let (inter_start, start_page, count) = {
+                let region = &self.mmap_regions[index];
+                if !region.lazy {
+                    continue;
+                }
+                let region_end = region.virtual_address + region.page_count * PAGE_SIZE;
+                let inter_start = address.max(region.virtual_address);
+                let inter_end = end.min(region_end);
+                if inter_start >= inter_end {
+                    continue;
+                }
+                (
+                    inter_start,
+                    ((inter_start - region.virtual_address) / PAGE_SIZE) as u32,
+                    ((inter_end - inter_start) / PAGE_SIZE) as u32,
+                )
+            };
+            if count == 0 {
+                continue;
+            }
+            if !mmu::unmap_user_pages_at_lenient(self.ttbr0, inter_start, count as usize) {
+                continue;
+            }
+            let freed = {
+                let region = &mut self.mmap_regions[index];
+                let mut freed = region.free_pages_range(start_page, count);
+                for (page, generation) in region.remove_cow_range(start_page, count) {
+                    let _ = frame_allocator::free_page_tagged(page, generation);
+                    freed += 1;
+                }
+                freed
+            };
+            self.release_frames(freed);
+        }
+        true
+    }
+
     pub(super) fn munmap(&mut self, address: usize, length: usize) -> bool {
         self.munmap_range(address, length)
     }

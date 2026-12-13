@@ -554,10 +554,31 @@ fn dispatch_inner(
         SYS_BRK => linux_brk(args[0]),
         SYS_MUNMAP => linux_munmap(args[0], args[1]),
         SYS_MREMAP => linux_mremap(args[0], args[1], args[2], args[3], args[4]),
-        SYS_MMAP => linux_mmap(args[0], args[1], args[2], args[3], args[4], args[5]),
+        SYS_MMAP => {
+            // A multi-gigabyte anonymous reservation is never a legitimate
+            // malloc request; it is the signature of a length derived from a
+            // corrupt count. Print the caller so the request can be traced to
+            // the library that computed it.
+            if args[1] >= 0x4000_0000 {
+                crate::console::write_str("BIGMMAP a=0x");
+                crate::console::write_hex_u64(args[0]);
+                crate::console::write_str(" l=0x");
+                crate::console::write_hex_u64(args[1]);
+                crate::console::write_str(" p=0x");
+                crate::console::write_hex_u64(args[2]);
+                crate::console::write_str(" elr=0x");
+                crate::console::write_hex_u64(frame[31]);
+                crate::console::write_str(" lr=0x");
+                crate::console::write_hex_u64(frame[30]);
+                crate::console::write_str("\r\n");
+                crate::scheduler::debug_pc_region(frame[31] as usize);
+                crate::scheduler::debug_pc_region(frame[30] as usize);
+            }
+            linux_mmap(args[0], args[1], args[2], args[3], args[4], args[5])
+        }
         SYS_MPROTECT => linux_mprotect(args[0], args[1], args[2]),
         SYS_MSYNC => linux_msync(args[0], args[1], args[2]),
-        SYS_MADVISE => 0,
+        SYS_MADVISE => linux_madvise(args[0], args[1], args[2]),
         SYS_PRLIMIT64 => {
             if args[3] != 0 {
                 linux_getrlimit(args[1], args[3])

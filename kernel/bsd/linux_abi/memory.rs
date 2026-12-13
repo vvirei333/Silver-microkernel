@@ -360,6 +360,31 @@ pub(super) fn linux_mprotect(address: u64, length: u64, prot: u64) -> u64 {
     }
 }
 
+/// `madvise(2)`: only the reclaim hints have semantics here. ART releases
+/// region-space chunks with `MADV_DONTNEED`/`MADV_FREE`; keeping the frames
+/// charged made a boot-time heap grow without bound.
+pub(super) fn linux_madvise(address: u64, length: u64, advice: u64) -> u64 {
+    const MADV_DONTNEED: u64 = 4;
+    const MADV_FREE: u64 = 8;
+    if advice != MADV_DONTNEED && advice != MADV_FREE {
+        return 0;
+    }
+    if address == 0
+        || address % crate::memory::PAGE_SIZE as u64 != 0
+        || length > 64 * 1024 * 1024 * 1024
+    {
+        return errno(EINVAL);
+    }
+    if length == 0 {
+        return 0;
+    }
+    if scheduler::discard(address as usize, length as usize) {
+        0
+    } else {
+        errno(EINVAL)
+    }
+}
+
 pub(super) fn linux_msync(address: u64, length: u64, flags: u64) -> u64 {
     const PAGE_SIZE: u64 = crate::memory::PAGE_SIZE as u64;
     const MS_ASYNC: u64 = 1;

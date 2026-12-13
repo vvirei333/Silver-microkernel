@@ -2777,6 +2777,12 @@ pub fn mremap_fixed(
         .and_then(|moved| moved.then_some(new_address))
 }
 
+/// `madvise(MADV_DONTNEED/FREE)`: release the frames of a lazy region while
+/// keeping the address reservation, so the next touch faults a zero page.
+pub fn discard(address: usize, length: usize) -> bool {
+    with_group_owner(|task| task.discard_range(address, length)).unwrap_or(false)
+}
+
 pub fn munmap(address: usize, length: usize) -> bool {
     with_group_owner(|task| task.munmap(address, length)).unwrap_or(false)
 }

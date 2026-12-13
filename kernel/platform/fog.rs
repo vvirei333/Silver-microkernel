@@ -577,8 +577,11 @@ pub(crate) fn dtb_slice<'a>(params: &BootParams) -> Option<&'a [u8]> {
     // The loader's x0 is only a hint. Firmware and hypervisor shims variously
     // pass an FDT address, zero, or an unrelated small tag, so the value is
     // validated against the standard flattened-device-tree magic. If it is not
-    // an FDT, the tree is located by that same magic within DRAM. This keeps
-    // the boot path independent of any one platform's fixed DTB placement.
+    // an FDT, a bounded scan of the low DRAM window locates trees that firmware
+    // places just above the image. The scan is deliberately bounded: QEMU's
+    // bare-ELF boot passes no tree at all, and walking to DRAM_END touches
+    // physical memory the machine may not back (an external abort, not a page
+    // fault, on the last mapped page).
     let dram_start = crate::memory::DRAM_BASE as u64;
     let dram_end = crate::memory::DRAM_END as u64;
 
@@ -588,8 +591,9 @@ pub(crate) fn dtb_slice<'a>(params: &BootParams) -> Option<&'a [u8]> {
         }
     }
 
+    let scan_end = (dram_start + 0x0100_0000).min(dram_end);
     let mut candidate = dram_start;
-    while candidate + 0x28 <= dram_end {
+    while candidate + 0x28 <= scan_end {
         if let Some(table) = fdt_at(candidate, dram_end) {
             return Some(table);
         }
