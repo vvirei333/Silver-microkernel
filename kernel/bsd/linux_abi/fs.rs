@@ -1559,6 +1559,12 @@ pub(super) fn linux_fcntl(fd: u64, command: u64, argument: u64) -> u64 {
     const F_GETFL: u64 = 3;
     const F_SETFL: u64 = 4;
     const F_DUPFD_CLOEXEC: u64 = 1030;
+    const F_GETLK: u64 = 5;
+    const F_SETLK: u64 = 6;
+    const F_SETLKW: u64 = 7;
+    const F_OFD_GETLK: u64 = 36;
+    const F_OFD_SETLK: u64 = 37;
+    const F_OFD_SETLKW: u64 = 38;
     const F_SETPIPE_SZ: u64 = 1031;
     const F_GETPIPE_SZ: u64 = 1032;
     const F_ADD_SEALS: u64 = 1033;
@@ -1580,6 +1586,23 @@ pub(super) fn linux_fcntl(fd: u64, command: u64, argument: u64) -> u64 {
         F_SETFD => finish(linux_fd::set_cloexec(task, fd, argument & 1 != 0).map(|_| 0)),
         F_SETFL => {
             let _ = linux_fd::set_nonblock(task, fd, argument & 0x800 != 0);
+            0
+        }
+        // Android's SQLite switches to WAL with `PRAGMA journal_mode` and
+        // fails with SQLITE_IOERR_LOCK unless the POSIX/OFD record locks can
+        // be taken. The Linux personality has one process-wide file table and
+        // no cross-process locking, so report the requested lock as acquired
+        // (and an empty lock table for F_GETLK). Everything is single-uid and
+        // single-instance; there is nothing to serialize against.
+        F_SETLK | F_SETLKW | F_OFD_SETLK | F_OFD_SETLKW => 0,
+        F_GETLK | F_OFD_GETLK => {
+            // struct flock: short l_type, short l_whence, pad, off_t l_start,
+            // off_t l_len, pid_t l_pid (32 bytes on arm64).
+            let mut lock = [0_u8; 32];
+            lock[0..2].copy_from_slice(&2_u16.to_le_bytes()); // F_UNLCK
+            if user_memory::copy_to_user(&lock, argument).is_err() {
+                return errno(EFAULT);
+            }
             0
         }
         F_SETPIPE_SZ => match linux_fd::pipe_capacity(task, fd) {

@@ -978,9 +978,15 @@ pub(super) fn linux_capget(header: u64, data: u64) -> u64 {
     }
     if data != 0 {
         // Two `__user_cap_data_struct` records for _LINUX_CAPABILITY_VERSION_3
-        // (effective, permitted, inheritable), all zero.
-        let empty = [0_u8; 24];
-        if user_memory::copy_to_user(&empty, data).is_err() {
+        // (effective, permitted, inheritable). The guest runs as root and the
+        // kernel has no capability object graph, so report the full set:
+        // inputflinger aborts with LOG_ALWAYS_FATAL unless CAP_BLOCK_SUSPEND
+        // (36) is effective, and other components probe capabilities too.
+        let mut full = [0_u8; 24];
+        for word in 0..6 {
+            full[word * 4..word * 4 + 4].copy_from_slice(&0xffff_ffff_u32.to_le_bytes());
+        }
+        if user_memory::copy_to_user(&full, data).is_err() {
             return errno(EFAULT);
         }
     }
@@ -1024,7 +1030,7 @@ pub(super) fn linux_prctl(option: u64, argument: u64) -> u64 {
 }
 
 pub(super) fn linux_getres_id(real: u64, effective: u64, saved: u64) -> u64 {
-    let zero = 0_u32.to_le_bytes();
+    let zero = 1000_u32.to_le_bytes();
     for pointer in [real, effective, saved] {
         if pointer != 0 {
             let _ = crate::user_memory::copy_to_user(&zero, pointer);
@@ -1038,7 +1044,7 @@ pub(super) fn linux_getrlimit(resource: u64, buffer: u64) -> u64 {
     const RLIMIT_NOFILE: u64 = 7;
     let limit: u64 = match resource {
         RLIMIT_STACK => 8 * 1024 * 1024,
-        RLIMIT_NOFILE => 256,
+        RLIMIT_NOFILE => crate::linux_fd::MAX_FDS as u64,
         _ => 1 << 30,
     };
     let mut bytes = [0_u8; 16];

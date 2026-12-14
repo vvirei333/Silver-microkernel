@@ -274,6 +274,20 @@ pub extern "C" fn silver_handle_user_fault(_frame: *mut u64, esr: u64, elr: u64,
                 let f = _frame;
                 let regs = unsafe { [*f.add(0), *f.add(1), *f.add(2), *f.add(3),
                                      *f.add(8), *f.add(29), *f.add(30)] };
+                {
+                    // ART keeps the Thread pointer and the GC marking
+                    // register in callee-saved registers; printing them
+                    // separates "app passed null" from "runtime register
+                    // was never set up by our bare-metal entry".
+                    crate::console::write_str("REGS2");
+                    for index in 19..=28_u64 {
+                        crate::console::write_str(" x");
+                        crate::console::write_dec_u64(index);
+                        crate::console::write_str("=");
+                        crate::console::write_hex_u64(unsafe { *f.add(index as usize) });
+                    }
+                    crate::console::write_str("\r\n");
+                }
                 let tpidr: u64;
                 unsafe { core::arch::asm!("mrs {}, tpidr_el0", out(reg) tpidr); }
                 crate::console::write_str("REGS tid=");

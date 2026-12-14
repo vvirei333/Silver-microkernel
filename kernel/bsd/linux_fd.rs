@@ -404,7 +404,11 @@ struct Table {
 
 static TABLES: Mutex<Vec<Table>> = Mutex::new(Vec::new());
 
-const MAX_FDS: usize = 256;
+/// Android's system_server keeps well over 256 descriptors open (binder
+/// nodes, sockets, APK/zip files, lmkd/logd connections). The old 256 cap
+/// surfaced as `EMFILE` from `socket()` and `open()` and then as a libc
+/// abort while nativeloader was reading public.libraries.txt.
+pub const MAX_FDS: usize = 4096;
 
 fn with_table<R>(task: u64, action: impl FnOnce(&mut Table) -> R) -> R {
     let task = crate::scheduler::fd_table_owner(task);

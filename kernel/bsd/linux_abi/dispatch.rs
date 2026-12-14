@@ -534,7 +534,13 @@ fn dispatch_inner(
         SYS_GETPID => scheduler::current_linux_pid(),
         SYS_GETTID => scheduler::current_task_id(),
         SYS_GETPPID => scheduler::current_linux_ppid(),
-        SYS_GETUID | SYS_GETEUID | SYS_GETGID | SYS_GETEGID => 0,
+        // Report the Android `system` uid/gid. Android treats uid 1000 as
+        // the system process; a bare root uid makes every in-process binder
+        // call look like a "Non-system caller" (SettingsProvider's onCreate
+        // died on PackageManager.getSetupWizardPackageName). There is no
+        // per-task uid model yet, so the whole Linux personality answers as
+        // system, which is what the framework expects for system_server.
+        SYS_GETUID | SYS_GETEUID | SYS_GETGID | SYS_GETEGID => 1000,
         // Zygote drops to and restores uid/gid around preload. The Linux
         // personality has a single implicit uid (root); accept the calls and
         // report the root ids back, otherwise preload aborts with ENOSYS.
