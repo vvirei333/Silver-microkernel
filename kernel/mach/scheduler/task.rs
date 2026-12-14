@@ -931,6 +931,9 @@ pub struct Task {
     /// means no per-bundle quota; trusted tasks are never limited.
     pub(super) fs_quota: Option<(u32, u32)>,
     pub bound_irq: Option<u32>,
+    /// Kernel address of the saved EL0 register bank while a Linux syscall is
+    /// in progress (0 when not inside one). Diagnostics only.
+    pub user_frame: u64,
     pub(super) irq_pending: bool,
     pub(super) arguments: Vec<u8>,
     /// Parent PID recorded at spawn. Reparented to the live reaper when the
@@ -1341,6 +1344,7 @@ impl Task {
             cap_mode: false,
             cap_table,
             bound_irq: None,
+            user_frame: 0,
             irq_pending: false,
             arguments,
             ppid,

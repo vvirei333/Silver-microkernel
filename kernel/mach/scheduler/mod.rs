@@ -1769,6 +1769,60 @@ pub fn set_console_owner(id: u64) -> bool {
     result
 }
 
+/// Records the EL0 frame of the current Linux syscall (diagnostics).
+pub fn set_current_user_frame(frame: u64) {
+    if let Some(task) = current_task_mut() {
+        task.user_frame = frame;
+    }
+}
+
+pub fn clear_current_user_frame() {
+    set_current_user_frame(0);
+}
+
+/// Prints the saved EL0 frame of task `id`. The frame lives on that task's
+/// kernel stack; a cancellation-free read is safe while the task is blocked
+/// in a syscall, which is exactly when this is called.
+pub fn debug_task_frame(id: u64) -> bool {
+    let mut frame = 0_u64;
+    let mut name = [0_u8; 16];
+    let mut name_len = 0_usize;
+    if let Some(manager) = scheduler_manager() {
+        if let Some(task) = manager.tasks.iter().find(|task| task.id == id) {
+            frame = task.user_frame;
+            name_len = (task.name_len as usize).min(name.len());
+            name[..name_len].copy_from_slice(&task.name[..name_len]);
+        }
+    }
+    if frame == 0 {
+        return false;
+    }
+    let base = frame as *const u64;
+    let (syscall, x29, x30, elr) = unsafe {
+        (
+            core::ptr::read_volatile(base.add(8)),
+            core::ptr::read_volatile(base.add(29)),
+            core::ptr::read_volatile(base.add(30)),
+            core::ptr::read_volatile(base.add(31)),
+        )
+    };
+    crate::console::write_str("SYSDUMP id=");
+    crate::console::write_dec_u64(id);
+    crate::console::write_str(" name=");
+    crate::console::write_str(core::str::from_utf8(&name[..name_len]).unwrap_or("?"));
+    crate::console::write_str(" x8=");
+    crate::console::write_dec_u64(syscall);
+    crate::console::write_str(" fp=0x");
+    crate::console::write_hex_u64(x29);
+    crate::console::write_str(" lr=0x");
+    crate::console::write_hex_u64(x30);
+    crate::console::write_str(" elr=0x");
+    crate::console::write_hex_u64(elr);
+    crate::console::write_str("\r\n");
+    crate::exceptions::dump_user_backtrace(base);
+    true
+}
+
 pub fn task_alive(id: u64) -> bool {
     scheduler_manager()
         .map(|manager| {
@@ -3701,6 +3755,7 @@ pub fn fork_current_with_sp(
         cap_mode: parent_cap_mode,
         cap_table: capability::CapTable::new(),
         bound_irq: None,
+        user_frame: 0,
         irq_pending: false,
         arguments: parent_arguments,
         ppid: Some(parent_id),

@@ -343,8 +343,12 @@ extern "C" fn silver_handle_syscall(frame: *mut u64) {
     crate::gic::diag_timer_snapshot();
     let number = frame[8]; // x8 carries the call number
     crate::smp::probe(22);
+    #[cfg(feature = "linux-abi")]
+    scheduler::set_current_user_frame(frame as *mut _ as u64);
 
     let result = dispatch_for_personality(frame, number);
+    #[cfg(feature = "linux-abi")]
+    scheduler::clear_current_user_frame();
 
     // `rt_sigreturn` has already restored the full user bank, x0 included;
     // writing this syscall's own result over it would replace the resumed

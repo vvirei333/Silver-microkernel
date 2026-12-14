@@ -277,6 +277,7 @@ pub fn spawn_thread(
         cap_mode,
         cap_table: capability::CapTable::new(),
         bound_irq: None,
+        user_frame: 0,
         irq_pending: false,
         arguments: Vec::new(),
         ppid: None,

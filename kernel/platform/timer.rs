@@ -147,7 +147,14 @@ pub fn handle_irq() {
         counter.fetch_add(1, Ordering::Relaxed);
     }
     if cpu == 0 {
-        TICKS.fetch_add(1, Ordering::Relaxed);
+        let tick = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+        // Bring-up diagnostic: every ~30 s at 100 Hz print where the
+        // system_server main task (Linux pid 11) is inside its current
+        // syscall. Signals cannot interrupt a blocked binder read here, so
+        // SIGQUIT-based Java dumps never reach the trace file.
+        if tick % 3000 == 0 {
+            crate::scheduler::debug_task_frame(11);
+        }
     }
     crate::smp::probe(21);
     crate::smp::TICK_PROBE.bump();
