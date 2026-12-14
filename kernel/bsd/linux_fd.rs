@@ -1231,7 +1231,12 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
                 entries: DEV_NODES,
                 offset: 0,
             }),
-            "/dev/input" if crate::virtio_input::present() => Some(Target::DirList {
+            // Always present, even with zero devices: libc++'s
+            // std::filesystem::directory_iterator("/dev/input") otherwise
+            // falls through to the read-prefix check and gets EACCES, which
+            // SystemServerInitThreadPool's StartHidlServices turns into an
+            // uncaught filesystem_error.
+            "/dev/input" => Some(Target::DirList {
                 entries: input_nodes(),
                 offset: 0,
             }),

@@ -1086,7 +1086,7 @@ const ZOMBIE_LIMIT: usize = 64;
 /// bound made `pthread_create` fail with EAGAIN halfway through the shell's
 /// startup. Task records are heap-allocated and stacks are per-task, so the
 /// bound is metadata, not a fixed static array.
-pub const MAX_TASKS: usize = 256;
+pub const MAX_TASKS: usize = 384;
 
 /// Hard bound on the task table, including zombie records. Zombies are capped
 /// separately by [`ZOMBIE_LIMIT`], so this is the worst-case metadata bound
