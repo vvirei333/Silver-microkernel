@@ -690,6 +690,13 @@ pub(super) fn linux_bind(fd: u64, address: u64, length: u64) -> u64 {
 }
 
 pub(super) fn linux_connect(fd: u64, address: u64, length: u64) -> u64 {
+    // AF_NETLINK sockets are the kernel's local stub (no peer on the other
+    // end); a sockaddr_nl does not parse as an AF_UNIX path. Accept the
+    // connect as a no-op: EthernetTracker otherwise aborts system_server
+    // from its netlink monitor thread with "NetlinkMonitor must be running".
+    if linux_fd::is_netlink(scheduler::current_task_id(), fd) {
+        return 0;
+    }
     let path = match read_sockaddr(address, length) {
         Ok(path) => path,
         Err(code) => return errno(code),
