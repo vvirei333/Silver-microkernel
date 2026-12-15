@@ -736,9 +736,10 @@ pub(super) fn linux_getsockopt(fd: u64, level: u64, name: u64, value: u64, lengt
         return errno(EBADF);
     }
     if name == SO_PEERCRED {
-        // `struct ucred { pid_t pid; uid_t uid; gid_t gid; }`. The Linux
-        // personality runs as root, so EXTERNAL authentication sees uid 0 on
-        // both sides.
+        // `struct ucred { pid_t pid; uid_t uid; gid_t gid; }`. Report the
+        // Android `system` uid/gid (1000) to match getuid()/getgid(); zygote's
+        // ZygoteConnection rejects any command peer whose SO_PEERCRED uid is
+        // not Process.SYSTEM_UID (1000).
         if !linux_fd::is_socket(task, fd) {
             return errno(ENOTSOCK);
         }
@@ -758,8 +759,8 @@ pub(super) fn linux_getsockopt(fd: u64, level: u64, name: u64, value: u64, lengt
         // connection; a zero pid is "unknown" and some peers reject it.
         let pid = scheduler::current_task_id().min(u32::MAX as u64) as u32;
         credentials[0..4].copy_from_slice(&pid.to_le_bytes());
-        credentials[4..8].copy_from_slice(&0u32.to_le_bytes()); // uid
-        credentials[8..12].copy_from_slice(&0u32.to_le_bytes()); // gid
+        credentials[4..8].copy_from_slice(&1000u32.to_le_bytes()); // uid
+        credentials[8..12].copy_from_slice(&1000u32.to_le_bytes()); // gid
         if value != 0 && user_memory::copy_to_user(&credentials, value).is_err() {
             return errno(EFAULT);
         }
