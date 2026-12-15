@@ -1885,7 +1885,8 @@ pub fn debug_task_list(tgid: u64, min_id: u64, limit: usize) {
         crate::console::write_str(" x8=");
         let mut elr = 0u64;
         let mut lr = 0u64;
-        if task.user_frame != 0 {
+        let live = !matches!(task.state, TaskState::Dead | TaskState::Zombie);
+        if live && task.user_frame != 0 {
             let base = task.user_frame as *const u64;
             let x8 = unsafe { core::ptr::read_volatile(base.add(8)) };
             lr = unsafe { core::ptr::read_volatile(base.add(30)) };
@@ -2330,7 +2331,9 @@ pub fn read_path_allowed(task: u64, path: &str) -> bool {
                         || silver_microkernel::path_is_under(path, "/bin")
                         || silver_microkernel::path_is_under(path, "/system")
                         || silver_microkernel::path_is_under(path, "/apex")
-                        || silver_microkernel::path_is_under(path, "/data"))
+                        || silver_microkernel::path_is_under(path, "/data")
+                        || silver_microkernel::path_is_under(path, "/mnt")
+                        || silver_microkernel::path_is_under(path, "/storage"))
             }
             #[cfg(not(feature = "linux-abi"))]
             {
@@ -2348,8 +2351,9 @@ pub const LINUX_SCRATCH_PREFIX: &str = "/tmp";
 
 /// VFS paths a Linux task may write. SFS itself remains read-only for
 /// ordinary files; these are the subtrees OpenRC and its services need.
-pub const LINUX_WRITABLE_PREFIXES: [&str; 6] =
-    ["/tmp", "/sfs/run", "/sfs/var", "/sfs/etc", "/sfs/tmp", "/data"];
+pub const LINUX_WRITABLE_PREFIXES: [&str; 8] = [
+    "/tmp", "/sfs/run", "/sfs/var", "/sfs/etc", "/sfs/tmp", "/data", "/mnt", "/storage",
+];
 
 /// Whether `path` is under a writable subtree for Linux tasks.
 pub fn linux_write_allowed(path: &str) -> bool {
@@ -2362,7 +2366,7 @@ pub fn linux_write_allowed(path: &str) -> bool {
 /// report a non-executable `0644`: SFS stores no mode bits and every image
 /// file must stay executable for shell/service scripts.
 pub fn linux_ram_path(path: &str) -> bool {
-    ["/tmp", "/sfs/run", "/sfs/var", "/data"]
+    ["/tmp", "/sfs/run", "/sfs/var", "/data", "/mnt", "/storage"]
         .iter()
         .any(|prefix| silver_microkernel::path_is_under(path, prefix))
 }

@@ -396,6 +396,15 @@ pub extern "C" fn kernel_main() -> ! {
             if vfs::mount("/", "/data", "ramfs", "", 0, |_| false).is_ok() {
                 ram_log::log("KSFS /data");
             }
+            // Android storage staging: zygote prepares /mnt/user/<user> and
+            // bind-mounts it over /storage for each app; with no init these
+            // tmpfs mounts must already exist and be writable.
+            for point in ["/mnt", "/storage"] {
+                let _ = vfs::mkdir("/", point);
+                if vfs::mount("/", point, "ramfs", "", 0, |_| false).is_ok() {
+                    ram_log::log("storage ramfs");
+                }
+            }
             // The runtime creates its cache directory with a single mkdir, not
             // recursively; give it the parents up front.
             let _ = vfs::mkdir("/", "/data/dalvik-cache");
