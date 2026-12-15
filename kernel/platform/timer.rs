@@ -154,6 +154,10 @@ pub fn handle_irq() {
         // SIGQUIT-based Java dumps never reach the trace file.
         if tick % 3000 == 0 {
             crate::scheduler::debug_task_frame(11);
+            crate::scheduler::debug_task_list(11, 200, 120);
+        }
+        if tick % 300 == 0 {
+            crate::scheduler::debug_task_list(0, 200, 16);
         }
     }
     crate::smp::probe(21);

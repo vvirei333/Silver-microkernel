@@ -1002,7 +1002,28 @@ pub(super) fn linux_capset(_header: u64, _data: u64) -> u64 {
 pub(super) fn linux_prctl(option: u64, argument: u64) -> u64 {
     const PR_SET_NAME: u64 = 15;
     const PR_GET_NAME: u64 = 16;
+    const PR_CAPBSET_READ: u64 = 23;
+    const PR_CAPBSET_DROP: u64 = 24;
+    // Linux's capability bounding set ends at CAP_CHECKPOINT_RESTORE (40).
+    // Zygote's child specialization walks it with PR_CAPBSET_READ until the
+    // kernel answers EINVAL; returning 0 for every unknown option made that
+    // loop run forever (millions of prctl calls, the app never attached).
+    const CAP_LAST_CAP: u64 = 40;
     match option {
+        PR_CAPBSET_READ => {
+            if argument <= CAP_LAST_CAP {
+                1
+            } else {
+                errno(EINVAL)
+            }
+        }
+        PR_CAPBSET_DROP => {
+            if argument <= CAP_LAST_CAP {
+                0
+            } else {
+                errno(EINVAL)
+            }
+        }
         PR_SET_NAME => {
             if argument == 0 {
                 return errno(EFAULT);

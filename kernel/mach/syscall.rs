@@ -311,7 +311,9 @@ pub extern "C" fn silver_irq_signal_return(frame: *mut u64) {
     // Same gate as the sigreturn sanitizer: only a native AArch64 EL0t
     // context (M[4:0] = 0) may receive a signal frame. M[4] would select
     // AArch32, which has no signal-frame layout here.
-    if frame[32] & 0x1F != 0 {
+    let from_el0 = frame[32] & 0x1F == 0;
+    scheduler::note_irq_pc(frame[31], from_el0);
+    if !from_el0 {
         return;
     }
     #[cfg(feature = "linux-abi")]
@@ -343,6 +345,8 @@ extern "C" fn silver_handle_syscall(frame: *mut u64) {
     crate::gic::diag_timer_snapshot();
     let number = frame[8]; // x8 carries the call number
     crate::smp::probe(22);
+    #[cfg(feature = "linux-abi")]
+    scheduler::note_syscall(frame[8], frame[0], frame[1]);
     #[cfg(feature = "linux-abi")]
     scheduler::set_current_user_frame(frame as *mut _ as u64);
 

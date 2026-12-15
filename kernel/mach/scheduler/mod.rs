@@ -1776,6 +1776,37 @@ pub fn set_current_user_frame(frame: u64) {
     }
 }
 
+/// Records the EL0 PC saved by the IRQ trampoline for the currently running
+/// task, so a userland busy loop that never syscalls is still visible in
+/// diagnostics.
+pub fn note_irq_pc(pc: u64, from_el0: bool) {
+    if let Some(manager) = scheduler_manager() {
+        if let Some(task) = manager.tasks.get_mut(smp::current_index()) {
+            task.last_user_pc = pc;
+            task.irq_from_el0 = from_el0;
+        }
+    }
+}
+
+pub fn note_syscall(nr: u64, a0: u64, a1: u64) {
+    if let Some(manager) = scheduler_manager() {
+        if let Some(task) = manager.tasks.get_mut(smp::current_index()) {
+            task.syscall_count += 1;
+            task.last_sc_nr = nr;
+            task.last_sc_x0 = a0;
+            task.last_sc_x1 = a1;
+        }
+    }
+}
+
+pub fn note_lse_trap() {
+    if let Some(manager) = scheduler_manager() {
+        if let Some(task) = manager.tasks.get_mut(smp::current_index()) {
+            task.lse_traps += 1;
+        }
+    }
+}
+
 pub fn clear_current_user_frame() {
     set_current_user_frame(0);
 }
@@ -1821,6 +1852,75 @@ pub fn debug_task_frame(id: u64) -> bool {
     crate::console::write_str("\r\n");
     crate::exceptions::dump_user_backtrace(base);
     true
+}
+
+/// Bring-up diagnostic: compact one-line state for Linux tasks in thread
+/// group `tgid` or with id >= `min_id`, so an app process forked by zygote
+/// that never attaches and the system_server threads around a hang can be
+/// seen (state, current syscall, EL0 PC/LR).
+pub fn debug_task_list(tgid: u64, min_id: u64, limit: usize) {
+    let Some(manager) = scheduler_manager() else { return };
+    let mut printed = 0usize;
+    for task in &manager.tasks {
+        if task.tgid != tgid && task.id < min_id {
+            continue;
+        }
+        let state = match task.state {
+            TaskState::Ready => b'R',
+            TaskState::Running => b'X',
+            TaskState::Sleeping(_) => b'S',
+            TaskState::Blocked => b'B',
+            TaskState::BlockedUntil(_) => b'T',
+            TaskState::Stopped => b'P',
+            TaskState::Frozen => b'F',
+            TaskState::Dead => b'D',
+            TaskState::Zombie => b'Z',
+        } as char;
+        crate::console::write_str("TASK id=");
+        crate::console::write_dec_u64(task.id);
+        crate::console::write_str(" tgid=");
+        crate::console::write_dec_u64(task.tgid);
+        crate::console::write_str(" state=");
+        crate::console::write_str(core::str::from_utf8(&[state as u8]).unwrap_or("?"));
+        crate::console::write_str(" x8=");
+        let mut elr = 0u64;
+        let mut lr = 0u64;
+        if task.user_frame != 0 {
+            let base = task.user_frame as *const u64;
+            let x8 = unsafe { core::ptr::read_volatile(base.add(8)) };
+            lr = unsafe { core::ptr::read_volatile(base.add(30)) };
+            elr = unsafe { core::ptr::read_volatile(base.add(31)) };
+            crate::console::write_dec_u64(x8);
+        } else {
+            crate::console::write_str("-");
+        }
+        crate::console::write_str(" elr=0x");
+        crate::console::write_hex_u64(elr);
+        crate::console::write_str(" lr=0x");
+        crate::console::write_hex_u64(lr);
+        crate::console::write_str(" upc=0x");
+        crate::console::write_hex_u64(task.last_user_pc);
+        crate::console::write_str(" e=");
+        crate::console::write_dec_u64(if task.irq_from_el0 { 1 } else { 0 });
+        crate::console::write_str(" sc=");
+        crate::console::write_dec_u64(task.syscall_count);
+        crate::console::write_str(" lse=");
+        crate::console::write_dec_u64(task.lse_traps);
+        crate::console::write_str(" nr=");
+        crate::console::write_dec_u64(task.last_sc_nr);
+        crate::console::write_str(" a0=0x");
+        crate::console::write_hex_u64(task.last_sc_x0);
+        crate::console::write_str(" a1=0x");
+        crate::console::write_hex_u64(task.last_sc_x1);
+        crate::console::write_str(" name=");
+        let name_len = (task.name_len as usize).min(task.name.len());
+        crate::console::write_str(core::str::from_utf8(&task.name[..name_len]).unwrap_or("?"));
+        crate::console::write_str("\r\n");
+        printed += 1;
+        if printed >= limit {
+            break;
+        }
+    }
 }
 
 pub fn task_alive(id: u64) -> bool {
@@ -3756,6 +3856,13 @@ pub fn fork_current_with_sp(
         cap_table: capability::CapTable::new(),
         bound_irq: None,
         user_frame: 0,
+        last_user_pc: 0,
+        irq_from_el0: false,
+        syscall_count: 0,
+        lse_traps: 0,
+        last_sc_nr: 0,
+        last_sc_x0: 0,
+        last_sc_x1: 0,
         irq_pending: false,
         arguments: parent_arguments,
         ppid: Some(parent_id),
@@ -3791,6 +3898,17 @@ pub fn fork_current_with_sp(
         is_idle: false,
     };
 
+    crate::console::write_str("FORK child=");
+    crate::console::write_dec_u64(child_id);
+    crate::console::write_str(" parent=");
+    crate::console::write_dec_u64(parent_id);
+    crate::console::write_str(" elr=0x");
+    crate::console::write_hex_u64(frame[31]);
+    crate::console::write_str(" lr=0x");
+    crate::console::write_hex_u64(frame[30]);
+    crate::console::write_str(" sp=0x");
+    crate::console::write_hex_u64(user_sp.unwrap_or(user_stack_pointer));
+    crate::console::write_str("\r\n");
     manager.tasks.push(task);
     manager.next_id += 1;
     let index = manager.tasks.len() - 1;

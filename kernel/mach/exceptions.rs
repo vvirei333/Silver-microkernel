@@ -136,8 +136,15 @@ pub extern "C" fn silver_handle_user_fault(_frame: *mut u64, esr: u64, elr: u64,
             // Android's arm64 baseline includes ARMv8.1 LSE atomics. A CPU
             // without them traps here; the userland cannot run without
             // `ldapr`/`ldadd`/`swp`/`cas`, so execute them in software.
-            if crate::lse::emulate(_frame, elr) {
-                return 0;
+            // LSE atomics must be serialized across CPUs: the emulation is
+            // a plain read-modify-write, so concurrent trapped atomics from
+            // several vCPUs would race and corrupt userland locks/refcounts.
+            {
+                let _kernel_lock = crate::smp::BklGuard::new();
+                if crate::lse::emulate(_frame, elr) {
+                    crate::scheduler::note_lse_trap();
+                    return 0;
+                }
             }
         }
     }

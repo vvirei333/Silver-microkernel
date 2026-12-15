@@ -934,6 +934,14 @@ pub struct Task {
     /// Kernel address of the saved EL0 register bank while a Linux syscall is
     /// in progress (0 when not inside one). Diagnostics only.
     pub user_frame: u64,
+    /// Most recent EL0 PC observed on an IRQ from user mode (diagnostic).
+    pub(super) last_user_pc: u64,
+    pub(super) irq_from_el0: bool,
+    pub(super) syscall_count: u64,
+    pub(super) lse_traps: u64,
+    pub(super) last_sc_nr: u64,
+    pub(super) last_sc_x0: u64,
+    pub(super) last_sc_x1: u64,
     pub(super) irq_pending: bool,
     pub(super) arguments: Vec<u8>,
     /// Parent PID recorded at spawn. Reparented to the live reaper when the
@@ -1345,6 +1353,13 @@ impl Task {
             cap_table,
             bound_irq: None,
             user_frame: 0,
+            last_user_pc: 0,
+            irq_from_el0: false,
+            syscall_count: 0,
+            lse_traps: 0,
+            last_sc_nr: 0,
+            last_sc_x0: 0,
+            last_sc_x1: 0,
             irq_pending: false,
             arguments,
             ppid,
@@ -2380,6 +2395,86 @@ impl Task {
         true
     }
 
+    /// Bring-up diagnostic for an instruction permission fault: show every
+    /// region covering `address`, the expected file-cache key, whether the
+    /// object holds it, and the live PTE / physical address.
+    fn debug_exec_fault(&self, address: usize, esr: u64, elr: u64) {
+        let page = address & !(PAGE_SIZE - 1);
+        crate::console::write_str("EXECDIAG task=");
+        crate::console::write_dec_u64(crate::scheduler::current_task_id());
+        crate::console::write_str(" tgid=");
+        crate::console::write_dec_u64(crate::scheduler::current_tgid());
+        crate::console::write_str(" esr=0x");
+        crate::console::write_hex_u64(esr);
+        crate::console::write_str(" elr=0x");
+        crate::console::write_hex_u64(elr as u64);
+        crate::console::write_str(" page=0x");
+        crate::console::write_hex_u64(page as u64);
+        crate::console::write_str(" pte=0x");
+        crate::console::write_hex_u64(mmu::debug_user_pte(self.ttbr0, page));
+        crate::console::write_str(" pa=");
+        match mmu::user_physical_address(self.ttbr0, page) {
+            Some(pa) => crate::console::write_hex_u64(pa as u64),
+            None => crate::console::write_str("none"),
+        }
+        crate::console::write_str("\r\n");
+        for region in &self.mmap_regions {
+            let start = region.virtual_address;
+            let end = start + region.page_count * PAGE_SIZE;
+            if page < start || page >= end {
+                continue;
+            }
+            let offset = ((page - start) / PAGE_SIZE) as u32;
+            let key = region.base_bias.saturating_add(offset);
+            crate::console::write_str("  REG va=0x");
+            crate::console::write_hex_u64(start as u64);
+            crate::console::write_str(" pages=");
+            crate::console::write_dec_u64(region.page_count as u64);
+            crate::console::write_str(" prot=0x");
+            crate::console::write_hex_u64(region.prot);
+            crate::console::write_str(" lazy=");
+            crate::console::write_dec_u64(if region.lazy { 1 } else { 0 });
+            crate::console::write_str(" bias=");
+            crate::console::write_dec_u64(region.base_bias as u64);
+            crate::console::write_str(" off=");
+            crate::console::write_dec_u64(offset as u64);
+            crate::console::write_str(" key=");
+            crate::console::write_dec_u64(key as u64);
+            crate::console::write_str(" file=");
+            if let Some((path, foff)) = &region.file {
+                crate::console::write_str(path);
+                crate::console::write_str(" foff=0x");
+                crate::console::write_hex_u64(*foff as u64);
+            } else {
+                crate::console::write_str("none");
+            }
+            if let Some(base) = &region.base {
+                let object = base.lock();
+                crate::console::write_str(" obj_has=");
+                if let Some(&(pa, _)) = object.pages.get(&key) {
+                    crate::console::write_dec_u64(1);
+                    crate::console::write_str(" obj_pa=0x");
+                    crate::console::write_hex_u64(pa as u64);
+                } else {
+                    crate::console::write_dec_u64(0);
+                }
+                crate::console::write_str(" nearby=");
+                let mut shown = 0;
+                for (&k, &(pa, _)) in object.pages.range(key.saturating_sub(3)..=key.saturating_add(3)) {
+                    crate::console::write_str(" ");
+                    crate::console::write_dec_u64(k as u64);
+                    crate::console::write_str(":0x");
+                    crate::console::write_hex_u64(pa as u64);
+                    shown += 1;
+                    if shown >= 7 {
+                        break;
+                    }
+                }
+            }
+            crate::console::write_str("\r\n");
+        }
+    }
+
     /// Handles a write to a page shared by `fork`. Image and stack pages are
     /// copied one at a time into a private override frame; a writable mapping
     /// that is still shared as one contiguous run is copied whole. A write to
@@ -2451,11 +2546,31 @@ impl Task {
                 && page >= region.virtual_address
                 && page < region.virtual_address + region.page_count * PAGE_SIZE
         }) {
+            if (esr >> 26) & 0x3f == 0x20
+                && esr & WNR == 0
+                && self.mmap_regions[index].prot & mmu::PROT_EXEC == 0
+            {
+                static EXEC_DIAG_LAZY: core::sync::atomic::AtomicUsize =
+                    core::sync::atomic::AtomicUsize::new(0);
+                if EXEC_DIAG_LAZY.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 12 {
+                    self.debug_exec_fault(address, esr, 0);
+                }
+                cow_reason_set(b"lazy-no-exec");
+                return false;
+            }
             return self.lazy_page_fault(index, page, esr);
         }
 
         if esr & WNR == 0 {
             cow_reason_set(b"read-fault-no-handler");
+            let class = (esr >> 26) & 0x3f;
+            if class == 0x20 {
+                static EXEC_DIAG: core::sync::atomic::AtomicUsize =
+                    core::sync::atomic::AtomicUsize::new(0);
+                if EXEC_DIAG.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 12 {
+                    self.debug_exec_fault(address, esr, 0);
+                }
+            }
             return false;
         }
 
@@ -2788,6 +2903,49 @@ impl Task {
             let _ = self.munmap_range(tail, old_size - new_size);
             return true;
         }
+        // The destination range may be any mapping. Unmap it *before*
+        // capturing indices: munmap_range can split/insert regions below the
+        // source and shift every index in the list. (bionic's CFI ShadowWrite
+        // moves a temporary buffer over a slice of the PROT_NONE shadow; it
+        // was hitting exactly this and corrupting unrelated mmap regions.)
+        let Some(new_end) = new_address.checked_add(new_size) else {
+            return false;
+        };
+        if new_address < mmu::USER_MAP_VA_MIN || new_end > mmu::USER_MMAP_MAX_VA {
+            return false;
+        }
+        if old_address < new_end && new_address < old_end {
+            return false;
+        }
+        if !self.munmap_range(new_address, new_size) {
+            return false;
+        }
+        // Recompute the source run after the destination unmap mutated the
+        // region table.
+        let mut run: Vec<usize> = Vec::new();
+        let mut covered = old_address;
+        for (index, region) in self.mmap_regions.iter().enumerate() {
+            let start = region.virtual_address;
+            let length = region.page_count * PAGE_SIZE;
+            if start == covered {
+                run.push(index);
+                covered = match start.checked_add(length) {
+                    Some(end) => end,
+                    None => return false,
+                };
+                if covered >= old_end {
+                    break;
+                }
+            } else if start > covered {
+                return false;
+            }
+        }
+        if covered != old_end || run.is_empty() {
+            return false;
+        }
+        if run.iter().any(|index| !self.mmap_regions[*index].lazy) {
+            return false;
+        }
         if !all_lazy {
             // A single contiguous eager mapping: move its frames as one run.
             if run.len() != 1 {
@@ -2801,7 +2959,6 @@ impl Task {
             let physical = region.physical_start;
             let prot = region.prot;
             let page_count = region.page_count;
-            let _ = self.munmap_range(new_address, new_size);
             if !mmu::unmap_user_pages_at(self.ttbr0, old_address, page_count) {
                 return false;
             }
@@ -2814,14 +2971,17 @@ impl Task {
             ) {
                 return false;
             }
-            self.mmap_regions[index].virtual_address = new_address;
-            self.mmap_regions[index].page_count = new_size / PAGE_SIZE;
+            let region = &mut self.mmap_regions[index];
+            region.virtual_address = new_address;
+            region.page_count = new_size / PAGE_SIZE;
             self.mmap_regions.sort_by_key(|region| region.virtual_address);
             return true;
         }
         // Snapshot each region's private frames (their offsets are relative to
         // that region, so moving every region by the same delta keeps them).
-        let last_index = *run.last().expect("run is not empty");
+        // No region-table mutation happens below, so the collected indices stay
+        // valid until the final sort.
+        let last_start = self.mmap_regions[*run.last().expect("run is not empty")].virtual_address;
         let mut moves = Vec::new();
         for &index in &run {
             let region = &self.mmap_regions[index];
@@ -2836,17 +2996,17 @@ impl Task {
             if !mmu::unmap_user_pages_at_lenient(self.ttbr0, start, length) {
                 return false;
             }
-            moves.push((index, start, private, prot));
+            moves.push((index, start, length, private, prot));
         }
-        let _ = self.munmap_range(new_address, new_size);
-        for (index, old_start, private, prot) in moves {
+        for (index, old_start, old_pages, private, prot) in moves {
             let shift = old_start - old_address;
             let region = &mut self.mmap_regions[index];
             region.virtual_address = new_address + shift;
-            if new_size > old_size && index == last_index {
+            if new_size > old_size && old_start == last_start {
                 region.page_count += (new_size - old_size) / PAGE_SIZE;
             }
             let start = region.virtual_address;
+            let _ = old_pages;
             for (offset, frame) in private {
                 if !mmu::map_shared_writable_pages_at(
                     self.ttbr0,
