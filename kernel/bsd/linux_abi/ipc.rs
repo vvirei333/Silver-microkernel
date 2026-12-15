@@ -268,9 +268,12 @@ pub(super) fn poll_loop(fds_pointer: u64, nfds: u64, timeout_ms: Option<u64>) ->
             }
             entries.push((fd, events, revents));
         }
+        // A negative/null timeout blocks indefinitely. The old 60 s cap
+        // made zygote's nativeForkRepeatedly poll return 0, which it treats
+        // as a fatal "Poll returned with no descriptors ready" error.
         let expired = match deadline {
             Some(deadline) => timer::ticks() >= deadline,
-            None => timer::ticks().saturating_sub(start) >= 6000,
+            None => false,
         };
         if ready != 0 || expired || timeout_ms == Some(0) {
             for (index, &(fd, events, revents)) in entries.iter().enumerate() {
