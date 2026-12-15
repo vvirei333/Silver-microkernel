@@ -466,11 +466,27 @@ fn binder_fixup_reply(
     reply: &[u8],
     read_buffer: u64,
     read_size: usize,
+    oneway: bool,
 ) -> Option<(alloc::vec::Vec<u8>, usize, usize)> {
     const BR_TRANSACTION: u32 = 0x8040_7202;
     const BR_REPLY: u32 = 0x8040_7203;
     let u32_at = |at: usize| u32::from_le_bytes(reply[at..at + 4].try_into().unwrap());
     let u64_at = |at: usize| u64::from_le_bytes(reply[at..at + 8].try_into().unwrap());
+    // A oneway transaction's client (`waitForResponse(nullptr, nullptr)`)
+    // returns as soon as it sees BR_TRANSACTION_COMPLETE. A trailing BR_REPLY,
+    // which the broker always emits, would stay in that thread's mIn Parcel
+    // and be consumed as the answer to its next synchronous transaction.
+    // Hand back only the status command for oneway calls.
+    if oneway && reply.len() >= 4 {
+        let first = u32_at(0);
+        if first != BR_TRANSACTION && first != BR_REPLY {
+            let mut out = alloc::vec![0_u8; reply.len() + 8];
+            let length = 4 + (((first >> 16) & 0x3fff) as usize);
+            let length = length.min(reply.len()).min(read_size);
+            out[..length].copy_from_slice(&reply[..length]);
+            return Some((out, length, length));
+        }
+    }
 
     // The broker writes `[command][transaction_data][parcel]`. libbinder reads
     // the command stream as `[command][transaction_data]` only and reaches the
@@ -722,9 +738,16 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
                 // stale bytes, and the next transaction parses them as
                 // commands instead of issuing its own ioctl.
                 let want_read = read_size != 0;
+                let mut oneway = false;
+                if request.len() >= 28
+                    && u32::from_le_bytes(request[0..4].try_into().unwrap()) == 0x4040_6300
+                {
+                    let flags = u32::from_le_bytes(request[24..28].try_into().unwrap());
+                    oneway = flags & 1 != 0;
+                }
                 let command_bytes = if want_read {
                     let Some((out, command_bytes, used)) =
-                        binder_fixup_reply(&reply[..length], read_buffer, read_size as usize)
+                        binder_fixup_reply(&reply[..length], read_buffer, read_size as usize, oneway)
                     else {
                         crate::console::write_str("BINDER ENOMEM task=");
                         crate::console::write_dec_u64(crate::scheduler::current_task_id());
