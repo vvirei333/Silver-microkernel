@@ -775,6 +775,33 @@ pub(super) fn linux_getsockopt(fd: u64, level: u64, name: u64, value: u64, lengt
     if linux_fd::status_flags(task, fd).is_none() {
         return errno(EBADF);
     }
+    if name == 20 || name == 21 {
+        // SO_RCVTIMEO / SO_SNDTIMEO: `struct timeval` (16 bytes on arm64).
+        // ZygoteCommandBuffer::nativeForkRepeatedly reads SO_RCVTIMEO before
+        // every simple fork and treats failure as a fatal zygote error.
+        let mut capacity = 0u32;
+        if length != 0 {
+            let mut raw = [0_u8; 4];
+            if user_memory::copy_from_user(length, &mut raw).is_err() {
+                return errno(EFAULT);
+            }
+            capacity = u32::from_le_bytes(raw);
+        }
+        if capacity < 16 {
+            return errno(EINVAL);
+        }
+        let timeout = [0_u8; 16];
+        if value != 0 && user_memory::copy_to_user(&timeout, value).is_err() {
+            return errno(EFAULT);
+        }
+        if length != 0 {
+            let used = 16u32.to_le_bytes();
+            if user_memory::copy_to_user(&used, length).is_err() {
+                return errno(EFAULT);
+            }
+        }
+        return 0;
+    }
     let answer: i32 = match name {
         3 => 1,          // SO_TYPE = SOCK_STREAM
         4 => 0,          // SO_ERROR
