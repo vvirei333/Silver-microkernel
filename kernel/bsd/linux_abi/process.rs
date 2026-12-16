@@ -1050,11 +1050,11 @@ pub(super) fn linux_prctl(option: u64, argument: u64) -> u64 {
     }
 }
 
-pub(super) fn linux_getres_id(real: u64, effective: u64, saved: u64) -> u64 {
-    let zero = 1000_u32.to_le_bytes();
+pub(super) fn linux_getres_id(real: u64, effective: u64, saved: u64, id: u32) -> u64 {
+    let bytes = id.to_le_bytes();
     for pointer in [real, effective, saved] {
         if pointer != 0 {
-            let _ = crate::user_memory::copy_to_user(&zero, pointer);
+            let _ = crate::user_memory::copy_to_user(&bytes, pointer);
         }
     }
     0

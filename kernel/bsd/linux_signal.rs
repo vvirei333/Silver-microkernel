@@ -62,11 +62,16 @@ const SA_ONSTACK: u64 = 0x0800_0000;
 /// Frame layout in the user stack, from the kernel UAPI:
 /// `struct rt_sigframe { struct siginfo info; struct ucontext uc; }`.
 const SIGINFO_SIZE: usize = 128;
-const UCONTEXT_SIZE: usize = 4544;
+// Bionic's ucontext_t has a 128-byte sigset_t after uc_stack, and
+// mcontext_t is 16-byte aligned (offset 176) with sizeof(mcontext_t) = 4384
+// (the 4096-byte reserved array rounds up to a 16-byte multiple). The
+// previous 168/4544 layout made libunwindstack's SignalHandler copy 16 bytes
+// past the end of an alternate signal stack and read registers 8 bytes off.
+const UCONTEXT_SIZE: usize = 4560;
 const SIGFRAME_SIZE: usize = SIGINFO_SIZE + UCONTEXT_SIZE;
 /// Offsets inside the ucontext.
 const UC_SIGMASK: usize = 40;
-const UC_MCONTEXT: usize = 168;
+const UC_MCONTEXT: usize = 176;
 const MC_REGS: usize = UC_MCONTEXT + 8; // fault_address is first
 const MC_SP: usize = MC_REGS + 31 * 8;
 const MC_PC: usize = MC_SP + 8;
@@ -190,6 +195,32 @@ pub fn clear_forced(task: u64, signal: u32) {
 
 pub fn pending(task: u64) -> u64 {
     with_table(task, |table| table.pending)
+}
+
+/// True when the task has a pending signal that would interrupt a blocking
+/// poll/ppoll wait. Default-ignored signals (for example `SIGCHLD` while its
+/// disposition is `SIG_DFL`) stay pending for `wait4` without waking the
+/// caller; a real handler or a terminating default action makes the wait
+/// return `EINTR` so the handler can run first.
+pub fn interrupts_wait(task: u64) -> bool {
+    let blocked = blocked(task);
+    let mut bits = (pending(task) & !blocked) | forced(task);
+    while bits != 0 {
+        let index = bits.trailing_zeros();
+        bits &= !(1_u64 << index);
+        let signal = index + 1;
+        let handler = action(task, signal)
+            .map(|action| action.handler)
+            .unwrap_or(SIG_DFL);
+        if handler == SIG_IGN {
+            continue;
+        }
+        if handler == SIG_DFL && !default_terminates(signal) {
+            continue;
+        }
+        return true;
+    }
+    false
 }
 
 pub fn altstack(task: u64) -> Option<(u64, u64)> {

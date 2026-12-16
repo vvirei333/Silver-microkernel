@@ -210,6 +210,8 @@ pub fn spawn_thread(
         quota,
         priority,
         cap_mode,
+        uid,
+        gid,
         fp,
     ) = {
         let parent = manager.tasks.get(smp::current_index())?;
@@ -228,6 +230,8 @@ pub fn spawn_thread(
             parent.fs_quota,
             parent.priority,
             parent.cap_mode,
+            parent.uid,
+            parent.gid,
             unsafe { *smp::this_cpu().fp.get() },
         )
     };
@@ -263,6 +267,8 @@ pub fn spawn_thread(
         read_prefix,
         owns_space: false,
         tgid,
+        uid,
+        gid,
         pid_one: false,
         name: [0; 16],
         name_len: 0,
@@ -307,6 +313,8 @@ pub fn spawn_thread(
         dma_pages: Vec::new(),
         mmap_regions: Vec::new(),
         mmap_bytes: 0,
+        binder_arena_base: 0,
+        binder_arena_used: 0,
         signal_trampoline: None,
         mem_frames: 0,
         program_break,

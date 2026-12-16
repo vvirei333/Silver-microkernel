@@ -246,7 +246,11 @@ pub(super) fn poll_loop(fds_pointer: u64, nfds: u64, timeout_ms: Option<u64>) ->
     let count = nfds as usize;
     let start = timer::ticks();
     let deadline = timeout_ms.map(|ms| start + timer::milliseconds_to_ticks(ms));
+    let task = scheduler::current_task_id();
     loop {
+        if crate::linux_signal::interrupts_wait(task) {
+            return Err(errno(EINTR));
+        }
         let mut ready = 0u64;
         let mut entries: Vec<(i32, i16, i16)> = Vec::with_capacity(count);
         for index in 0..count {

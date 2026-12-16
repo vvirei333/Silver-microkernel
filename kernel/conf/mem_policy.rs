@@ -129,9 +129,9 @@ mod tests {
     }
 
     #[test]
-    fn task_limit_is_three_quarters_with_a_floor() {
-        assert_eq!(task_frame_limit(32_768), 24_576);
-        assert_eq!(task_frame_limit(64), 48);
+    fn task_limit_is_fifteen_sixteenths_with_a_floor() {
+        assert_eq!(task_frame_limit(32_768), 30_720);
+        assert_eq!(task_frame_limit(64), 60);
         // A window smaller than the floor may use all of itself, never more.
         assert_eq!(task_frame_limit(8), 8);
         assert_eq!(task_frame_limit(0), 0);

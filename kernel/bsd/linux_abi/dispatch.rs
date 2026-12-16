@@ -131,8 +131,22 @@ const SYS_TIMERFD_CREATE: u64 = 85;
 const SYS_TIMERFD_SETTIME: u64 = 86;
 const SYS_TIMERFD_GETTIME: u64 = 87;
 const SYS_FLOCK: u64 = 32;
+const SYS_SETXATTR: u64 = 5;
+const SYS_LSETXATTR: u64 = 6;
+const SYS_FSETXATTR: u64 = 7;
+const SYS_GETXATTR: u64 = 8;
+const SYS_LGETXATTR: u64 = 9;
+const SYS_FGETXATTR: u64 = 10;
+const SYS_LISTXATTR: u64 = 11;
+const SYS_LLISTXATTR: u64 = 12;
+const SYS_FLISTXATTR: u64 = 13;
+const SYS_REMOVEXATTR: u64 = 14;
+const SYS_LREMOVEXATTR: u64 = 15;
+const SYS_FREMOVEXATTR: u64 = 16;
 const SYS_MKDIRAT: u64 = 34;
 const SYS_UNLINKAT: u64 = 35;
+const SYS_SYMLINKAT: u64 = 36;
+const SYS_LINKAT: u64 = 37;
 const SYS_RENAMEAT: u64 = 38;
 const SYS_RENAMEAT2: u64 = 276;
 const SYS_UMOUNT2: u64 = 39;
@@ -172,6 +186,18 @@ const SYS_SHUTDOWN: u64 = 210;
 const SYS_SENDMSG: u64 = 211;
 const SYS_RECVMSG: u64 = 212;
 const SYS_ACCEPT4: u64 = 242;
+
+/// Picks the new effective id from `setreuid`/`setresuid` arguments,
+/// ignoring `-1` placeholders encoded as all-ones u32.
+fn pick_id3(first: u64, second: u64, third: u64) -> Option<u32> {
+    for value in [first, second, third] {
+        let id = value as u32;
+        if id != u32::MAX {
+            return Some(id);
+        }
+    }
+    None
+}
 
 pub fn dispatch(frame: &mut [u64; crate::syscall::FRAME_QUADWORDS]) -> u64 {
     let number = frame[8];
@@ -331,6 +357,14 @@ fn dispatch_inner(
         SYS_CHDIR => linux_chdir(args[0]),
         SYS_MKDIRAT => linux_mkdirat(args[0], args[1], args[2]),
         SYS_UNLINKAT => linux_unlinkat(args[0], args[1], args[2]),
+        SYS_SYMLINKAT => linux_symlinkat(args[0], args[1], args[2]),
+        SYS_LINKAT => 0,
+        SYS_SETXATTR | SYS_LSETXATTR => linux_setxattr(args[0], args[1], args[2], args[3], args[4]),
+        SYS_FSETXATTR => linux_fsetxattr(args[0], args[1], args[2], args[3], args[4]),
+        SYS_GETXATTR | SYS_LGETXATTR => linux_getxattr(args[0], args[1], args[2], args[3]),
+        SYS_FGETXATTR => linux_fgetxattr(args[0], args[1], args[2], args[3]),
+        SYS_LISTXATTR | SYS_LLISTXATTR | SYS_FLISTXATTR => linux_listxattr(args[1], args[2]),
+        SYS_REMOVEXATTR | SYS_LREMOVEXATTR | SYS_FREMOVEXATTR => 0,
         SYS_RENAMEAT => linux_renameat(args[0], args[1], args[2], args[3], 0),
         SYS_RENAMEAT2 => linux_renameat(args[0], args[1], args[2], args[3], args[4]),
         SYS_IOCTL => linux_ioctl(args[0], args[1], args[2]),
@@ -339,8 +373,15 @@ fn dispatch_inner(
         }
         SYS_NEWFSTATAT => linux_newfstatat(args[0], args[1], args[2], args[3]),
         SYS_STATX => linux_statx(args[0], args[1], args[2], args[3], args[4]),
-        SYS_FCHMOD | SYS_FCHOWN => linux_fchmod(args[0]),
-        SYS_FCHMODAT | SYS_FCHOWNAT => linux_fchmodat(args[0], args[1]),
+        SYS_FCHMOD => linux_fchmod(args[0]),
+        SYS_FCHMODAT => linux_fchmodat(args[0], args[1]),
+        SYS_FCHOWN => linux_fchown(args[0], args[1] as u32, args[2] as u32),
+        SYS_FCHOWNAT => linux_fchownat(
+            args[0],
+            args[1],
+            args[2] as u32,
+            args[3] as u32,
+        ),
         SYS_CLOSE_RANGE => linux_close_range(args[0], args[1], args[2]),
         SYS_MOUNT => linux_mount(args[0], args[1], args[2], args[3]),
         SYS_UNSHARE => linux_unshare(args[0]),
@@ -540,13 +581,36 @@ fn dispatch_inner(
         // died on PackageManager.getSetupWizardPackageName). There is no
         // per-task uid model yet, so the whole Linux personality answers as
         // system, which is what the framework expects for system_server.
-        SYS_GETUID | SYS_GETEUID | SYS_GETGID | SYS_GETEGID => 1000,
-        // Zygote drops to and restores uid/gid around preload. The Linux
-        // personality has a single implicit uid (root); accept the calls and
-        // report the root ids back, otherwise preload aborts with ENOSYS.
-        SYS_SETREGID | SYS_SETGID | SYS_SETREUID | SYS_SETUID | SYS_SETRESUID
-        | SYS_SETRESGID | SYS_SETFSUID | SYS_SETFSGID | SYS_SETGROUPS => 0,
-        SYS_GETRESUID | SYS_GETRESGID => linux_getres_id(args[0], args[1], args[2]),
+        SYS_GETUID | SYS_GETEUID => scheduler::current_uid() as u64,
+        SYS_GETGID | SYS_GETEGID => scheduler::current_gid() as u64,
+        // Zygote drops to and restores uid/gid around specialization. Store
+        // the requested ids per task; binder reports them as sender_euid and
+        // getuid/getresuid read them back.
+        SYS_SETUID => {
+            scheduler::set_current_uid(args[0] as u32);
+            0
+        }
+        SYS_SETGID => {
+            scheduler::set_current_gid(args[0] as u32);
+            0
+        }
+        SYS_SETREUID | SYS_SETRESUID => {
+            let uid = pick_id3(args[0], args[1], args[2]);
+            if let Some(uid) = uid {
+                scheduler::set_current_uid(uid);
+            }
+            0
+        }
+        SYS_SETREGID | SYS_SETRESGID => {
+            let gid = pick_id3(args[0], args[1], args[2]);
+            if let Some(gid) = gid {
+                scheduler::set_current_gid(gid);
+            }
+            0
+        }
+        SYS_SETFSUID | SYS_SETFSGID | SYS_SETGROUPS => 0,
+        SYS_GETRESUID => linux_getres_id(args[0], args[1], args[2], scheduler::current_uid()),
+        SYS_GETRESGID => linux_getres_id(args[0], args[1], args[2], scheduler::current_gid()),
         SYS_GETGROUPS => 0,
         SYS_PROCESS_VM_READV => {
             linux_process_vm(args[0], args[1], args[2], args[3], args[4], false)

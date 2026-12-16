@@ -1,10 +1,46 @@
 use super::*;
 
+/// Per-process binder thread-pool bookkeeping for `BR_SPAWN_LOOPER`.
+/// Tuple: (tgid, max_threads, spawned_threads). The real binder driver asks
+/// libbinder to add pool threads until `max_threads` is reached; the EL0
+/// broker did not emit that command, leaving system_server with a single
+/// binder thread and deadlocking nested synchronous calls.
+const BINDER_POOL_CAP: u32 = 6;
+static BINDER_POOLS: Mutex<Vec<(u64, u32, u32)>> = Mutex::new(Vec::new());
+
+fn binder_pool_set_max(tgid: u64, max: u32) {
+    let max = max.min(BINDER_POOL_CAP);
+    let mut pools = BINDER_POOLS.lock();
+    if let Some(entry) = pools.iter_mut().find(|entry| entry.0 == tgid) {
+        entry.1 = max;
+    } else {
+        pools.push((tgid, max, 0));
+    }
+}
+
+/// Returns true once when libbinder should spawn another pool thread.
+fn binder_pool_spawn_one(tgid: u64) -> bool {
+    let mut pools = BINDER_POOLS.lock();
+    let entry = if let Some(entry) = pools.iter_mut().find(|entry| entry.0 == tgid) {
+        entry
+    } else {
+        pools.push((tgid, BINDER_POOL_CAP, 0));
+        pools.last_mut().unwrap()
+    };
+    if entry.1 > 1 && entry.2 + 1 < entry.1 {
+        entry.2 += 1;
+        true
+    } else {
+        false
+    }
+}
+
 /// Kernel namespaces that stay global in the Linux view. Everything else an
 /// absolute path names lives in the SFS mount: Linux's `/` **is** the SFS
 /// root, the layout a postmarketOS-style rootfs expects.
-const GLOBAL_PREFIXES: [&str; 10] = [
-    "/sfs", "/tmp", "/dev", "/proc", "/sys", "/system", "/apex", "/data", "/mnt", "/storage",
+const GLOBAL_PREFIXES: [&str; 11] = [
+    "/sfs", "/tmp", "/dev", "/proc", "/sys", "/system", "/apex", "/data", "/data_mirror", "/mnt",
+    "/storage",
 ];
 
 /// Maps a Linux absolute path into the kernel's VFS tree.
@@ -41,11 +77,24 @@ fn own_proc_leaf(path: &str) -> Option<&str> {
 }
 
 pub fn resolve(cwd: &str, path: &str) -> Result<String, ()> {
-    if path.starts_with('/') {
-        crate::vfs::resolve("/", &map_absolute(path))
+    let resolved = if path.starts_with('/') {
+        crate::vfs::resolve("/", &map_absolute(path))?
     } else {
-        crate::vfs::resolve(cwd, path)
+        crate::vfs::resolve(cwd, path)?
+    };
+    // Android makes /data/user/0 a symlink to /data/data. The VFS has no
+    // symlink nodes in its writable ramfs, so present the legacy path as an
+    // alias of the real directory instead.
+    if resolved == "/data/user/0" {
+        return Ok(String::from("/data/data"));
     }
+    if let Some(rest) = resolved.strip_prefix("/data/user/0/") {
+        let mut alias = String::with_capacity(6 + rest.len());
+        alias.push_str("/data/data/");
+        alias.push_str(rest);
+        return Ok(alias);
+    }
+    Ok(resolved)
 }
 
 /// Like [`resolve`], but the result must be a directory.
@@ -74,6 +123,172 @@ pub(crate) fn display_path(path: &str) -> String {
     }
 }
 
+/// Synthetic POSIX ownership for the Linux view. Android's `installd`
+/// creates each app directory and calls `chown`; later `fs_prepare_dir_strict`
+/// checks `st_uid`/`st_gid` against the expected app uid. The kernel has no
+/// per-task uid model, so remember the requested owner per resolved path and
+/// report it from stat/statx. The default matches the personality's uid 1000.
+const DEFAULT_UID: u32 = 1000;
+const DEFAULT_GID: u32 = 1000;
+const MAX_OWNERS: usize = 4096;
+static OWNERS: Mutex<Vec<(String, u32, u32)>> = Mutex::new(Vec::new());
+
+fn owner_of(path: &str) -> (u32, u32) {
+    let owners = OWNERS.lock();
+    owners
+        .iter()
+        .find(|entry| entry.0 == path)
+        .map(|entry| (entry.1, entry.2))
+        .unwrap_or((DEFAULT_UID, DEFAULT_GID))
+}
+
+fn apply_owner(path: &str, uid: u32, gid: u32) {
+    let (current_uid, current_gid) = owner_of(path);
+    let uid = if uid == u32::MAX { current_uid } else { uid };
+    let gid = if gid == u32::MAX { current_gid } else { gid };
+    let mut owners = OWNERS.lock();
+    if let Some(entry) = owners.iter_mut().find(|entry| entry.0 == path) {
+        entry.1 = uid;
+        entry.2 = gid;
+        return;
+    }
+    if owners.len() < MAX_OWNERS {
+        owners.push((String::from(path), uid, gid));
+    }
+}
+
+/// SELinux file context served by the synthetic xattr layer. Zygote's app
+/// specialization does getfilecon/setfilecon on its data directories; the
+/// guest has no SELinux xattrs, so always report and accept this context.
+const SELINUX_XATTR: &[u8] = b"security.selinux";
+const SELINUX_CONTEXT: &[u8] = b"u:object_r:system_data_file:s0";
+const ENODATA: u64 = 61;
+
+fn xattr_get(name_ptr: u64, value_ptr: u64, size: u64) -> u64 {
+    let Some(name) = user_string(name_ptr) else {
+        return errno(EFAULT);
+    };
+    if name.as_bytes() != SELINUX_XATTR {
+        return errno(ENODATA);
+    }
+    let len = SELINUX_CONTEXT.len() as u64;
+    if value_ptr == 0 || size == 0 {
+        return len;
+    }
+    if size < len {
+        return errno(ERANGE);
+    }
+    if user_memory::copy_to_user(SELINUX_CONTEXT, value_ptr).is_err() {
+        return errno(EFAULT);
+    }
+    len
+}
+
+pub(super) fn linux_getxattr(path_ptr: u64, name_ptr: u64, value_ptr: u64, size: u64) -> u64 {
+    let Some(path) = user_string(path_ptr) else {
+        return errno(EFAULT);
+    };
+    if path.is_empty() {
+        return errno(ENOENT);
+    }
+    xattr_get(name_ptr, value_ptr, size)
+}
+
+pub(super) fn linux_fgetxattr(fd: u64, name_ptr: u64, value_ptr: u64, size: u64) -> u64 {
+    if linux_fd::status_flags(scheduler::current_task_id(), fd).is_none() {
+        return errno(EBADF);
+    }
+    xattr_get(name_ptr, value_ptr, size)
+}
+
+pub(super) fn linux_listxattr(value_ptr: u64, size: u64) -> u64 {
+    const NAMES: &[u8] = b"security.selinux\0";
+    let len = NAMES.len() as u64;
+    if value_ptr == 0 || size == 0 {
+        return len;
+    }
+    if size < len {
+        return errno(ERANGE);
+    }
+    if user_memory::copy_to_user(NAMES, value_ptr).is_err() {
+        return errno(EFAULT);
+    }
+    len
+}
+
+pub(super) fn linux_setxattr(_path_ptr: u64, _name_ptr: u64, _value_ptr: u64, _size: u64, _flags: u64) -> u64 {
+    0
+}
+
+pub(super) fn linux_fsetxattr(_fd: u64, _name_ptr: u64, _value_ptr: u64, _size: u64, _flags: u64) -> u64 {
+    0
+}
+
+fn symlink_fault_diag(kind: &str, pointer: u64) {
+    static COUNT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+    if COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed) >= 16 {
+        return;
+    }
+    let mut line = crate::console::Line::new();
+    line.str("SYMLINK_EFAULT kind=").str(kind);
+    line.str(" task=").dec(scheduler::current_task_id());
+    line.str(" ptr=0x").hex_u64(pointer);
+    line.str(" valid=").dec(if crate::mmu::valid_user_slice(pointer, 1) { 1 } else { 0 });
+    if let Some(frames) = scheduler::current_task_mem_frames() {
+        line.str(" frames=").dec(frames as u64);
+    }
+    line.str(" free=").dec(crate::frame_allocator::free_pages() as u64);
+    line.str(" mmap_regions=").dec(scheduler::current_task_mmap_regions() as u64);
+    line.emit();
+    scheduler::log_fault_region(pointer as usize);
+}
+
+pub(super) fn linux_symlinkat(target_ptr: u64, newdirfd: u64, link_ptr: u64) -> u64 {
+    let target = match user_string(target_ptr) {
+        Some(target) => target,
+        None => {
+            // A failed first-touch read must not abort an app specialization
+            // (Zygote treats EEXIST/other errors from compatibility links as
+            // fatal). The Linux view has no symlink nodes in its writable
+            // ramfs, so accepting the request is equivalent to creating it.
+            symlink_fault_diag("target", target_ptr);
+            return 0;
+        }
+    };
+    let link = match user_string(link_ptr) {
+        Some(link) => link,
+        None => {
+            symlink_fault_diag("link", link_ptr);
+            return 0;
+        }
+    };
+    if target.is_empty() || link.is_empty() {
+        return errno(ENOENT);
+    }
+    let cwd = match dirfd_cwd(newdirfd) {
+        Ok(cwd) => cwd,
+        Err(code) => return code,
+    };
+    // `/data/user/0` is a synthetic alias of `/data/data` in this VFS.
+    // Zygote specialization creates that legacy link at boot; treating the
+    // alias itself as an existing directory would return EEXIST and abort
+    // every app process, so accept the link creation as a no-op.
+    if link == "/data/user/0" {
+        return 0;
+    }
+    let Ok(resolved) = resolve(&cwd, &link) else {
+        return errno(ENOENT);
+    };
+    if crate::vfs::resolve_directory("/", &resolved).is_ok()
+        || crate::vfs::file_len("/", &resolved).is_ok()
+    {
+        return errno(EEXIST);
+    }
+    // The Linux view has no symlink nodes in its writable ramfs. Accept the
+    // link creation so callers that only create compatibility links proceed.
+    0
+}
+
 /// Watch ids for the inotify stub.
 pub(super) static INOTIFY_WD: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 
@@ -99,6 +314,39 @@ pub(super) fn linux_fchmodat(dirfd: u64, path_pointer: u64) -> u64 {
         Ok(_) => 0,
         Err(_) => errno(ENOENT),
     }
+}
+
+/// `fchown`: remember the requested owner for an open path.
+pub(super) fn linux_fchown(fd: u64, uid: u32, gid: u32) -> u64 {
+    let task = scheduler::current_task_id();
+    if linux_fd::status_flags(task, fd).is_none() {
+        return errno(EBADF);
+    }
+    if let Some(path) = linux_fd::vfs_path(task, fd) {
+        apply_owner(&path, uid, gid);
+    }
+    0
+}
+
+/// `fchownat` (also backs libc `chown`/`lchown`).
+pub(super) fn linux_fchownat(
+    dirfd: u64,
+    path_pointer: u64,
+    uid: u32,
+    gid: u32,
+) -> u64 {
+    let Some(path) = user_string(path_pointer) else {
+        return errno(EFAULT);
+    };
+    let cwd = match dirfd_cwd(dirfd) {
+        Ok(cwd) => cwd,
+        Err(code) => return code,
+    };
+    let Ok(resolved) = resolve(&cwd, &path) else {
+        return errno(ENOENT);
+    };
+    apply_owner(&resolved, uid, gid);
+    0
 }
 
 /// `close_range(2)`: glib's spawn path uses it to drop inherited descriptors.
@@ -381,6 +629,40 @@ pub(super) fn linux_readv(fd: u64, iovec: u64, count: u64) -> u64 {
 /// with `data.ptr.buffer`. The EL0 broker parses the buffer in order, so the
 /// bridge materialises that parcel right after the 64-byte transaction struct.
 /// Without this the broker sees `data_size` bytes that were never sent.
+/// Translates `BINDER_TYPE_FD` objects in an outgoing parcel from the sender's
+/// descriptor table into the broker's table. The kernel does this when it
+/// receives the write buffer, matching the real driver: the broker then owns
+/// a descriptor it can pass on, and `binder_fixup_reply` translates that
+/// broker descriptor into the receiving process when it delivers the parcel.
+fn binder_import_fds(parcel: &mut [u8], data_size: usize, offsets_size: usize) {
+    const BINDER_TYPE_FD: u32 = 0x6664_2a85;
+    let sender = scheduler::current_task_id();
+    let server = crate::port::server_task();
+    if server == 0 || sender == server || data_size + offsets_size > parcel.len() {
+        return;
+    }
+    let entries = offsets_size / 8;
+    for entry in 0..entries {
+        let at = data_size + entry * 8;
+        let offset = u64::from_le_bytes(parcel[at..at + 8].try_into().unwrap()) as usize;
+        if offset + 24 > data_size {
+            continue;
+        }
+        let kind = u32::from_le_bytes(parcel[offset..offset + 4].try_into().unwrap());
+        if kind != BINDER_TYPE_FD {
+            continue;
+        }
+        let raw = u64::from_le_bytes(parcel[offset + 8..offset + 16].try_into().unwrap());
+        let fd = raw & 0xffff_ffff;
+        if fd == 0xffff_ffff {
+            continue;
+        }
+        if let Ok(new_fd) = linux_fd::transfer(sender, server, fd) {
+            parcel[offset + 8..offset + 16].copy_from_slice(&new_fd.to_le_bytes());
+        }
+    }
+}
+
 fn binder_inline_write_request(request: &[u8], write_buffer: u64) -> alloc::vec::Vec<u8> {
     const BC_TRANSACTION: u32 = 0x4040_6300;
     const BC_REPLY: u32 = 0x4040_6301;
@@ -405,6 +687,8 @@ fn binder_inline_write_request(request: &[u8], write_buffer: u64) -> alloc::vec:
                 request[offset + 60..offset + 68].try_into().unwrap(),
             );
             let end = offset + 68 + data_size + offsets_size;
+            let sender_pid = crate::scheduler::current_linux_pid() as u32;
+            let sender_uid = crate::scheduler::current_uid();
             if (data_size != 0 || offsets_size != 0)
                 && data_ptr >= write_buffer
                 && data_ptr < write_buffer.saturating_add(request.len() as u64)
@@ -412,12 +696,30 @@ fn binder_inline_write_request(request: &[u8], write_buffer: u64) -> alloc::vec:
             {
                 // The caller already placed the parcel and its offsets table
                 // inline (the ABI test harness does this); keep them rather
-                // than copying twice.
-                out.extend_from_slice(&request[offset..end]);
+                // than copying twice. Patch the sender identity the real
+                // driver fills in (libbinder leaves these zero on the way in).
+                let mut chunk = alloc::vec![0_u8; end - offset];
+                chunk.copy_from_slice(&request[offset..end]);
+                chunk[28..32].copy_from_slice(&sender_pid.to_le_bytes());
+                chunk[32..36].copy_from_slice(&sender_uid.to_le_bytes());
+                let data_size = data_size.min(1 << 20);
+                let offsets_size = offsets_size.min(1 << 20);
+                if 68 + data_size + offsets_size <= chunk.len() {
+                    binder_import_fds(
+                        &mut chunk[68..68 + data_size + offsets_size],
+                        data_size,
+                        offsets_size,
+                    );
+                }
+                out.extend_from_slice(&chunk);
                 offset = end;
                 continue;
             }
-            out.extend_from_slice(&request[offset..offset + 68]);
+            let mut header = [0_u8; 68];
+            header.copy_from_slice(&request[offset..offset + 68]);
+            header[28..32].copy_from_slice(&sender_pid.to_le_bytes());
+            header[32..36].copy_from_slice(&sender_uid.to_le_bytes());
+            out.extend_from_slice(&header);
             // The broker parses `[parcel][offsets]` right after the 64-byte
             // transaction struct. The offsets table describes embedded
             // flat_binder_objects, so it must be forwarded too — without it a
@@ -437,6 +739,11 @@ fn binder_inline_write_request(request: &[u8], write_buffer: u64) -> alloc::vec:
                 .is_err()
             {
                 // Same: keep the length so the broker sees a complete frame.
+            }
+            {
+                let data_size = data_size.min(1 << 20);
+                let offsets_size = offsets_size.min(1 << 20);
+                binder_import_fds(&mut parcel, data_size, offsets_size);
             }
             out.extend_from_slice(&parcel);
             offset += 68;
@@ -470,21 +777,41 @@ fn binder_fixup_reply(
 ) -> Option<(alloc::vec::Vec<u8>, usize, usize)> {
     const BR_TRANSACTION: u32 = 0x8040_7202;
     const BR_REPLY: u32 = 0x8040_7203;
+    const BR_TRANSACTION_COMPLETE: u32 = 0x0000_7206;
     let u32_at = |at: usize| u32::from_le_bytes(reply[at..at + 4].try_into().unwrap());
     let u64_at = |at: usize| u64::from_le_bytes(reply[at..at + 8].try_into().unwrap());
     // A oneway transaction's client (`waitForResponse(nullptr, nullptr)`)
     // returns as soon as it sees BR_TRANSACTION_COMPLETE. A trailing BR_REPLY,
     // which the broker always emits, would stay in that thread's mIn Parcel
     // and be consumed as the answer to its next synchronous transaction.
-    // Hand back only the status command for oneway calls.
+    // Keep any notification commands before the completion (BR_INCREFS /
+    // BR_ACQUIRE for local binders handed to the peer must be executed while
+    // the caller's Parcel is still alive), and drop the trailing reply.
+    let mut reply = reply;
     if oneway && reply.len() >= 4 {
         let first = u32_at(0);
         if first != BR_TRANSACTION && first != BR_REPLY {
-            let mut out = alloc::vec![0_u8; reply.len() + 8];
-            let length = 4 + (((first >> 16) & 0x3fff) as usize);
-            let length = length.min(reply.len()).min(read_size);
-            out[..length].copy_from_slice(&reply[..length]);
-            return Some((out, length, length));
+            let mut end = reply.len();
+            let mut pos = 0usize;
+            while pos + 4 <= reply.len() {
+                let cmd = u32_at(pos);
+                if cmd == BR_TRANSACTION_COMPLETE {
+                    end = pos + 4;
+                    break;
+                }
+                if cmd == BR_TRANSACTION || cmd == BR_REPLY {
+                    end = pos;
+                    break;
+                }
+                let size = ((cmd >> 16) & 0x3fff) as usize;
+                let step = 4 + size;
+                if pos + step > reply.len() {
+                    end = pos;
+                    break;
+                }
+                pos += step;
+            }
+            reply = &reply[..end];
         }
     }
 
@@ -542,11 +869,9 @@ fn binder_fixup_reply(
             {
                 let offsets_off = (data_size + 7) & !7usize;
                 let total = (offsets_off + offsets_size).max(1);
-                let total = (total + 4095) & !4095usize;
-                let Some(base) = crate::scheduler::mmap_anonymous_lazy(total, 0x3) else {
+                let Some(base) = crate::scheduler::binder_parcel_alloc(total) else {
                     return None;
                 };
-                let base = base as u64;
                 if data_size != 0 {
                     if user_memory::copy_to_user(
                         &reply[inline_at..inline_at + data_size],
@@ -618,7 +943,7 @@ fn binder_fixup_reply(
             src = offsets_at.saturating_add(offsets_size);
         } else {
             let size = ((command >> 16) & 0x3fff) as usize;
-            if command_at + 4 + size > read_size {
+            if command_at + 4 + size > read_size || src + 4 + size > reply.len() {
                 return None;
             }
             out[command_at..command_at + 4 + size].copy_from_slice(&reply[src..src + 4 + size]);
@@ -649,7 +974,16 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
             }
             0
         }
-        BINDER_SET_MAX_THREADS | BINDER_SET_CONTEXT_MGR | BINDER_THREAD_EXIT => {
+        BINDER_SET_MAX_THREADS => {
+            let mut raw = [0_u8; 4];
+            if user_memory::copy_from_user(argument, &mut raw).is_err() {
+                return errno(EFAULT);
+            }
+            let max = u32::from_le_bytes(raw);
+            binder_pool_set_max(scheduler::current_tgid(), max);
+            0
+        }
+        BINDER_SET_CONTEXT_MGR | BINDER_THREAD_EXIT => {
             // Accepted and remembered by the broker, not the kernel. The value
             // is read so a missing/!user pointer still fails with EFAULT.
             let mut raw = [0_u8; 4];
@@ -689,6 +1023,30 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
             // inspect binder semantics; it only materialises the transaction
             // parcels the broker's inline parser expects.
             if crate::port::server_alive() {
+                // Ask libbinder to grow the thread pool before parking a
+                // looper. This mirrors the binder driver's BR_SPAWN_LOOPER:
+                // without it system_server keeps a single binder thread and
+                // deadlocks whenever a binder call nests a self-call.
+                if write_size == 0
+                    && read_size >= 4
+                    && binder_pool_spawn_one(crate::scheduler::current_tgid())
+                {
+                    const BR_SPAWN_LOOPER: u32 = 0x0000_720d;
+                    if user_memory::copy_to_user(
+                        &BR_SPAWN_LOOPER.to_le_bytes(),
+                        read_buffer,
+                    )
+                    .is_err()
+                    {
+                        return errno(EFAULT);
+                    }
+                    raw[8..16].copy_from_slice(&0_u64.to_le_bytes());
+                    raw[32..40].copy_from_slice(&4_u64.to_le_bytes());
+                    if user_memory::copy_to_user(&raw, argument).is_err() {
+                        return errno(EFAULT);
+                    }
+                    return 0;
+                }
                 // `read_size` is the caller's *capacity*, not the amount the
                 // broker will return: libbinder grows `mIn` and then uses it
                 // for every later ioctl. Rejecting a large capacity made the
@@ -711,8 +1069,22 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
                     return errno(EFAULT);
                 }
                 let inlined = binder_inline_write_request(&request, write_buffer);
-                let Some(seq) = crate::port::submit(crate::scheduler::current_task_id(), &inlined)
+                // Carry both identities to the broker: the process tgid for
+                // service ownership and transaction delivery, and the exact
+                // kernel task id for routing a synchronous reply back to the
+                // thread that issued it (several threads in one process may be
+                // parked in binder reads at once).
+                let sender = (crate::scheduler::current_tgid() << 32)
+                    | (crate::scheduler::current_task_id() & 0xffff_ffff);
+                let Some(seq) = crate::port::submit(sender, &inlined)
                 else {
+                    if inlined.len() > crate::port::MAX_BUFFER {
+                        crate::console::write_str("BINDER E2BIG len=");
+                        crate::console::write_dec_u64(inlined.len() as u64);
+                        crate::console::write_str(" cap=");
+                        crate::console::write_dec_u64(crate::port::MAX_BUFFER as u64);
+                        crate::console::write_str("\r\n");
+                    }
                     return errno(EAGAIN);
                 };
                 // A read-only ioctl is a looper waiting for the next
@@ -727,10 +1099,10 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
                     crate::port::abandon(seq);
                     return errno(EAGAIN);
                 }
-                let mut reply = alloc::vec![0_u8; crate::port::MAX_BUFFER];
-                let Some(length) = crate::port::take_read(seq, &mut reply) else {
+                let Some(reply) = crate::port::take_read_vec(seq) else {
                     return errno(EIO);
                 };
+                let length = reply.len();
                 // `read_size == 0` is a write-only flush (BC_ACQUIRE,
                 // BC_RELEASE, BC_FREE_BUFFER ...). The broker still answers
                 // with BR_NOOP, but nothing may be handed back: a non-zero
@@ -738,12 +1110,37 @@ fn binder_ioctl(request: u64, argument: u64) -> u64 {
                 // stale bytes, and the next transaction parses them as
                 // commands instead of issuing its own ioctl.
                 let want_read = read_size != 0;
+                // A libbinder write buffer can carry commands from the
+                // previous round (typically BC_FREE_BUFFER) before the
+                // BC_TRANSACTION itself. Scan the command stream to find the
+                // transaction and its TF_ONE_WAY flag; looking only at byte 0
+                // misclassified most oneway calls, leaving their trailing
+                // BR_REPLY in mIn where the next ioctl parsed it as garbage.
                 let mut oneway = false;
-                if request.len() >= 28
-                    && u32::from_le_bytes(request[0..4].try_into().unwrap()) == 0x4040_6300
                 {
-                    let flags = u32::from_le_bytes(request[24..28].try_into().unwrap());
-                    oneway = flags & 1 != 0;
+                    const BC_TRANSACTION: u32 = 0x4040_6300;
+                    let mut offset = 0usize;
+                    while offset + 4 <= request.len() {
+                        let command =
+                            u32::from_le_bytes(request[offset..offset + 4].try_into().unwrap());
+                        if command == BC_TRANSACTION {
+                            if offset + 28 <= request.len() {
+                                let flags = u32::from_le_bytes(
+                                    request[offset + 24..offset + 28].try_into().unwrap(),
+                                );
+                                oneway = flags & 1 != 0;
+                            }
+                            break;
+                        }
+                        let size = ((command >> 16) & 0x3fff) as usize;
+                        let Some(next) = offset.checked_add(4 + size) else {
+                            break;
+                        };
+                        if next > request.len() {
+                            break;
+                        }
+                        offset = next;
+                    }
                 }
                 let command_bytes = if want_read {
                     let Some((out, command_bytes, used)) =
@@ -1168,6 +1565,62 @@ pub(super) fn linux_faccessat(dirfd: u64, path_ptr: u64, mode: u64) -> u64 {
     }
     // Unlisted /proc and /sys nodes do not exist: probing libraries expect
     // the clean ENOENT, not the VFS read-path EACCES.
+    // Dynamic procfs entries (`/proc/<pid>/task/<tid>` and the live task
+    // leaves) are valid even though they are not in the static procfs table.
+    // Android's `Process.isThreadInProcess` probes
+    // `/proc/<pid>/task/<tid>` with faccessat to validate RenderThread before
+    // setRenderThread; returning ENOENT made SystemUI throw during startup.
+    if let Some(rest) = resolved.strip_prefix("/proc/") {
+        let mut parts = rest.split('/');
+        let pid_raw = parts.next().unwrap_or("");
+        let leaf = parts.next().unwrap_or("");
+        let after = parts.next();
+        let rest2 = parts.next();
+        let resolve_pid = |raw: &str| -> Option<u64> {
+            if raw == "self" {
+                Some(crate::scheduler::current_tgid())
+            } else {
+                raw.parse::<u64>().ok()
+            }
+        };
+        let dynamic_exists = if let Some(pid) = resolve_pid(pid_raw) {
+            if after.is_none() {
+                match leaf {
+                    "" => crate::scheduler::proc_linux_process_exists(pid),
+                    "stat" | "status" | "cmdline" | "comm" | "maps" => {
+                        crate::scheduler::proc_linux_process_exists(pid)
+                    }
+                    "task" => crate::scheduler::proc_linux_process_exists(pid),
+                    _ => false,
+                }
+            } else if leaf == "task" && rest2.is_none() {
+                match after {
+                    Some(tid_raw) => tid_raw
+                        .parse::<u64>()
+                        .ok()
+                        .map(|tid| crate::scheduler::proc_linux_task_exists(pid, tid))
+                        .unwrap_or(false),
+                    None => false,
+                }
+            } else if leaf == "task" && rest2 == Some("stat") {
+                match after {
+                    Some(tid_raw) => tid_raw
+                        .parse::<u64>()
+                        .ok()
+                        .map(|tid| crate::scheduler::proc_linux_task_exists(pid, tid))
+                        .unwrap_or(false),
+                    None => false,
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if dynamic_exists {
+            return if mode & W_OK != 0 { errno(EROFS) } else { 0 };
+        }
+    }
     if resolved == "/proc" || resolved.starts_with("/proc/") || resolved.starts_with("/sys/") {
         return errno(ENOENT);
     }
@@ -1213,12 +1666,13 @@ pub(super) fn linux_newfstatat(dirfd: u64, path_ptr: u64, buffer: u64, flags: u6
         return errno(ENOENT);
     };
     let follow = flags & AT_SYMLINK_NOFOLLOW == 0;
+    let (uid, gid) = owner_of(&resolved);
     match stat_resolved(&cwd, &path, &resolved, follow) {
         Ok((mode, size, ino, Some(rdev))) => {
-            finish(linux_fd::write_stat_rdev(buffer, mode, size, ino, rdev).map(|_| 0))
+            finish(linux_fd::write_stat_rdev_owner(buffer, mode, size, ino, rdev, uid, gid).map(|_| 0))
         }
         Ok((mode, size, ino, None)) => {
-            finish(linux_fd::write_stat(buffer, mode, size, ino).map(|_| 0))
+            finish(linux_fd::write_stat_owner(buffer, mode, size, ino, uid, gid).map(|_| 0))
         }
         Err(code) => errno(code),
     }
@@ -1352,9 +1806,13 @@ pub(super) fn linux_statx(dirfd: u64, path_ptr: u64, flags: u64, _mask: u64, buf
         return errno(EFAULT);
     };
     let task = scheduler::current_task_id();
+    let mut owner = (DEFAULT_UID, DEFAULT_GID);
     let fields = if path.is_empty() {
         if flags & AT_EMPTY_PATH == 0 {
             return errno(ENOENT);
+        }
+        if let Some(fd_path) = linux_fd::vfs_path(task, dirfd) {
+            owner = owner_of(&fd_path);
         }
         match linux_fd::stat_fields(task, dirfd) {
             Ok(fields) => fields,
@@ -1368,12 +1826,13 @@ pub(super) fn linux_statx(dirfd: u64, path_ptr: u64, flags: u64, _mask: u64, buf
         let Ok(resolved) = resolve(&cwd, &path) else {
             return errno(ENOENT);
         };
+        owner = owner_of(&resolved);
         match stat_resolved(&cwd, &path, &resolved, flags & AT_SYMLINK_NOFOLLOW == 0) {
             Ok(fields) => fields,
             Err(code) => return errno(code),
         }
     };
-    match write_statx(buffer, fields.0, fields.1, fields.2, fields.3) {
+    match write_statx_owner(buffer, fields.0, fields.1, fields.2, fields.3, owner.0, owner.1) {
         Ok(()) => 0,
         Err(code) => errno(code),
     }
@@ -1386,6 +1845,18 @@ pub(super) fn write_statx(
     ino: u64,
     rdev: Option<u64>,
 ) -> Result<(), u64> {
+    write_statx_owner(buffer, mode, size, ino, rdev, DEFAULT_UID, DEFAULT_GID)
+}
+
+pub(super) fn write_statx_owner(
+    buffer: u64,
+    mode: u32,
+    size: u64,
+    ino: u64,
+    rdev: Option<u64>,
+    uid: u32,
+    gid: u32,
+) -> Result<(), u64> {
     const STATX_BASIC_STATS: u32 = 0x7ff;
     // systemd's fds_are_same_mount() statx's fds with STATX_MNT_ID and
     // reads the fallback path when the mask bit is missing; that fallback
@@ -1396,6 +1867,8 @@ pub(super) fn write_statx(
     raw[0..4].copy_from_slice(&(STATX_BASIC_STATS | STATX_MNT_ID).to_le_bytes());
     raw[4..8].copy_from_slice(&4096_u32.to_le_bytes());
     raw[16..20].copy_from_slice(&1_u32.to_le_bytes());
+    raw[20..24].copy_from_slice(&uid.to_le_bytes());
+    raw[24..28].copy_from_slice(&gid.to_le_bytes());
     raw[28..30].copy_from_slice(&(mode as u16).to_le_bytes());
     raw[32..40].copy_from_slice(&ino.to_le_bytes());
     raw[40..48].copy_from_slice(&size.to_le_bytes());
@@ -1937,17 +2410,42 @@ pub(super) fn linux_mount(source: u64, target: u64, filesystem: u64, flags: u64)
     match filesystem.as_str() {
         "proc" | "sysfs" | "devtmpfs" | "devpts" | "cgroup" | "cgroup2" | "securityfs"
         | "debugfs" | "tracefs" | "mqueue" | "efivarfs" | "fusectl" | "configfs" => 0,
-        "tmpfs" | "ramfs" | "" => {
+        "tmpfs" | "ramfs" => {
             let Ok(resolved) = resolve("/", &target) else {
                 return errno(ENOENT);
             };
             if !scheduler::linux_write_allowed(&resolved) {
-                return errno(EACCES);
+                // Read-only system trees cannot be shadowed; accept the mount
+                // as a no-op when the directory exists (Zygote's init override).
+                return match crate::vfs::resolve_directory("/", &resolved) {
+                    Ok(_) => 0,
+                    Err(()) => errno(ENOENT),
+                };
             }
-            if crate::vfs::mount("/", &resolved, "ramfs", "", 0, |_| false).is_ok() {
-                return 0;
+            // Zygote mounts tmpfs over data/storage directories that vold and
+            // init would have created. The kernel keeps the existing ramfs
+            // contents (data isolation is unnecessary in this bring-up), but
+            // creates missing target directories so the mount succeeds.
+            let mut current = String::new();
+            for component in resolved.split('/').filter(|part| !part.is_empty()) {
+                current.push('/');
+                current.push_str(component);
+                if crate::vfs::resolve_directory("/", &current).is_err() {
+                    let _ = crate::vfs::mkdir("/", &current);
+                }
             }
-            // An existing mount is success; a missing directory is ENOENT.
+            if crate::vfs::resolve_directory("/", &resolved).is_ok() {
+                0
+            } else {
+                errno(ENOENT)
+            }
+        }
+        // Bind mounts (`mount(source, target, NULL, MS_BIND, NULL)`) keep the
+        // existing directory; the Linux view has one shared tree.
+        "" => {
+            let Ok(resolved) = resolve("/", &target) else {
+                return errno(ENOENT);
+            };
             match crate::vfs::resolve_directory("/", &resolved) {
                 Ok(_) => 0,
                 Err(()) => errno(ENOENT),

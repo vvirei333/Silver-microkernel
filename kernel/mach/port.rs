@@ -19,9 +19,51 @@
 //! read waits for a transaction), so `take_write` marks a slot as taken and
 //! never hands it out twice.
 
+use alloc::vec::Vec;
 use crate::mutex::Mutex;
 
-pub const MAX_BUFFER: usize = 4096;
+/// Process ids (tgids) retired by the scheduler, drained by the EL0 binder
+/// broker via `SYS_PORT_DEATH`. Binder death notifications are delivered from
+/// this queue when the owner of a registered binder object exits.
+static DEAD_PROCESSES: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+const MAX_DEAD_PROCESSES: usize = 128;
+
+pub fn notify_process_death(tgid: u64) {
+    if tgid == 0 {
+        return;
+    }
+    let mut dead = DEAD_PROCESSES.lock();
+    if dead.len() >= MAX_DEAD_PROCESSES {
+        dead.remove(0);
+    }
+    dead.push(tgid);
+}
+
+pub fn take_process_death() -> Option<u64> {
+    let mut dead = DEAD_PROCESSES.lock();
+    if dead.is_empty() {
+        None
+    } else {
+        Some(dead.remove(0))
+    }
+}
+
+/// Drops every pending port request submitted by a retired task, freeing its
+/// slot after a process dies while parked in a read ioctl.
+pub fn drop_task(task_id: u64) {
+    let mut port = PORT.lock();
+    for slot in port.slots.iter_mut() {
+        if slot.seq != 0 && (slot.sender & 0xffff_ffff) == task_id {
+            slot.clear();
+        }
+    }
+}
+
+/// Binder transactions can legitimately carry large replies (PermissionController's
+/// package query returned ~189 KiB). Slot storage is allocated per in-flight
+/// request instead of a fixed static array. The broker's native ELF image must
+/// fit Silver's 8 MiB user-image window, so the shared cap is 320 KiB for now.
+pub const MAX_BUFFER: usize = 320 * 1024;
 /// In-flight requests. Enough for the binder looper threads plus a burst of
 /// clients; a full queue fails the ioctl instead of overwriting a live buffer.
 const SLOTS: usize = 64;
@@ -33,42 +75,61 @@ const REQUEST: u8 = 1;
 const TAKEN: u8 = 2;
 const DONE: u8 = 3;
 
-#[derive(Copy, Clone)]
 struct Slot {
     seq: u64,
     /// Task that submitted the request. Binder delivery keys a looper read by
     /// this id.
     sender: u64,
     state: u8,
-    write_len: usize,
-    read_len: usize,
-    write: [u8; MAX_BUFFER],
-    read: [u8; MAX_BUFFER],
+    write: Vec<u8>,
+    read: Vec<u8>,
 }
 
-const EMPTY_SLOT: Slot = Slot {
-    seq: 0,
-    sender: 0,
-    state: FREE,
-    write_len: 0,
-    read_len: 0,
-    write: [0; MAX_BUFFER],
-    read: [0; MAX_BUFFER],
-};
+impl Slot {
+    fn new() -> Self {
+        Self {
+            seq: 0,
+            sender: 0,
+            state: FREE,
+            write: Vec::new(),
+            read: Vec::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.seq = 0;
+        self.sender = 0;
+        self.state = FREE;
+        self.write.clear();
+        self.read.clear();
+    }
+}
 
 struct Port {
     server: u64,
     next_seq: u64,
-    slots: [Slot; SLOTS],
+    slots: Vec<Slot>,
 }
 
-const EMPTY: Port = Port {
-    server: 0,
-    next_seq: 0,
-    slots: [EMPTY_SLOT; SLOTS],
-};
+impl Port {
+    const fn new() -> Self {
+        Self {
+            server: 0,
+            next_seq: 0,
+            slots: Vec::new(),
+        }
+    }
 
-static PORT: Mutex<Port> = Mutex::new(EMPTY);
+    fn ensure_slots(&mut self) {
+        if self.slots.is_empty() {
+            for _ in 0..SLOTS {
+                self.slots.push(Slot::new());
+            }
+        }
+    }
+}
+
+static PORT: Mutex<Port> = Mutex::new(Port::new());
 
 /// Registers the calling task as the single device server. A live server wins;
 /// a dead one is replaced so a restart can recover.
@@ -80,9 +141,7 @@ pub fn attach() -> bool {
     }
     port.server = task;
     port.next_seq = 0;
-    for slot in &mut port.slots {
-        *slot = EMPTY_SLOT;
-    }
+    port.slots.clear();
     true
 }
 
@@ -106,15 +165,16 @@ pub fn submit(sender: u64, bytes: &[u8]) -> Option<u64> {
     if port.server == 0 || !crate::scheduler::task_alive(port.server) {
         return None;
     }
+    port.ensure_slots();
     let Some(index) = port.slots.iter().position(|slot| slot.state == FREE) else {
         return None;
     };
     port.next_seq = port.next_seq.wrapping_add(1).max(1);
     let seq = port.next_seq;
     let slot = &mut port.slots[index];
-    slot.write[..bytes.len()].copy_from_slice(bytes);
-    slot.write_len = bytes.len();
-    slot.read_len = 0;
+    slot.write.clear();
+    slot.write.extend_from_slice(bytes);
+    slot.read.clear();
     slot.seq = seq;
     slot.sender = sender;
     slot.state = REQUEST;
@@ -127,7 +187,7 @@ pub fn take_write(out: &mut [u8]) -> Option<(u64, u64, usize)> {
     let mut port = PORT.lock();
     let mut chosen: Option<usize> = None;
     for (index, slot) in port.slots.iter().enumerate() {
-        if slot.state != REQUEST || slot.write_len > out.len() {
+        if slot.state != REQUEST || slot.write.len() > out.len() {
             continue;
         }
         match chosen {
@@ -138,9 +198,35 @@ pub fn take_write(out: &mut [u8]) -> Option<(u64, u64, usize)> {
     }
     let index = chosen?;
     let slot = &mut port.slots[index];
-    out[..slot.write_len].copy_from_slice(&slot.write[..slot.write_len]);
+    let write_len = slot.write.len();
+    out[..write_len].copy_from_slice(&slot.write[..write_len]);
     slot.state = TAKEN;
-    Some((slot.seq, slot.sender, slot.write_len))
+    Some((slot.seq, slot.sender, write_len))
+}
+
+/// Like [`take_write`], but allocates only the exact request size. The
+/// binder fetch syscall runs even when the queue is idle; asking for a 1 MiB
+/// scratch Vec on every poll would churn the kernel heap continuously.
+pub fn take_write_vec(out: &mut Vec<u8>) -> Option<(u64, u64, usize)> {
+    let mut port = PORT.lock();
+    let mut chosen: Option<usize> = None;
+    for (index, slot) in port.slots.iter().enumerate() {
+        if slot.state != REQUEST {
+            continue;
+        }
+        match chosen {
+            None => chosen = Some(index),
+            Some(best) if slot.seq < port.slots[best].seq => chosen = Some(index),
+            _ => {}
+        }
+    }
+    let index = chosen?;
+    let slot = &mut port.slots[index];
+    let len = slot.write.len();
+    out.clear();
+    out.extend_from_slice(&slot.write[..len]);
+    slot.state = TAKEN;
+    Some((slot.seq, slot.sender, len))
 }
 
 /// Server side: publishes the reply for `seq`.
@@ -156,8 +242,8 @@ pub fn complete(seq: u64, bytes: &[u8]) -> bool {
     else {
         return false;
     };
-    slot.read[..bytes.len()].copy_from_slice(bytes);
-    slot.read_len = bytes.len();
+    slot.read.clear();
+    slot.read.extend_from_slice(bytes);
     slot.state = DONE;
     true
 }
@@ -218,7 +304,7 @@ pub fn abandon(seq: u64) -> bool {
     else {
         return false;
     };
-    *slot = EMPTY_SLOT;
+    slot.clear();
     true
 }
 
@@ -230,11 +316,27 @@ pub fn take_read(seq: u64, out: &mut [u8]) -> Option<usize> {
         .slots
         .iter_mut()
         .find(|slot| slot.seq == seq && slot.state == DONE)?;
-    let len = slot.read_len;
+    let len = slot.read.len();
     if len > out.len() {
         return None;
     }
     out[..len].copy_from_slice(&slot.read[..len]);
-    *slot = EMPTY_SLOT;
+    slot.clear();
     Some(len)
+}
+
+/// Like [`take_read`] but allocates exactly the completed reply size, so a
+/// large port buffer does not force every binder ioctl to pin a 64 KiB kernel
+/// heap allocation while dozens of threads are blocked.
+pub fn take_read_vec(seq: u64) -> Option<alloc::vec::Vec<u8>> {
+    let mut port = PORT.lock();
+    let slot = port
+        .slots
+        .iter_mut()
+        .find(|slot| slot.seq == seq && slot.state == DONE)?;
+    let len = slot.read.len();
+    let mut out = alloc::vec![0_u8; len];
+    out.copy_from_slice(&slot.read[..len]);
+    slot.clear();
+    Some(out)
 }

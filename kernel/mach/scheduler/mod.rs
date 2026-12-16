@@ -762,7 +762,7 @@ fn finish_init(first_id: u64) {
     SCHEDULER_READY.store(true, Ordering::Release);
 }
 
-fn current_task_mmap_regions() -> usize {
+pub(crate) fn current_task_mmap_regions() -> usize {
     current_task_mut()
         .map(|task| task.mmap_regions.len())
         .unwrap_or(0)
@@ -1382,6 +1382,179 @@ pub fn proc_maps_text() -> alloc::string::String {
     out
 }
 
+/// `/proc/<pid>/stat` for an arbitrary Linux task in the live table.
+/// Android's ActivityManager checks process liveness by reading field 3
+/// (state) here and then the Uid from `/proc/<pid>/status`; serving only
+/// `/proc/self` made system_server believe every other process had died.
+#[cfg(feature = "linux-abi")]
+pub fn proc_linux_stat_text(id: u64) -> Option<alloc::string::String> {
+    use core::fmt::Write;
+    let manager = scheduler_manager()?;
+    let task = manager.tasks.iter().find(|task| {
+        task.id == id
+            && matches!(task.personality, Personality::Linux)
+            && !matches!(task.state, TaskState::Dead)
+    })?;
+    let state = match task.state {
+        TaskState::Ready | TaskState::Running => 'R',
+        TaskState::Sleeping(_) => 'S',
+        TaskState::Blocked | TaskState::BlockedUntil(_) => 'D',
+        TaskState::Stopped => 'T',
+        TaskState::Frozen => 'T',
+        TaskState::Zombie => 'Z',
+        TaskState::Dead => 'X',
+    };
+    let mut name = [0u8; 16];
+    let n = (task.name_len as usize).min(16);
+    name[..n].copy_from_slice(&task.name[..n]);
+    let comm = core::str::from_utf8(&name[..n]).unwrap_or("app");
+    let ppid = task
+        .ppid
+        .and_then(|parent| manager.tasks.iter().find(|entry| entry.id == parent))
+        .map(|parent| parent.tgid)
+        .unwrap_or(0);
+    let threads = manager
+        .tasks
+        .iter()
+        .filter(|entry| entry.tgid == task.tgid && entry.state != TaskState::Dead)
+        .count()
+        .max(1);
+    let stack_top = crate::mmu::USER_STACK_VA + crate::mmu::USER_STACK_SIZE;
+    let mut out = alloc::string::String::new();
+    // Fields through exit_code (52). ART's GetTaskStats indexes field 39
+    // (processor) after splitting the post-comm tail, so stopping at
+    // startstack (28) walked off the split vector and crashed while dumping
+    // a thread during system_server abort handling.
+    let _ = write!(
+        out,
+        "{} ({}) {} {} 0 0 0 0 0 0 0 0 0 0 0 0 0 20 0 {} 0 0 0 0 0 0 0 {} 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0",
+        task.id, comm, state, ppid, threads, stack_top,
+    );
+    Some(out)
+}
+
+/// Whether a live Linux task belongs to the given thread group.
+#[cfg(feature = "linux-abi")]
+pub fn proc_linux_task_exists(tgid: u64, tid: u64) -> bool {
+    scheduler_manager()
+        .map(|manager| {
+            manager.tasks.iter().any(|task| {
+                task.id == tid
+                    && task.tgid == tgid
+                    && matches!(task.personality, Personality::Linux)
+                    && !matches!(task.state, TaskState::Dead | TaskState::Zombie)
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// Whether a live Linux thread group exists with this pid.
+#[cfg(feature = "linux-abi")]
+pub fn proc_linux_process_exists(id: u64) -> bool {
+    scheduler_manager()
+        .map(|manager| {
+            manager.tasks.iter().any(|task| {
+                task.id == id
+                    && matches!(task.personality, Personality::Linux)
+                    && !matches!(task.state, TaskState::Dead | TaskState::Zombie)
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// `/proc/<tgid>/task/<tid>/stat` for a specific thread.
+#[cfg(feature = "linux-abi")]
+pub fn proc_linux_task_stat_text(tgid: u64, tid: u64) -> Option<alloc::string::String> {
+    let manager = scheduler_manager()?;
+    let ok = manager.tasks.iter().any(|task| {
+        task.id == tid
+            && task.tgid == tgid
+            && matches!(task.personality, Personality::Linux)
+            && !matches!(task.state, TaskState::Dead)
+    });
+    if !ok {
+        return None;
+    }
+    proc_linux_stat_text(tid)
+}
+
+/// `/proc/<pid>/status` for an arbitrary Linux task. `Process.getUidForPid`
+/// parses the Uid line from this file to validate process identity.
+#[cfg(feature = "linux-abi")]
+pub fn proc_linux_status_text(id: u64) -> Option<alloc::string::String> {
+    use core::fmt::Write;
+    let manager = scheduler_manager()?;
+    let task = manager.tasks.iter().find(|task| {
+        task.id == id
+            && matches!(task.personality, Personality::Linux)
+            && !matches!(task.state, TaskState::Dead)
+    })?;
+    let state = match task.state {
+        TaskState::Ready | TaskState::Running => "R (running)",
+        TaskState::Sleeping(_) => "S (sleeping)",
+        TaskState::Blocked | TaskState::BlockedUntil(_) => "D (disk sleep)",
+        TaskState::Stopped => "T (stopped)",
+        TaskState::Frozen => "T (frozen)",
+        TaskState::Zombie => "Z (zombie)",
+        TaskState::Dead => "X (dead)",
+    };
+    let mut name = [0u8; 16];
+    let n = (task.name_len as usize).min(16);
+    name[..n].copy_from_slice(&task.name[..n]);
+    let comm = core::str::from_utf8(&name[..n]).unwrap_or("app");
+    let ppid = task
+        .ppid
+        .and_then(|parent| manager.tasks.iter().find(|entry| entry.id == parent))
+        .map(|parent| parent.tgid)
+        .unwrap_or(0);
+    let threads = manager
+        .tasks
+        .iter()
+        .filter(|entry| entry.tgid == task.tgid && entry.state != TaskState::Dead)
+        .count()
+        .max(1);
+    let mut out = alloc::string::String::new();
+    let uid = task.uid;
+    let gid = task.gid;
+    let _ = write!(
+        out,
+        "Name:\t{}\nUmask:\t0022\nState:\t{}\nTgid:\t{}\nPid:\t{}\nPPid:\t{}\nUid:\t{}\t{}\t{}\t{}\nGid:\t{}\t{}\t{}\t{}\nThreads:\t{}\n",
+        comm, state, task.tgid, task.id, ppid, uid, uid, uid, uid, gid, gid, gid, gid, threads,
+    );
+    Some(out)
+}
+
+/// `/proc/<pid>/cmdline` and `/proc/<pid>/comm` from the recorded argv/name.
+#[cfg(feature = "linux-abi")]
+pub fn proc_linux_cmdline_text(id: u64) -> Option<alloc::string::String> {
+    let manager = scheduler_manager()?;
+    let task = manager.tasks.iter().find(|task| {
+        task.id == id
+            && matches!(task.personality, Personality::Linux)
+            && !matches!(task.state, TaskState::Dead)
+    })?;
+    let mut out = alloc::vec::Vec::new();
+    for arg in &task.argv {
+        out.extend_from_slice(arg);
+        out.push(0);
+    }
+    String::from_utf8(out).ok()
+}
+
+#[cfg(feature = "linux-abi")]
+pub fn proc_linux_comm_text(id: u64) -> Option<alloc::string::String> {
+    let manager = scheduler_manager()?;
+    let task = manager.tasks.iter().find(|task| {
+        task.id == id
+            && matches!(task.personality, Personality::Linux)
+            && !matches!(task.state, TaskState::Dead)
+    })?;
+    let n = (task.name_len as usize).min(16);
+    let mut out = String::from_utf8(task.name[..n].to_vec()).ok()?;
+    out.push('\n');
+    Some(out)
+}
+
 /// Number of live tasks in a thread group, including its leader. ART's
 /// `Runtime::PreZygoteFork` polls `/proc/<tgid>/task/<tid>/stat` until this
 /// drops to one before it forks.
@@ -1403,6 +1576,32 @@ pub fn current_tgid() -> u64 {
         .and_then(|manager| manager.tasks.get(smp::current_index()))
         .map(|task| task.tgid)
         .unwrap_or(0)
+}
+
+pub fn current_uid() -> u32 {
+    scheduler_manager()
+        .and_then(|manager| manager.tasks.get(smp::current_index()))
+        .map(|task| task.uid)
+        .unwrap_or(1000)
+}
+
+pub fn current_gid() -> u32 {
+    scheduler_manager()
+        .and_then(|manager| manager.tasks.get(smp::current_index()))
+        .map(|task| task.gid)
+        .unwrap_or(1000)
+}
+
+pub fn set_current_uid(uid: u32) {
+    if let Some(task) = current_task_mut() {
+        task.uid = uid;
+    }
+}
+
+pub fn set_current_gid(gid: u32) {
+    if let Some(task) = current_task_mut() {
+        task.gid = gid;
+    }
 }
 
 /// Thread-group leader for `task`: itself for a process, the leader's id for a
@@ -1816,11 +2015,15 @@ pub fn clear_current_user_frame() {
 /// in a syscall, which is exactly when this is called.
 pub fn debug_task_frame(id: u64) -> bool {
     let mut frame = 0_u64;
+    let mut ttbr0 = 0_usize;
+    let mut tgid = 0_u64;
     let mut name = [0_u8; 16];
     let mut name_len = 0_usize;
     if let Some(manager) = scheduler_manager() {
         if let Some(task) = manager.tasks.iter().find(|task| task.id == id) {
             frame = task.user_frame;
+            ttbr0 = task.ttbr0;
+            tgid = task.tgid;
             name_len = (task.name_len as usize).min(name.len());
             name[..name_len].copy_from_slice(&task.name[..name_len]);
         }
@@ -1829,9 +2032,12 @@ pub fn debug_task_frame(id: u64) -> bool {
         return false;
     }
     let base = frame as *const u64;
-    let (syscall, x29, x30, elr) = unsafe {
+    let (syscall, x0, x1, x20, x29, x30, elr) = unsafe {
         (
             core::ptr::read_volatile(base.add(8)),
+            core::ptr::read_volatile(base.add(0)),
+            core::ptr::read_volatile(base.add(1)),
+            core::ptr::read_volatile(base.add(20)),
             core::ptr::read_volatile(base.add(29)),
             core::ptr::read_volatile(base.add(30)),
             core::ptr::read_volatile(base.add(31)),
@@ -1843,6 +2049,16 @@ pub fn debug_task_frame(id: u64) -> bool {
     crate::console::write_str(core::str::from_utf8(&name[..name_len]).unwrap_or("?"));
     crate::console::write_str(" x8=");
     crate::console::write_dec_u64(syscall);
+    crate::console::write_str(" x0=0x");
+    crate::console::write_hex_u64(x0);
+    crate::console::write_str(" x1=0x");
+    crate::console::write_hex_u64(x1);
+    crate::console::write_str(" x20=0x");
+    crate::console::write_hex_u64(x20);
+    if let Some(flags) = crate::exceptions::read_task_u32(ttbr0, x20) {
+        crate::console::write_str(" tflags=0x");
+        crate::console::write_hex_u64(flags as u64);
+    }
     crate::console::write_str(" fp=0x");
     crate::console::write_hex_u64(x29);
     crate::console::write_str(" lr=0x");
@@ -1850,8 +2066,124 @@ pub fn debug_task_frame(id: u64) -> bool {
     crate::console::write_str(" elr=0x");
     crate::console::write_hex_u64(elr);
     crate::console::write_str("\r\n");
-    crate::exceptions::dump_user_backtrace(base);
+    crate::exceptions::dump_user_backtrace_task(tgid, ttbr0, base);
     true
+}
+
+/// (syscall number, saved LR, syscall count) for a live task, used by the
+/// timer diagnostics to detect a thread stuck in the same blocking syscall.
+pub fn debug_task_signature(id: u64) -> Option<(u64, u64, u64)> {
+    let manager = scheduler_manager()?;
+    let task = manager.tasks.iter().find(|task| task.id == id)?;
+    if task.user_frame == 0 {
+        return None;
+    }
+    let base = task.user_frame as *const u64;
+    let (syscall, lr) = unsafe {
+        (
+            core::ptr::read_volatile(base.add(8)),
+            core::ptr::read_volatile(base.add(30)),
+        )
+    };
+    Some((syscall, lr, task.syscall_count))
+}
+
+/// Dumps raw user-stack words around the saved frame pointer so a host-side
+/// symbolizer can recover return addresses even when libart omits frame
+/// pointers from its C++ frames.
+pub fn debug_dump_user_stack(id: u64, words: usize) {
+    let mut ttbr0 = 0_usize;
+    let mut fp = 0_u64;
+    if let Some(manager) = scheduler_manager() {
+        if let Some(task) = manager.tasks.iter().find(|task| task.id == id) {
+            ttbr0 = task.ttbr0;
+            if task.user_frame != 0 {
+                fp = unsafe { core::ptr::read_volatile((task.user_frame as *const u64).add(29)) };
+            }
+        }
+    }
+    if ttbr0 == 0 || fp == 0 || (fp >> 48) != 0 {
+        return;
+    }
+    let start = fp.saturating_sub(0x400) & !7;
+    crate::console::write_str("USTACK id=");
+    crate::console::write_dec_u64(id);
+    crate::console::write_str(" fp=0x");
+    crate::console::write_hex_u64(fp);
+    crate::console::write_str(" start=0x");
+    crate::console::write_hex_u64(start);
+    crate::console::write_str("\r\n");
+    for index in 0..words {
+        let address = start.wrapping_add((index as u64) * 8);
+        let mut raw = [0_u8; 8];
+        if !crate::exceptions::read_task_bytes(ttbr0, address, &mut raw) {
+            crate::console::write_str("USTACK unreadable at 0x");
+            crate::console::write_hex_u64(address);
+            crate::console::write_str("\r\n");
+            break;
+        }
+        let value = u64::from_le_bytes(raw);
+        if index % 4 == 0 {
+            crate::console::write_str("USTK 0x");
+            crate::console::write_hex_u64(address);
+            crate::console::write_str(":");
+        }
+        crate::console::write_str(" ");
+        crate::console::write_hex_u64(value);
+        if index % 4 == 3 {
+            crate::console::write_str("\r\n");
+        }
+    }
+    crate::console::write_str("\r\n");
+}
+
+/// Finds a live task in `tgid` by its recorded thread name.
+pub fn debug_task_id_by_name(tgid: u64, name: &[u8]) -> Option<u64> {
+    let manager = scheduler_manager()?;
+    manager
+        .tasks
+        .iter()
+        .find(|task| {
+            task.tgid == tgid
+                && (task.name_len as usize) == name.len()
+                && &task.name[..name.len()] == name
+        })
+        .map(|task| task.id)
+}
+
+/// Dumps native frame-pointer backtraces for other tasks in `tgid` that are
+/// blocked in futex with an LR in the same module/region as `reference_lr`.
+/// Used once on a stall to find which ART thread holds suspension/GC.
+pub fn debug_dump_related_waiters(tgid: u64, reference_lr: u64) {
+    let mut ids = [0_u64; 32];
+    let mut count = 0usize;
+    if let Some(manager) = scheduler_manager() {
+        for task in &manager.tasks {
+            if task.tgid != tgid || task.user_frame == 0 || task.id == 11 {
+                continue;
+            }
+            let base = task.user_frame as *const u64;
+            let (syscall, lr) = unsafe {
+                (
+                    core::ptr::read_volatile(base.add(8)),
+                    core::ptr::read_volatile(base.add(30)),
+                )
+            };
+            let _ = lr;
+            if syscall == 98 {
+                if count < ids.len() {
+                    ids[count] = task.id;
+                    count += 1;
+                }
+            }
+        }
+    }
+    for id in &ids[..count] {
+        crate::console::write_str("RELATED-FRAME id=");
+        crate::console::write_dec_u64(*id);
+        crate::console::write_str("\r\n");
+        debug_task_frame(*id);
+    }
 }
 
 /// Bring-up diagnostic: compact one-line state for Linux tasks in thread
@@ -2332,6 +2664,7 @@ pub fn read_path_allowed(task: u64, path: &str) -> bool {
                         || silver_microkernel::path_is_under(path, "/system")
                         || silver_microkernel::path_is_under(path, "/apex")
                         || silver_microkernel::path_is_under(path, "/data")
+                        || silver_microkernel::path_is_under(path, "/data_mirror")
                         || silver_microkernel::path_is_under(path, "/mnt")
                         || silver_microkernel::path_is_under(path, "/storage"))
             }
@@ -2351,8 +2684,9 @@ pub const LINUX_SCRATCH_PREFIX: &str = "/tmp";
 
 /// VFS paths a Linux task may write. SFS itself remains read-only for
 /// ordinary files; these are the subtrees OpenRC and its services need.
-pub const LINUX_WRITABLE_PREFIXES: [&str; 8] = [
-    "/tmp", "/sfs/run", "/sfs/var", "/sfs/etc", "/sfs/tmp", "/data", "/mnt", "/storage",
+pub const LINUX_WRITABLE_PREFIXES: [&str; 9] = [
+    "/tmp", "/sfs/run", "/sfs/var", "/sfs/etc", "/sfs/tmp", "/data", "/data_mirror", "/mnt",
+    "/storage",
 ];
 
 /// Whether `path` is under a writable subtree for Linux tasks.
@@ -2366,7 +2700,7 @@ pub fn linux_write_allowed(path: &str) -> bool {
 /// report a non-executable `0644`: SFS stores no mode bits and every image
 /// file must stay executable for shell/service scripts.
 pub fn linux_ram_path(path: &str) -> bool {
-    ["/tmp", "/sfs/run", "/sfs/var", "/data", "/mnt", "/storage"]
+    ["/tmp", "/sfs/run", "/sfs/var", "/data", "/data_mirror", "/mnt", "/storage"]
         .iter()
         .any(|prefix| silver_microkernel::path_is_under(path, prefix))
 }
@@ -2439,6 +2773,39 @@ pub fn mmap_anonymous_at(length: usize, prot: u64, address: usize) -> Option<usi
 #[cfg(feature = "linux-abi")]
 pub fn mmap_anonymous_lazy(length: usize, prot: u64) -> Option<usize> {
     with_group_owner(|task| task.mmap_region(length, prot, None, None, None, true, false))?
+}
+
+/// Reserves `length` bytes from the current process's synthetic binder
+/// parcel arena, creating a fresh lazy 16 MiB mapping when the current one is
+/// exhausted. Parcels stay valid for the process lifetime because libbinder's
+/// BC_FREE_BUFFER is not reclaimed by this kernel bridge.
+#[cfg(feature = "linux-abi")]
+pub fn binder_parcel_alloc(length: usize) -> Option<u64> {
+    const ARENA_BYTES: usize = 16 * 1024 * 1024;
+    let aligned = (length.max(1) + 15) & !15usize;
+    with_group_owner(|task| {
+        if task.binder_arena_base == 0
+            || task
+                .binder_arena_used
+                .checked_add(aligned)
+                .map_or(true, |end| end > ARENA_BYTES)
+        {
+            let base = task.mmap_region(
+                ARENA_BYTES,
+                crate::mmu::PROT_READ | crate::mmu::PROT_WRITE,
+                None,
+                None,
+                None,
+                true,
+                false,
+            )?;
+            task.binder_arena_base = base;
+            task.binder_arena_used = 0;
+        }
+        let address = task.binder_arena_base + task.binder_arena_used;
+        task.binder_arena_used += aligned;
+        Some(address as u64)
+    })?
 }
 
 /// `MAP_FIXED` form of [`mmap_anonymous_lazy`].
@@ -2566,8 +2933,12 @@ pub fn cow_fault(address: usize, esr: u64) -> bool {
 /// userspace crash can be symbolized without a working debuggerd.
 #[cfg(feature = "linux-abi")]
 pub fn debug_pc_region(pc: usize) {
+    debug_pc_region_task(current_tgid(), pc);
+}
+
+pub fn debug_pc_region_task(tgid: u64, pc: usize) {
     let Some(task) = scheduler_manager()
-        .and_then(|manager| manager.tasks.iter().find(|task| task.id == current_tgid()))
+        .and_then(|manager| manager.tasks.iter().find(|task| task.id == tgid))
     else {
         return;
     };
@@ -3294,6 +3665,8 @@ pub fn fork_current_with_sp(
         parent_heap,
         parent_mmap,
         parent_cwd,
+        parent_uid,
+        parent_gid,
         parent_argv,
         parent_envp,
         parent_arguments,
@@ -3327,6 +3700,8 @@ pub fn fork_current_with_sp(
             parent.heap_pages.clone(),
             parent.mmap_regions.clone(),
             parent.cwd.clone(),
+            parent.uid,
+            parent.gid,
             parent.argv.clone(),
             parent.envp.clone(),
             parent.arguments.clone(),
@@ -3845,6 +4220,8 @@ pub fn fork_current_with_sp(
         read_prefix: parent_read_prefix,
         owns_space: true,
         tgid: child_id,
+        uid: parent_uid,
+        gid: parent_gid,
         pid_one: false,
         name: [0; 16],
         name_len: 0,
@@ -3893,6 +4270,8 @@ pub fn fork_current_with_sp(
         dma_pages: Vec::new(),
         mmap_regions: core::mem::take(&mut parts.mmap),
         mmap_bytes: parent_mmap_bytes,
+        binder_arena_base: 0,
+        binder_arena_used: 0,
         signal_trampoline: parent_trampoline,
         mem_frames: ledger_frames,
         program_break: parent_break,
@@ -4828,6 +5207,8 @@ fn reap_dead_tasks(manager: &mut TaskManager) {
         // stay allocated for the life of the machine. These helpers are
         // idempotent: a task that exited normally already cleared them here.
         #[cfg(feature = "linux-abi")]
+        crate::port::drop_task(task.id);
+        #[cfg(feature = "linux-abi")]
         crate::linux_fd::close_task(task.id);
         #[cfg(feature = "linux-abi")]
         crate::linux_signal::close_task(task.id);
@@ -4849,10 +5230,15 @@ fn reap_dead_tasks(manager: &mut TaskManager) {
         if task.is_thread {
             thread_charges.push(task.tgid);
         }
+        let was_thread = task.is_thread;
         task.clear_resources();
         task.state = TaskState::Zombie;
         if task.owns_console {
             lost_console.push(task.id);
+        }
+        if !was_thread {
+            #[cfg(feature = "linux-abi")]
+            crate::port::notify_process_death(task.id);
         }
         became_zombie.push(task.id);
         if task.is_thread {

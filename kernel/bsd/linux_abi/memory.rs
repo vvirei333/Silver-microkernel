@@ -48,6 +48,7 @@ pub(super) fn linux_futex(address: u64, operation: u64, value: u64, timeout: u64
             if u32::from_le_bytes(raw) != value as u32 {
                 return errno(EAGAIN);
             }
+            let is_bitset = operation & 0x7f == FUTEX_WAIT_BITSET;
             let deadline = if timeout == 0 {
                 None
             } else {
@@ -62,7 +63,14 @@ pub(super) fn linux_futex(address: u64, operation: u64, value: u64, timeout: u64
                 } else {
                     let millis = (seconds as u64).saturating_mul(1000)
                         + nanoseconds.max(0) as u64 / 1_000_000;
-                    Some(timer::ticks().saturating_add(timer::milliseconds_to_ticks(millis)))
+                    let absolute = timer::milliseconds_to_ticks(millis);
+                    if is_bitset {
+                        // FUTEX_WAIT_BITSET takes an absolute CLOCK_MONOTONIC
+                        // deadline (bionic's pthread_cond_timedwait uses it).
+                        Some(absolute)
+                    } else {
+                        Some(timer::ticks().saturating_add(timer::milliseconds_to_ticks(millis)))
+                    }
                 }
             };
             FUTEX_WAITERS.lock().push(FutexWaiter {
@@ -100,14 +108,30 @@ pub(super) fn linux_futex(address: u64, operation: u64, value: u64, timeout: u64
                         return errno(ETIMEDOUT);
                     }
                 }
+                // Futex waits are interruptible by unblocked signals, just
+                // like Linux. libunwindstack's self-unwind sends a signal to
+                // the thread while it is blocked in a condition-variable
+                // futex wait; without EINTR the handler never runs.
+                let deliverable = crate::linux_signal::pending(task)
+                    & !crate::linux_signal::blocked(task);
+                if deliverable != 0 {
+                    futex_cleanup(task);
+                    return errno(EINTR);
+                }
                 scheduler::sleep(1);
             }
         }
         FUTEX_WAKE | FUTEX_WAKE_BITSET => futex_wake_address(address, tgid, value as usize) as u64,
-        // No second address space for waiters yet: wake the source queue.
-        // ART's SignalCatcher only needs the call to succeed, not to move
-        // waiters to the destination futex.
-        FUTEX_REQUEUE | FUTEX_CMP_REQUEUE => futex_wake_address(address, tgid, value as usize) as u64,
+        // No second wait queue: treat requeue as a wake of up to
+        // nr_wake + nr_requeue waiters on the source address. ART's
+        // ConditionVariable::Broadcast uses FUTEX_REQUEUE_PRIVATE with
+        // nr_wake=0 and nr_requeue=INT_MAX; ignoring nr_requeue left all
+        // condition-variable waiters asleep forever.
+        FUTEX_REQUEUE | FUTEX_CMP_REQUEUE => {
+            let nr_wake = value as usize;
+            let nr_requeue = timeout as usize;
+            futex_wake_address(address, tgid, nr_wake.saturating_add(nr_requeue)) as u64
+        }
         FUTEX_WAKE_OP => 0,
         _ => errno(ENOSYS),
     }

@@ -995,6 +995,12 @@ pub struct Task {
     pub(super) owns_space: bool,
     /// Thread-group id. `getpid` returns it; `gettid` returns `id`.
     pub(super) tgid: u64,
+    /// Per-task Linux credentials set through setresuid/setresgid. They are
+    /// not an authorization model: EL0/AOSP decides which ids to drop to and
+    /// the kernel only stores and reports them (binder sender_euid, getuid,
+    /// stat ownership checks).
+    pub(super) uid: u32,
+    pub(super) gid: u32,
     /// Linux PID 1 view: an init process must report `getpid() == 1`, or
     /// BusyBox init refuses to run. Set only for a task spawned from a
     /// program named `init`; its children report `1` as their parent.
@@ -1007,6 +1013,12 @@ pub struct Task {
     /// Sum of `mmap_regions` spans, bounded by [`MAX_MMAP_BYTES_PER_TASK`].
     /// Kept separately so the quota check is O(1), not a walk per request.
     pub(super) mmap_bytes: usize,
+    /// Per-process bump arena for synthetic binder reply parcels. One large
+    /// lazy mapping per 16 MiB replaces one anonymous mapping per binder
+    /// reply (which leaked thousands of VMAs into /proc/maps and slowed
+    /// every mmap placement scan).
+    pub(super) binder_arena_base: usize,
+    pub(super) binder_arena_used: usize,
     /// Cached RX page with `mov x8, #139; svc #0`, used as the return address
     /// when a signal disposition has no SA_RESTORER. It lives in
     /// `mmap_regions`, so ordinary teardown frees it.
@@ -1336,6 +1348,8 @@ impl Task {
             read_prefix,
             owns_space: true,
             tgid: id,
+            uid: 1000,
+            gid: 1000,
             pid_one,
             is_thread: false,
             clear_child_tid: None,
@@ -1389,6 +1403,8 @@ impl Task {
             dma_pages: Vec::new(),
             mmap_regions: Vec::new(),
             mmap_bytes: 0,
+            binder_arena_base: 0,
+            binder_arena_used: 0,
             signal_trampoline: None,
             mem_frames: ledger_frames,
             program_break: mmu::USER_HEAP_VA,
@@ -2063,6 +2079,20 @@ impl Task {
         const WNR: u64 = 1 << 6;
         macro_rules! lazy_fail {
             ($reason:expr) => {{
+                {
+                    static DIAG: core::sync::atomic::AtomicUsize =
+                        core::sync::atomic::AtomicUsize::new(0);
+                    if DIAG.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 16 {
+                        let mut line = crate::console::Line::new();
+                        line.str("LAZYFAIL task=").dec(crate::scheduler::current_task_id());
+                        line.str(" page=0x").hex_u64(page as u64);
+                        line.str(" reason=").str(core::str::from_utf8($reason).unwrap_or("?"));
+                        line.str(" frames=").dec(self.mem_frames as u64);
+                        line.str(" bytes=").dec(self.mmap_bytes as u64);
+                        line.str(" regions=").dec(self.mmap_regions.len() as u64);
+                        line.emit();
+                    }
+                }
                 crate::scheduler::lazy_fail_record(
                     page,
                     $reason,

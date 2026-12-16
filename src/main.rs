@@ -405,6 +405,20 @@ pub extern "C" fn kernel_main() -> ! {
                     ram_log::log("storage ramfs");
                 }
             }
+            // Zygote's MountEmulatedStorage expects these staging directories
+            // to exist below /mnt before it prepares/mounts per-user storage.
+            // Without init there is no vold to create them.
+            for dir in [
+                "/mnt/user", "/mnt/user/0",
+                "/mnt/user_de", "/mnt/user_de/0",
+                "/mnt/pass_through", "/mnt/pass_through/0",
+                "/mnt/installer", "/mnt/installer/0",
+                "/mnt/androidwritable", "/mnt/androidwritable/0",
+                "/mnt/asec", "/mnt/expand",
+                "/mnt/runtime", "/mnt/runtime/default",
+            ] {
+                let _ = vfs::mkdir("/", dir);
+            }
             // The runtime creates its cache directory with a single mkdir, not
             // recursively; give it the parents up front.
             let _ = vfs::mkdir("/", "/data/dalvik-cache");

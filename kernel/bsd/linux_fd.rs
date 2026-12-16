@@ -229,6 +229,9 @@ struct TimerFdState {
     interval: u64,
 }
 
+/// Marker for the synthetic `/proc/sysrq-trigger` write handler.
+static SYSRQ_TRIGGER: &[u8] = b"sysrq-trigger";
+
 /// State of a bound `AF_UNIX` listening socket. The registry holds one Arc
 /// per bound path; the fd table holds another. Pending entries own the server
 /// end of each accepted-not-yet-accepted connection.
@@ -902,6 +905,21 @@ fn input_nodes() -> &'static [&'static str] {
 
 /// `openat(2)`. Write flags are rejected for real files (the VFS view is
 /// read-only), but synthetic devices accept writes.
+fn proc_memfd(task: u64, bytes: alloc::vec::Vec<u8>) -> Option<u64> {
+    let length = bytes.len();
+    insert(
+        task,
+        Target::MemFd(Arc::new(Mutex::new(MemFdState {
+            data: bytes,
+            len: length,
+            offset: 0,
+            frames: None,
+            maps: 0,
+            seals: 0,
+        }))),
+    )
+}
+
 pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
     let task = crate::scheduler::fd_table_owner(task);
     const O_WRONLY: u64 = 0o1;
@@ -972,130 +990,71 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
             }
         }
     }
-    // `/proc/self/maps` is dynamic: debuggerd needs the real region list to
-    // symbolize a fault, and a static fake maps every tombstone to nothing.
+    // Dynamic procfs views. Android reads `/proc/<pid>/stat` and
+    // `/proc/<pid>/status` for arbitrary processes to test liveness and
+    // identity (ActivityManager.isProcessAliveLocked -> Process.getUidForPid);
+    // serving only `self` made system_server believe every other process had
+    // died and detach SettingsProvider during the first app attach.
     {
-        let rest = resolved.strip_prefix("/proc/");
-        let maps = rest.and_then(|rest| {
-            let (pid, leaf) = rest.split_once('/')?;
-            let own = pid == "self"
-                || pid == "1"
-                || pid
-                    .parse::<u64>()
-                    .map(|id| {
-                        id == crate::scheduler::current_tgid()
-                            || id == crate::scheduler::current_task_id()
-                    })
-                    .unwrap_or(false);
-            (own && leaf == "maps").then_some(())
-        });
-        if maps.is_some() {
-            let bytes = crate::scheduler::proc_maps_text().into_bytes();
-            let length = bytes.len();
-            return insert(
-                task,
-                Target::MemFd(Arc::new(Mutex::new(MemFdState {
-                    data: bytes,
-                    len: length,
-                    offset: 0,
-                    frames: None,
-                    maps: 0,
-                    seals: 0,
-                }))),
-            )
-            .ok_or(EMFILE);
-        }
-        // ART's GetOsThreadStat opens `/proc/<tgid>/task/<tid>/stat` and
-        // Runtime::PreZygoteFork polls the num_threads field until only the
-        // main thread remains. Serve it for the caller's own thread group;
-        // the value is the live task count, not a hard-coded 1.
-        if let Some(rest) = resolved.strip_prefix("/proc/") {
-            let thread_stat = rest.split_once("/task/").and_then(|(pid, tail)| {
-                let tid = tail.strip_suffix("/stat")?;
-                let own = pid == "self"
-                    || pid == "1"
-                    || pid
-                        .parse::<u64>()
-                        .map(|id| {
-                            id == crate::scheduler::current_tgid()
-                                || id == crate::scheduler::current_task_id()
-                        })
-                        .unwrap_or(false);
-                let tid_ok = tid.parse::<u64>().map(|id| id != 0).unwrap_or(false);
-                (own && tid_ok).then_some(())
-            });
-            if thread_stat.is_some() {
-                use core::fmt::Write;
-                let mut text = alloc::string::String::new();
-                let stack_top = crate::mmu::USER_STACK_VA + crate::mmu::USER_STACK_SIZE;
-                let threads = crate::scheduler::thread_group_size(crate::scheduler::current_tgid());
-                let _ = write!(
-                    text,
-                    "{} (app) R 0 0 0 0 0 0 0 0 0 0 0 0 0 0 20 0 {} 0 0 0 0 0 0 0 {}",
-                    crate::scheduler::current_linux_pid(),
-                    threads,
-                    stack_top,
-                );
-                let bytes = text.into_bytes();
-                let length = bytes.len();
-                return insert(
-                    task,
-                    Target::MemFd(Arc::new(Mutex::new(MemFdState {
-                        data: bytes,
-                        len: length,
-                        offset: 0,
-                        frames: None,
-                        maps: 0,
-                        seals: 0,
-                    }))),
-                )
-                .ok_or(EMFILE);
+        let proc_rest = resolved.strip_prefix("/proc/");
+        if let Some(rest) = proc_rest {
+            let resolve_pid = |raw: &str| -> Option<u64> {
+                if raw == "self" {
+                    Some(crate::scheduler::current_tgid())
+                } else {
+                    raw.parse::<u64>().ok()
+                }
+            };
+            // `/proc/self/maps` is dynamic: debuggerd needs the real region list
+            // to symbolize a fault, and a static fake maps every tombstone to
+            // nothing.
+            let mut parts = rest.split('/');
+            let pid_raw = parts.next().unwrap_or("");
+            let leaf = parts.next().unwrap_or("");
+            let after = parts.next();
+            if after.is_none() && leaf == "maps" {
+                if let Some(pid) = resolve_pid(pid_raw) {
+                    if pid == crate::scheduler::current_tgid()
+                        || pid == crate::scheduler::current_task_id()
+                    {
+                        let bytes = crate::scheduler::proc_maps_text().into_bytes();
+                        return proc_memfd(task, bytes).ok_or(EMFILE);
+                    }
+                }
             }
-        }
-        // bionic's pthread_getattr_np reads field 28 (startstack) from
-        // /proc/self/stat to derive a thread's stack bounds. A missing file
-        // makes it abort, which is what killed ART's Thread::Init.
-        let stat = rest.and_then(|rest| {
-            let (pid, leaf) = rest.split_once('/')?;
-            let own = pid == "self"
-                || pid == "1"
-                || pid
-                    .parse::<u64>()
-                    .map(|id| {
-                        id == crate::scheduler::current_tgid()
-                            || id == crate::scheduler::current_task_id()
-                    })
-                    .unwrap_or(false);
-            (own && leaf == "stat").then_some(())
-        });
-        if stat.is_some() {
-            use core::fmt::Write;
-            let mut text = alloc::string::String::new();
-            let stack_top = crate::mmu::USER_STACK_VA + crate::mmu::USER_STACK_SIZE;
-            // Field 28 is startstack: pid comm state ppid pgrp session tty
-            // tpgid flags minflt cminflt majflt cmajflt utime stime cutime
-            // cstime priority nice num_threads itrealvalue starttime vsize
-            // rss rsslim startcode endcode startstack.
-            let _ = write!(
-                text,
-                "{} (app) R 0 0 0 0 0 0 0 0 0 0 0 0 0 0 20 0 1 0 0 0 0 0 0 0 {}",
-                crate::scheduler::current_tgid(),
-                stack_top,
-            );
-            let bytes = text.into_bytes();
-            let length = bytes.len();
-            return insert(
-                task,
-                Target::MemFd(Arc::new(Mutex::new(MemFdState {
-                    data: bytes,
-                    len: length,
-                    offset: 0,
-                    frames: None,
-                    maps: 0,
-                    seals: 0,
-                }))),
-            )
-            .ok_or(EMFILE);
+            // ART's GetOsThreadStat opens `/proc/<tgid>/task/<tid>/stat` and
+            // Runtime::PreZygoteFork polls the num_threads field until only the
+            // main thread remains.
+            if leaf == "task" {
+                if let Some(tail) = rest.split_once("/task/").map(|(_, tail)| tail) {
+                    if let Some(tid_raw) = tail.strip_suffix("/stat") {
+                        if let (Some(tgid), Ok(tid)) = (resolve_pid(pid_raw), tid_raw.parse::<u64>()) {
+                            if let Some(text) =
+                                crate::scheduler::proc_linux_task_stat_text(tgid, tid)
+                            {
+                                return proc_memfd(task, text.into_bytes()).ok_or(EMFILE);
+                            }
+                        }
+                    }
+                }
+            }
+            if after.is_none() {
+                if let Some(pid) = resolve_pid(pid_raw) {
+                    let text = match leaf {
+                        // bionic's pthread_getattr_np reads field 28
+                        // (startstack) from /proc/self/stat; ActivityManager
+                        // checks field 3 for liveness.
+                        "stat" => crate::scheduler::proc_linux_stat_text(pid),
+                        "status" => crate::scheduler::proc_linux_status_text(pid),
+                        "cmdline" => crate::scheduler::proc_linux_cmdline_text(pid),
+                        "comm" => crate::scheduler::proc_linux_comm_text(pid),
+                        _ => None,
+                    };
+                    if let Some(text) = text {
+                        return proc_memfd(task, text.into_bytes()).ok_or(EMFILE);
+                    }
+                }
+            }
         }
     }
     // Synthetic procfs first: OpenRC reads a handful of /proc files.
@@ -1140,6 +1099,11 @@ pub fn open(task: u64, cwd: &str, path: &str, flags: u64) -> Result<u64, u64> {
                 }
             }
         };
+    }
+    // Bring-up diagnostic: Watchdog writes /proc/sysrq-trigger when the main
+    // thread is blocked; dump scheduler task states to the console.
+    if resolved == "/proc/sysrq-trigger" {
+        return insert_access(task, Target::Proc(SYSRQ_TRIGGER, 0), 0).ok_or(EMFILE);
     }
     // Anything else under the synthetic /proc and /sys trees does not exist:
     // probing libraries expect the clean ENOENT instead of the VFS EACCES.
@@ -1764,11 +1728,20 @@ pub fn write(task: u64, fd: u64, buffer: u64, count: u64) -> Result<u64, u64> {
         | Target::GpuFb
         | Target::Drm { .. }
         | Target::Sysfs(_, _)
-        | Target::Proc(_, _)
         | Target::DirList { .. }
         | Target::SysfsDir { .. }
         | Target::SysfsLink(_)
         | Target::Prime { .. } => Ok(count),
+        Target::Proc(data, _)
+            if core::ptr::eq(data.as_ptr(), SYSRQ_TRIGGER.as_ptr()) =>
+        {
+            crate::console::write_str("SYSRQ-TRIGGER tid=");
+            crate::console::write_dec_u64(task);
+            crate::console::write_str("\r\n");
+            crate::scheduler::debug_task_list(0, 0, 100);
+            Ok(count)
+        }
+        Target::Proc(_, _) => Ok(count),
         Target::Full => Err(ENOSPC),
         Target::Vfs(vfs_fd) => {
             let mut bytes = alloc::vec![0_u8; (count as usize).min(1 << 20)];
@@ -3162,9 +3135,10 @@ pub fn connect(task: u64, fd: u64, path: Vec<u8>) -> Result<(), u64> {
             .cloned()
     };
     let Some(listener) = listener else {
-        if is_logd_path(&path) {
-            // No EL0 logd exists. Returning a refusal makes liblog retry for
-            // ever, so hand the client a kernel sink instead.
+        if is_logd_path(&path) || is_lmkd_path(&path) {
+            // No EL0 logd/lmkd exists. Returning a refusal makes liblog and
+            // ActivityManager's LmkdConnection retry for ever, so hand the
+            // client a kernel sink that accepts and discards records.
             let pair = Arc::new(Mutex::new(SocketState {
                 ends: [SocketEnd::default(), SocketEnd::default()],
                 refs: [1, 0],
@@ -3231,6 +3205,13 @@ pub fn connect(task: u64, fd: u64, path: Vec<u8>) -> Result<(), u64> {
 /// connected to a kernel sink that discards records.
 fn is_logd_path(path: &[u8]) -> bool {
     path == b"/dev/socket/logdw" || path == b"/dev/socket/logd"
+}
+
+/// True for the low-memory killer socket. The lmkd daemon is not present;
+/// accepting the connection stops ActivityManager's reconnect loop and the
+/// per-target/procprio writes are harmless to drop.
+fn is_lmkd_path(path: &[u8]) -> bool {
+    path == b"/dev/socket/lmkd"
 }
 
 /// `accept(2)`/`accept4(2)`: pops one pending connection. Returns the new
@@ -3740,7 +3721,18 @@ pub fn fork_table(parent: u64, child: u64) {
 }
 
 pub(crate) fn write_stat(buffer: u64, mode: u32, size: u64, ino: u64) -> Result<(), u64> {
-    write_stat_rdev(buffer, mode, size, ino, 0)
+    write_stat_owner(buffer, mode, size, ino, 1000, 1000)
+}
+
+pub(crate) fn write_stat_owner(
+    buffer: u64,
+    mode: u32,
+    size: u64,
+    ino: u64,
+    uid: u32,
+    gid: u32,
+) -> Result<(), u64> {
+    write_stat_rdev_owner(buffer, mode, size, ino, 0, uid, gid)
 }
 
 /// Linux `makedev()` for the 64-bit dev_t encoding.
@@ -3863,10 +3855,24 @@ pub(crate) fn write_stat_rdev(
     ino: u64,
     rdev: u64,
 ) -> Result<(), u64> {
+    write_stat_rdev_owner(buffer, mode, size, ino, rdev, 1000, 1000)
+}
+
+pub(crate) fn write_stat_rdev_owner(
+    buffer: u64,
+    mode: u32,
+    size: u64,
+    ino: u64,
+    rdev: u64,
+    uid: u32,
+    gid: u32,
+) -> Result<(), u64> {
     let mut stat = [0_u8; 128];
     stat[8..16].copy_from_slice(&ino.to_le_bytes()); // st_ino
     stat[16..20].copy_from_slice(&mode.to_le_bytes()); // st_mode
     stat[20..24].copy_from_slice(&1_u32.to_le_bytes()); // st_nlink
+    stat[24..28].copy_from_slice(&uid.to_le_bytes()); // st_uid
+    stat[28..32].copy_from_slice(&gid.to_le_bytes()); // st_gid
     stat[32..40].copy_from_slice(&rdev.to_le_bytes()); // st_rdev
     stat[48..56].copy_from_slice(&size.to_le_bytes()); // st_size
     stat[56..60].copy_from_slice(&1024_u32.to_le_bytes()); // st_blksize

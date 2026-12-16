@@ -180,6 +180,9 @@ pub const SYS_PORT_FETCH: u64 = 113;
 /// Like `SYS_PORT_FETCH`, but also writes the submitting task id to a pointer.
 pub const SYS_PORT_FETCH_ID: u64 = 127;
 pub const SYS_PORT_REPLY: u64 = 114;
+/// `SYS_PORT_DEATH()`: returns the next exited process tgid, or error when
+/// the queue is empty. Requires `CAP_CONSOLE_GRANT` like the port server.
+pub const SYS_PORT_DEATH: u64 = 128;
 /// Creates a non-blocking `AF_UNIX` socket pair for the caller and writes the
 /// two descriptor numbers (`u64` each) to the given buffer. Used by the EL0
 /// binder broker to make `BitTube`s for services that hand file descriptors
@@ -462,6 +465,7 @@ fn dispatch_for_personality(frame: &mut [u64; FRAME_QUADWORDS], number: u64) -> 
         SYS_PORT_FETCH => sys_port_fetch(frame[0], frame[1]),
         SYS_PORT_FETCH_ID => sys_port_fetch_id(frame[0], frame[1], frame[2]),
         SYS_PORT_REPLY => sys_port_reply(frame[0], frame[1], frame[2]),
+        SYS_PORT_DEATH => sys_port_death(),
         SYS_SOCKETPAIR => sys_socketpair(frame[0]),
         SYS_PLATFORM_INFO => sys_platform_info(frame[0], frame[1]),
         SYS_TASK_LIST => sys_task_list(frame[0], frame[1]),
@@ -1788,8 +1792,8 @@ fn sys_port_fetch_id(ptr: u64, capacity: u64, sender_ptr: u64) -> u64 {
     if capacity < crate::port::MAX_BUFFER || ptr == 0 || sender_ptr == 0 {
         return SYSCALL_ERROR;
     }
-    let mut buffer = alloc::vec![0_u8; crate::port::MAX_BUFFER];
-    let Some((seq, sender, len)) = crate::port::take_write(&mut buffer) else {
+    let mut buffer = alloc::vec::Vec::new();
+    let Some((seq, sender, len)) = crate::port::take_write_vec(&mut buffer) else {
         return SYSCALL_ERROR;
     };
     if user_memory::copy_to_user(&buffer[..len], ptr).is_err()
@@ -1798,6 +1802,15 @@ fn sys_port_fetch_id(ptr: u64, capacity: u64, sender_ptr: u64) -> u64 {
         return SYSCALL_ERROR;
     }
     ((seq & 0xffff_ffff) << 32) | (len as u64 & 0xffff_ffff)
+}
+
+/// `SYS_PORT_DEATH()`: returns the next retired process tgid for the binder
+/// broker's death-notification bookkeeping.
+fn sys_port_death() -> u64 {
+    if !scheduler::current_task_has_rights(capability::CAP_CONSOLE_GRANT) {
+        return SYSCALL_ERROR;
+    }
+    crate::port::take_process_death().unwrap_or(SYSCALL_ERROR)
 }
 
 /// `SYS_SOCKETPAIR(buffer)`: creates a socket pair and writes both fd numbers.

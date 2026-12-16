@@ -76,7 +76,7 @@ fn fault_ring_record(esr: u64, elr: u64, far: u64) {
 pub(crate) fn dump_user_backtrace(frame: *const u64) {
     let mut fp = unsafe { *frame.add(29) };
     let mut pc = unsafe { *frame.add(30) };
-    for depth in 0..6 {
+    for depth in 0..16 {
         crate::console::write_str("  bt");
         crate::console::write_dec_u64(depth as u64);
         crate::console::write_str(" pc=0x");
@@ -92,6 +92,59 @@ pub(crate) fn dump_user_backtrace(frame: *const u64) {
         let next = u64::from_le_bytes(pair[..8].try_into().unwrap());
         let lr = u64::from_le_bytes(pair[8..].try_into().unwrap());
         if next <= fp {
+            break;
+        }
+        fp = next;
+        pc = lr;
+    }
+}
+
+#[cfg(feature = "linux-abi")]
+pub(crate) fn read_task_bytes(ttbr0: usize, mut address: u64, destination: &mut [u8]) -> bool {
+    if ttbr0 == 0 {
+        return false;
+    }
+    for byte in destination.iter_mut() {
+        let Some(physical) = crate::mmu::user_physical_address(ttbr0, address as usize) else {
+            return false;
+        };
+        *byte = unsafe { core::ptr::read_volatile(crate::memory::phys_to_virt(physical) as *const u8) };
+        address = address.wrapping_add(1);
+    }
+    true
+}
+
+#[cfg(feature = "linux-abi")]
+pub(crate) fn read_task_u32(ttbr0: usize, address: u64) -> Option<u32> {
+    let mut bytes = [0_u8; 4];
+    if read_task_bytes(ttbr0, address, &mut bytes) {
+        Some(u32::from_le_bytes(bytes))
+    } else {
+        None
+    }
+}
+
+#[cfg(feature = "linux-abi")]
+pub(crate) fn dump_user_backtrace_task(tgid: u64, ttbr0: usize, frame: *const u64) {
+    let mut fp = unsafe { *frame.add(29) };
+    let mut pc = unsafe { *frame.add(30) };
+    for depth in 0..48 {
+        crate::console::write_str("  bt");
+        crate::console::write_dec_u64(depth as u64);
+        crate::console::write_str(" pc=0x");
+        crate::console::write_hex_u64(pc);
+        crate::scheduler::debug_pc_region_task(tgid, pc as usize);
+        if fp == 0 || fp % 8 != 0 || (fp >> 48) != 0 {
+            break;
+        }
+        let mut pair = [0_u8; 16];
+        if !read_task_bytes(ttbr0, fp, &mut pair) {
+            crate::console::write_str(" (fp unreadable)\r\n");
+            break;
+        }
+        let next = u64::from_le_bytes(pair[..8].try_into().unwrap());
+        let lr = u64::from_le_bytes(pair[8..].try_into().unwrap());
+        if next <= fp || (next >> 48) != 0 || next % 8 != 0 {
             break;
         }
         fp = next;
