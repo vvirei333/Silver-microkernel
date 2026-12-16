@@ -26,7 +26,8 @@
 | Console UART (PL011, GENI) | polled in-kernel (console only) | IMPLEMENTED (deviation: in-kernel, by design — console must survive userspace loss) |
 | block devices | in-kernel `block` registry; virtio-blk and a polled SDHCI core below SFS | IMPLEMENTED (deviation) |
 | virtio-gpu | in-kernel DRM/KMS implementation (drm.rs) exposing the Linux UAPI | IMPLEMENTED (deviation) |
-| Input (evdev) | absent; `/dev/input` is an empty dir | PLANNED |
+| virtio-rng | polled in-kernel entropy source; feeds the ChaCha20 CSPRNG (no `/dev/hwrng` node yet) | IMPLEMENTED (deviation) |
+| Input (evdev) | polled in-kernel virtio-input + Novatek touch; `/dev/input/eventN` synthesized by the Linux fd layer | IMPLEMENTED (deviation) |
 | Audio / USB / RP1 | absent | PLANNED |
 | SDHCI | polled in-kernel, generic core with a BCM2712 quirk; DTB or PCI transport | SOFTWARE PATH; QEMU `sdhci-pci` exercised, no BCM2712 board run |
 

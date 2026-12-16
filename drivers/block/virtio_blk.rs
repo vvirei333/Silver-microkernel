@@ -48,6 +48,14 @@ pub fn ecam_base() -> usize {
     ECAM_BASE.load(Ordering::Acquire)
 }
 
+/// PCI bus range discovered from the live host bridge description.
+pub fn pci_bus_range() -> (u8, u8) {
+    (
+        BUS_START.load(Ordering::Acquire),
+        BUS_END.load(Ordering::Acquire),
+    )
+}
+
 pub fn configure(ecam_base: u64, bus_start: u8, bus_end: u8) {
     ECAM_BASE.store(ecam_base as usize, Ordering::Release);
     BUS_START.store(bus_start, Ordering::Release);

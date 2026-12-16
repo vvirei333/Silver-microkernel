@@ -69,15 +69,20 @@ bring-up shares the same kernel through `platform.rs`.
 ## 5. Device model and drivers — PARTIALLY IMPLEMENTED (see DRIVER_MODEL.md)
 
 - In-kernel minimal device drivers: virtio-gpu (DRM/KMS surface + atomic
-  UAPI), plus a synchronous 512-byte block layer that prefers DTB/PCI SDHCI
-  and falls back to virtio-blk. The network device is a `net_driver` EL0 task
-  and the network *stack* is a userspace process (net_server + smoltcp),
-  isolated by capability.
+  UAPI), virtio-input and Novatek touch (evdev), and a synchronous 512-byte
+  block layer that prefers DTB/PCI SDHCI and falls back to virtio-blk. The
+  network device is a `net_driver` EL0 task and the network *stack* is a
+  userspace process (net_server + smoltcp), isolated by capability.
+- Entropy: `drivers/char/virtio_rng.rs` probes polled `virtio-rng-pci`
+  (modern and transitional IDs) and seeds the ChaCha20 CSPRNG at boot; the
+  CSPRNG also stirs fresh device bytes on reseed. Without the device the
+  existing timer-jitter/`RNDR` sources remain, so boot is unchanged.
 - UART: PL011 (QEMU), GENI (fog) — console only, polled.
 - Interrupts: GICv3/v2 with per-line policy checks (`irq_policy.rs`,
   `gicv3_policy.rs`).
-- Missing/planned: evdev input, udev-style device enumeration for Linux
-  tasks, a full driver-per-process split for gpu/blk.
+- Missing/planned: udev-style device enumeration for Linux tasks, a
+  `/dev/hwrng` userspace node for virtio-rng, and a full driver-per-process
+  split for gpu/blk.
 
 ## 6. Linux ABI — a kernel feature (see LINUX_ABI.md)
 

@@ -208,6 +208,8 @@ mod virtio_blk;
 mod virtio_gpu;
 #[path = "../drivers/input/virtio_input.rs"]
 mod virtio_input;
+#[path = "../drivers/char/virtio_rng.rs"]
+mod virtio_rng;
 #[cfg(not(feature = "std"))]
 #[path = "../kernel/mach/wait_queue.rs"]
 mod wait_queue;
@@ -438,6 +440,7 @@ pub extern "C" fn kernel_main() -> ! {
             // `--device virtio-keyboard-pci` (or tablet) feeds
             // /dev/input/event0; a missing device changes nothing.
             virtio_input::init();
+            virtio_rng::init();
             let virtio_display = virtio_gpu::init();
             #[cfg(feature = "linux-abi")]
             if virtio_display || display::available() {

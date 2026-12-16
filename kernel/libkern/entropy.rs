@@ -135,6 +135,23 @@ pub fn fill(out: &mut [u8]) {
     DRBG.lock().fill(out);
 }
 
+/// Mixes external high-entropy bytes (for example a virtio-rng read) into
+/// the CSPRNG key and schedules a fresh reseed before the next output block.
+pub fn stir(extra: &[u8]) {
+    if extra.is_empty() {
+        return;
+    }
+    let digest = silver_microkernel::sha256::digest(extra);
+    let mut drbg = DRBG.lock();
+    for (word, chunk) in drbg.key.iter_mut().zip(digest.chunks_exact(4)) {
+        *word ^= u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    }
+    drbg.counter = 0;
+    drbg.index = drbg.block.len();
+    drbg.emitted = RESEED_BYTES;
+    drbg.seeded = false;
+}
+
 pub fn u64() -> u64 {
     let mut bytes = [0_u8; 8];
     fill(&mut bytes);
@@ -212,6 +229,12 @@ fn fill_seed(out: &mut [u8; 32]) {
     for slot in accumulator.iter_mut() {
         if let Some(sample) = rndr() {
             *slot ^= mix(sample);
+        }
+    }
+    let mut hw = [0_u8; 32];
+    if crate::virtio_rng::fill(&mut hw) == hw.len() {
+        for (index, chunk) in hw.chunks_exact(8).enumerate() {
+            accumulator[index % 4] ^= u64::from_le_bytes(chunk.try_into().unwrap());
         }
     }
     let marker = 0_u8;
