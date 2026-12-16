@@ -1008,6 +1008,11 @@ pub struct Task {
     pub(super) is_thread: bool,
     /// `CLONE_CHILD_CLEARTID`: clear this word and futex-wake it on exit.
     pub(super) clear_child_tid: Option<u64>,
+    /// `set_robust_list`: user pointer to `struct robust_list_head` (24 bytes
+    /// on AArch64), owned by this thread. Cleared when the thread dies, forks
+    /// or execs; the exit/reap paths walk it to mark owned mutexes
+    /// `FUTEX_OWNER_DIED` and wake one waiter.
+    pub(super) robust_list: Option<u64>,
     pub(super) dma_pages: Vec<(usize, usize, u32)>,
     pub(super) mmap_regions: Vec<MmapRegion>,
     /// Sum of `mmap_regions` spans, bounded by [`MAX_MMAP_BYTES_PER_TASK`].
@@ -1353,6 +1358,7 @@ impl Task {
             pid_one,
             is_thread: false,
             clear_child_tid: None,
+            robust_list: None,
             id,
             name: [0; 16],
             name_len: 0,

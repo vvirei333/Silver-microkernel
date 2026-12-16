@@ -274,6 +274,7 @@ pub fn spawn_thread(
         name_len: 0,
         is_thread: true,
         clear_child_tid,
+        robust_list: None,
         id,
         state: TaskState::Ready,
         resume_state: None,

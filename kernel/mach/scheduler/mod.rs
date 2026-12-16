@@ -2599,6 +2599,31 @@ pub fn current_task_ttbr0() -> usize {
         .unwrap_or(0)
 }
 
+/// Registers (or clears) the calling thread's robust futex list head.
+#[cfg(feature = "linux-abi")]
+pub fn set_current_robust_list(head: Option<u64>) {
+    if let Some(task) = current_task_mut() {
+        task.robust_list = head;
+    }
+}
+
+/// Looks up a thread's robust list head: `pid == 0` means the caller.
+/// Returns `None` when no live task matches, `Some(None)` when the task has
+/// no registered list.
+#[cfg(feature = "linux-abi")]
+pub fn task_robust_list(pid: u64) -> Option<Option<u64>> {
+    let manager = scheduler_manager()?;
+    let task = if pid == 0 {
+        manager.tasks.get(smp::current_index())?
+    } else {
+        manager
+            .tasks
+            .iter()
+            .find(|task| task.id == pid && !matches!(task.state, TaskState::Dead | TaskState::Zombie))?
+    };
+    Some(task.robust_list)
+}
+
 pub fn current_task_arguments() -> Vec<u8> {
     scheduler_manager()
         .and_then(|manager| manager.tasks.get(smp::current_index()))
@@ -3510,6 +3535,7 @@ pub fn exec_linux_current(
         task.mmap_bytes = 0;
         task.signal_trampoline = None;
         task.program_break = mmu::USER_HEAP_VA;
+        task.robust_list = None;
         task.mem_frames = ledger_frames;
         task.resources_released = false;
         task.argv = argv;
@@ -4227,6 +4253,7 @@ pub fn fork_current_with_sp(
         name_len: 0,
         is_thread: false,
         clear_child_tid: None,
+        robust_list: None,
         id: child_id,
         state: TaskState::Ready,
         resume_state: None,
@@ -5179,6 +5206,39 @@ fn reap_dead_tasks(manager: &mut TaskManager) {
             });
             console::write_str("\r\n");
             dma_revokes.push((physical, page_count, aggregated));
+        }
+    }
+
+    // Robust futex ownership is released while every dying address space is
+    // still intact. Normal self-exit already walked the list; tasks killed by
+    // another CPU (`kill_task`/`exit_group`) still carry it here. Do this
+    // before the teardown loop below because the group leader's
+    // `release_space` can destroy the shared tables threads point at.
+    #[cfg(feature = "linux-abi")]
+    {
+        let mut robust = Vec::new();
+        for task in manager.tasks.iter_mut() {
+            if task.state != TaskState::Dead
+                || task.running_on.is_some()
+                || task.resources_released
+                || !releasable_ids.contains(&task.id)
+            {
+                continue;
+            }
+            if let Some(head) = task.robust_list.take() {
+                robust.push((head, task.id, task.tgid, task.ttbr0));
+            }
+        }
+        let saved_ttbr0 = mmu::current_ttbr0();
+        for (head, id, tgid, ttbr0) in robust {
+            let switched = ttbr0 != 0 && ttbr0 != saved_ttbr0;
+            if switched {
+                mmu::switch_address_space(ttbr0);
+            }
+            crate::linux_abi::robust_list_exit(head, id, tgid);
+            if switched {
+                mmu::switch_address_space(saved_ttbr0);
+            }
         }
     }
 

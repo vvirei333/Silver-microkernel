@@ -73,6 +73,7 @@ const SYS_EXECVEAT: u64 = 281;
 const SYS_EXIT_GROUP: u64 = 94;
 const SYS_SET_TID_ADDRESS: u64 = 96;
 const SYS_SET_ROBUST_LIST: u64 = 99;
+const SYS_GET_ROBUST_LIST: u64 = 100;
 const SYS_CLOCK_GETTIME: u64 = 113;
 const SYS_KILL: u64 = 129;
 const SYS_TGKILL: u64 = 131;
@@ -471,7 +472,8 @@ fn dispatch_inner(
         // and sign-extended again.
         SYS_WAIT4 => finish(linux_wait4((args[0] as u32) as i32 as i64, args[1], args[2])),
         SYS_SET_TID_ADDRESS => scheduler::current_task_id(),
-        SYS_SET_ROBUST_LIST => 0, // single-threaded: nothing to register
+        SYS_SET_ROBUST_LIST => linux_set_robust_list(args[0], args[1]),
+        SYS_GET_ROBUST_LIST => linux_get_robust_list(args[0], args[1], args[2]),
         SYS_CLOCK_GETTIME => linux_clock_gettime(args[0], args[1]),
         SYS_RT_SIGPROCMASK => linux_rt_sigprocmask(args[0], args[1], args[2]),
         SYS_RT_SIGSUSPEND => linux_rt_sigsuspend(args[0], args[1]),

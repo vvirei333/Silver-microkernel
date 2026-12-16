@@ -163,6 +163,136 @@ pub fn futex_cleanup(task: u64) {
     FUTEX_WAITERS.lock().retain(|entry| entry.task != task);
 }
 
+
+/// Same untagging rule as `user_memory`: bionic/scudo may keep a heap tag in
+/// the top byte, which hardware ignores under TBI0 but software walks do not.
+fn robust_user_address(address: u64) -> u64 {
+    let stripped = address & 0x00ff_ffff_ffff_ffff;
+    if stripped < (1_u64 << 48) {
+        stripped
+    } else {
+        address
+    }
+}
+
+fn robust_read_u32(address: u64) -> Option<u32> {
+    let address = robust_user_address(address);
+    if !crate::mmu::valid_user_slice(address, 4) {
+        return None;
+    }
+    let mut raw = [0_u8; 4];
+    user_memory::copy_from_user(address, &mut raw).ok()?;
+    Some(u32::from_le_bytes(raw))
+}
+
+fn robust_write_u32(address: u64, value: u32) -> bool {
+    let address = robust_user_address(address);
+    if !crate::mmu::valid_user_slice_mut(address, 4) {
+        return false;
+    }
+    user_memory::copy_to_user(&value.to_le_bytes(), address).is_ok()
+}
+
+fn robust_read_u64(address: u64) -> Option<u64> {
+    let address = robust_user_address(address);
+    if !crate::mmu::valid_user_slice(address, 8) {
+        return None;
+    }
+    let mut raw = [0_u8; 8];
+    user_memory::copy_from_user(address, &mut raw).ok()?;
+    Some(u64::from_le_bytes(raw))
+}
+
+fn robust_write_u64(address: u64, value: u64) -> bool {
+    let address = robust_user_address(address);
+    if !crate::mmu::valid_user_slice_mut(address, 8) {
+        return false;
+    }
+    user_memory::copy_to_user(&value.to_le_bytes(), address).is_ok()
+}
+
+/// `set_robust_list(2)`: Linux validates the struct size and stores the head
+/// pointer; user memory is not dereferenced until the thread exits.
+pub(super) fn linux_set_robust_list(head: u64, len: u64) -> u64 {
+    if len != silver_microkernel::robust::ROBUST_LIST_HEAD_LEN {
+        return errno(EINVAL);
+    }
+    scheduler::set_current_robust_list(if head == 0 { None } else { Some(head) });
+    0
+}
+
+/// `get_robust_list(2)`: returns one thread's head pointer and struct size.
+pub(super) fn linux_get_robust_list(pid: u64, head_ptr: u64, len_ptr: u64) -> u64 {
+    let pid = pid as u32 as i32;
+    if pid < 0 {
+        return errno(ESRCH);
+    }
+    let lookup = pid as u64;
+    let Some(head) = scheduler::task_robust_list(lookup) else {
+        return errno(ESRCH);
+    };
+    if !robust_write_u64(len_ptr, silver_microkernel::robust::ROBUST_LIST_HEAD_LEN) {
+        return errno(EFAULT);
+    }
+    if !robust_write_u64(head_ptr, head.unwrap_or(0)) {
+        return errno(EFAULT);
+    }
+    0
+}
+
+/// Marks one dying thread's owned robust futex as owner-dead and wakes a
+/// waiter. Linux's `handle_futex_death`: only a word whose TID field still
+/// names this thread is touched; `FUTEX_WAITERS` is preserved while the TID
+/// is replaced by `FUTEX_OWNER_DIED`.
+fn handle_futex_death(address: u64, tid: u64, tgid: u64) {
+    let address = robust_user_address(address);
+    let Some(value) = robust_read_u32(address) else {
+        return;
+    };
+    let Some(new_value) = silver_microkernel::robust::death_replacement(value, tid as u32) else {
+        return;
+    };
+    if !robust_write_u32(address, new_value) {
+        return;
+    }
+    futex_wake_address(address, tgid, 1);
+}
+
+/// Walks a thread's robust futex list from user memory in the *currently
+/// active* address space. A malformed, looping or unmapped list simply stops
+/// the walk: it can never fault the kernel. Normal self-exit calls this in
+/// the dying task's own space; the reaper switches to the killed task's
+/// TTBR0 before calling it.
+pub fn robust_list_exit(head: u64, tid: u64, tgid: u64) {
+    let head = robust_user_address(head);
+    let Some(next) = robust_read_u64(head) else {
+        return;
+    };
+    let Some(offset) = robust_read_u64(head + 8).map(|raw| raw as i64) else {
+        return;
+    };
+    let pending = robust_read_u64(head + 16).unwrap_or(0);
+    let offset_bits = offset as u64;
+    let mut entry = next;
+    let mut visited = 0usize;
+    while entry != head && entry != 0 && visited < 2048 {
+        visited += 1;
+        // Read `next` before touching the futex: the mutex word and the list
+        // node share the user object, and a concurrent unlock may clear it.
+        let Some(entry_next) = robust_read_u64(entry) else {
+            break;
+        };
+        handle_futex_death(entry.wrapping_add(offset_bits), tid, tgid);
+        if entry_next == entry {
+            break;
+        }
+        entry = entry_next;
+    }
+    if pending != 0 {
+        handle_futex_death(pending.wrapping_add(offset_bits), tid, tgid);
+    }
+}
+
 pub(super) fn linux_mmap(
     address: u64,
     length: u64,

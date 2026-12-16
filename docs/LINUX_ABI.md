@@ -25,7 +25,9 @@ and the ABI translates Linux's syscall surface onto kernel services.
 Full matrix lives in [STATUS.md](STATUS.md); the groups:
 
 - **Process**: clone (threads/processes), fork, execve (+shebang
-  interpretation), wait4, exit/exit_group, set_tid_address, get/setsid.
+  interpretation), wait4, exit/exit_group, set_tid_address, get/setsid,
+  robust futex list (`set_robust_list`/`get_robust_list`; a dying thread
+  marks owned mutexes `FUTEX_OWNER_DIED` and wakes a waiter).
 - **Memory**: mmap/munmap/mprotect/madvise (private file-backed lazy fill,
   shared memfd windows, anonymous lazy reservations), brk.
 - **Descriptors**: fd tables with dup/dup2/dup3, fcntl, poll/ppoll/epoll,

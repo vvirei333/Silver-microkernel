@@ -66,6 +66,8 @@ fn exit_current_with_status_and_signal(raw_status: u64, signal: Option<u8>) -> !
     let defer_group = !is_thread && group_alive;
     #[cfg(feature = "linux-abi")]
     let clear_tid = current_task_mut().and_then(|task| task.clear_child_tid);
+    #[cfg(feature = "linux-abi")]
+    let robust_list = current_task_mut().and_then(|task| task.robust_list.take());
     // Kernel-side trace: syscall::print is discarded for tasks that do not own
     // the console, so a task dying silently leaves no user-visible evidence.
     // console writes here are raw MMIO pokes and stay visible for every task.
@@ -90,6 +92,10 @@ fn exit_current_with_status_and_signal(raw_status: u64, signal: Option<u8>) -> !
         let zero = 0_u32.to_le_bytes();
         let _ = crate::user_memory::copy_to_user(&zero, pointer);
         crate::linux_abi::futex_wake_address(pointer, tgid, 1);
+    }
+    #[cfg(feature = "linux-abi")]
+    if let Some(head) = robust_list {
+        crate::linux_abi::robust_list_exit(head, id, tgid);
     }
     crate::ipc::remove_task(id);
     // These tables are keyed by the group leader. A leader that leaves a live

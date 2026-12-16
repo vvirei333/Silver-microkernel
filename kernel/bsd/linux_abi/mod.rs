@@ -33,10 +33,11 @@ mod process;
 
 pub use dispatch::{dispatch, SYS_RT_SIGRETURN};
 pub use fs::{map_absolute, resolve};
-pub use memory::{futex_cleanup, futex_wake_address};
+pub use memory::{futex_cleanup, futex_wake_address, robust_list_exit};
 
 const EPERM: u64 = 1;
 const ENOENT: u64 = 2;
+const ESRCH: u64 = 3;
 const EIO: u64 = 5;
 const ENOEXEC: u64 = 8;
 const EBADF: u64 = 9;

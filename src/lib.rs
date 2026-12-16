@@ -45,6 +45,8 @@ pub mod reloc;
 pub mod sched_policy;
 #[path = "../kernel/bsd/sfs_format.rs"]
 pub mod sfs_format;
+#[path = "../kernel/libkern/robust.rs"]
+pub mod robust;
 #[path = "../kernel/libkern/sha256.rs"]
 pub mod sha256;
 #[path = "../kernel/platform/simplefb.rs"]
