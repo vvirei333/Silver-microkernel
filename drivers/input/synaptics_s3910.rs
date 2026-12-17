@@ -142,7 +142,6 @@ const ABS_X: u16 = 0;
 const ABS_Y: u16 = 1;
 const BTN_TOUCH: u16 = 0x14a;
 
-const MAX_OBJECTS: usize = 10;
 const MAX_CONFIG: usize = 128;
 const TCM_BUF: usize = 256;
 const TCM_FIRST_READ: usize = 9;
@@ -1154,30 +1153,6 @@ pub fn init() -> bool {
     true
 }
 
-// --- touch report configuration bytecode parser ---------------------------
-
-fn report_bits(report: &[u8], offset: usize, bits: usize) -> u32 {
-    if bits == 0 || bits > 32 || offset + bits > report.len() * 8 {
-        return 0;
-    }
-    let mut output = 0u32;
-    let mut remaining = bits;
-    let mut bit_offset = offset % 8;
-    let mut byte_offset = offset / 8;
-    while remaining > 0 {
-        let mut byte = report[byte_offset] >> bit_offset;
-        let available = 8 - bit_offset;
-        let take = available.min(remaining);
-        let mask = 0xFFu8 >> (8 - take);
-        byte &= mask;
-        output |= (byte as u32) << (bits - remaining);
-        bit_offset = 0;
-        byte_offset += 1;
-        remaining -= take;
-    }
-    output
-}
-
 /// Parses the device's touch report bytecode and returns the first active
 /// touch in panel coordinates.
 fn touch_report(payload: &[u8]) -> Option<(u16, u16)> {
@@ -1185,102 +1160,22 @@ fn touch_report(payload: &[u8]) -> Option<(u16, u16)> {
     if cfg_len == 0 {
         return None;
     }
-    let cfg = unsafe { core::slice::from_raw_parts(ptr::addr_of!(TOUCH_CONFIG).cast::<u8>(), cfg_len) };
-    let max_objects = MAX_OBJECTS;
-    let mut status = [0u8; MAX_OBJECTS];
-    let mut xs = [0u32; MAX_OBJECTS];
-    let mut ys = [0u32; MAX_OBJECTS];
-
-    let mut idx = 0usize;
-    let mut offset = 0usize;
-    let mut obj = 0usize;
-    let mut next = 0usize;
-    let mut objects = 0u32;
-    let mut end_foreach = 0usize;
-    let mut active_only = false;
-    let mut active_objects = 0u32;
-    let mut num_active_objects = false;
-    let mut count = 0usize;
-    while idx < cfg.len() && count < 4096 {
-        count += 1;
-        let code = cfg[idx];
-        idx += 1;
-        match code {
-            0 => break, // TOUCH_END
-            1 => {
-                obj = 0;
-                next = idx;
-                active_only = true;
-            }
-            2 => {
-                obj = 0;
-                next = idx;
-                active_only = false;
-            }
-            3 => {
-                end_foreach = idx;
-                if active_only {
-                    if num_active_objects {
-                        objects += 1;
-                        if objects < active_objects {
-                            idx = next;
-                        }
-                    } else if offset < payload.len() * 8 {
-                        idx = next;
-                    }
-                } else {
-                    obj += 1;
-                    if obj < max_objects {
-                        idx = next;
-                    }
-                }
-            }
-            4 => {
-                offset = (offset + 7) / 8 * 8;
-            }
-            _ => {
-                if idx >= cfg.len() {
-                    break;
-                }
-                let bits = cfg[idx] as usize;
-                idx += 1;
-                let value = report_bits(payload, offset, bits);
-                offset += bits;
-                match code {
-                    6 => obj = (value as usize).min(max_objects - 1),
-                    7 => status[obj] = value as u8,
-                    8 => xs[obj] = value,
-                    9 => ys[obj] = value,
-                    24 => {
-                        active_objects = value;
-                        num_active_objects = true;
-                        if value == 0 && end_foreach != 0 {
-                            idx = end_foreach;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
+    let cfg = unsafe {
+        core::slice::from_raw_parts(ptr::addr_of!(TOUCH_CONFIG).cast::<u8>(), cfg_len)
+    };
     let max_x = unsafe { *ptr::addr_of!(MAX_X) };
     let max_y = unsafe { *ptr::addr_of!(MAX_Y) };
+    let parsed = silver_microkernel::s3910_report::parse_report(cfg, payload, max_x, max_y);
     let mut first = None;
-    let mut any = false;
-    for index in 0..max_objects {
-        if status[index] != 1 && status[index] != 2 {
-            continue;
-        }
-        let x = xs[index].min(max_x.saturating_sub(1));
-        let y = ys[index].min(max_y.saturating_sub(1));
+    for index in 0..parsed.count {
+        let (x, y) = parsed.points[index];
         emit(EV_ABS, ABS_X, x as i32);
         emit(EV_ABS, ABS_Y, y as i32);
-        any = true;
         if first.is_none() {
-            first = Some((x as u16, y as u16));
+            first = Some((x, y));
         }
     }
-    if any {
+    if parsed.count > 0 {
         if !DOWN.swap(true, Ordering::AcqRel) {
             emit(EV_KEY, BTN_TOUCH, 1);
         }

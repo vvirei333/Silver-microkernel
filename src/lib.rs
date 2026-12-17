@@ -34,6 +34,8 @@ pub mod pci;
 pub mod phys_range;
 #[path = "../kernel/platform/sdhci_protocol.rs"]
 pub mod sdhci_protocol;
+#[path = "../kernel/platform/s3910_report.rs"]
+pub mod s3910_report;
 // The synthetic procfs lives in the bin crate; compile its pure path resolver
 // here only for host tests so `/proc/self/fd` regressions are caught.
 #[cfg(test)]
