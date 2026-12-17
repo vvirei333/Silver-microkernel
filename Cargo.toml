@@ -52,6 +52,9 @@ gdb-stub = []
 # environment; this only switches the compiled DRAM constants.
 gunyah-vm = []
 fog = []
+# Realme GT Neo 5 (SM8475 "ossi"/cape-v2): same FDT-driven Qualcomm
+# bring-up path as fog, with its own DRAM base/link slot linker script.
+ossi = ["fog"]
 # Bisect switch: ignore the live tree's framebuffer description and use the
 # built-in SM6225 panel. Only for diagnosing a tree-described panel.
 fog-panel-builtin = ["fog"]

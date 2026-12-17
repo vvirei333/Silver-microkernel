@@ -54,7 +54,9 @@ fn main() {
     // Redmi 10C both use 0x4000_0000, while the fog linker script records the
     // ABL hand-over address. The script also defines `__dram_base` for the
     // boot stub and `mmu.rs`.
-    let linker = if env::var_os("CARGO_FEATURE_FOG").is_some() {
+    let linker = if env::var_os("CARGO_FEATURE_OSSI").is_some() {
+        "linker_ossi.ld"
+    } else if env::var_os("CARGO_FEATURE_FOG").is_some() {
         "linker_fog.ld"
     } else {
         "linker.ld"

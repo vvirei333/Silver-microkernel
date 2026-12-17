@@ -70,7 +70,14 @@ pub fn auto_reset_remaining() -> Option<u64> {
     None
 }
 
-pub const FOG_COMPATIBLE: [&str; 2] = ["qcom,khaje", "qcom,sm6225"];
+pub const FOG_COMPATIBLE: [&str; 6] = [
+    "qcom,khaje",
+    "qcom,sm6225",
+    "qcom,cape",
+    "qcom,waipio",
+    "qcom,sm8450",
+    "qcom,sm8475",
+];
 
 /// Everything the kernel learned from the live tree. Zeroed fields mean "not
 /// provided", never "known to be zero".
