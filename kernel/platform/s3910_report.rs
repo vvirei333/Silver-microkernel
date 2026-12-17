@@ -218,6 +218,54 @@ mod tests {
     }
 
     #[test]
+    fn foreach_active_repeats_for_reported_active_count() {
+        // Active count (4 bits) precedes FOREACH_ACTIVE; each record carries
+        // object index:1, status:2, x:8, y:8.
+        let cfg = [
+            24, 4,        // TOUCH_NUM_OF_ACTIVE_OBJECTS
+            1,            // FOREACH_ACTIVE
+            6, 1,         // object index
+            7, 2,         // status
+            8, 8,         // x
+            9, 8,         // y
+            3,            // END_FOREACH
+            0,            // END
+        ];
+        let bits: u128 = 2u128
+            | (1u128 << 5)
+            | (0x11u128 << 7)
+            | (0x22u128 << 15)
+            | (1u128 << 23)
+            | (1u128 << 24)
+            | (0x33u128 << 26)
+            | (0x44u128 << 34);
+        let payload = bits.to_le_bytes();
+        let parsed = parse_report(&cfg, &payload, 1000, 1000);
+        assert_eq!(parsed.count, 2);
+        assert_eq!(parsed.points[0], (0x11, 0x22));
+        assert_eq!(parsed.points[1], (0x33, 0x44));
+    }
+
+    #[test]
+    fn get_object_index_selects_object_slot() {
+        // Place a touch into object index 2 from a 2-bit index field.
+        let cfg = [
+            2,
+            6, 2,         // get object index
+            7, 2,         // status = 1
+            8, 8,         // x
+            9, 8,         // y
+            3,
+            0,
+        ];
+        let bits: u64 = 2u64 | (1u64 << 2) | (0x40u64 << 4) | (0x50u64 << 12);
+        let payload = bits.to_le_bytes();
+        let parsed = parse_report(&cfg, &payload, 1000, 1000);
+        assert_eq!(parsed.count, 1);
+        assert_eq!(parsed.points[0], (0x40, 0x50));
+    }
+
+    #[test]
     fn align_code_rounds_offset_to_next_byte() {
         let cfg = [
             2,
