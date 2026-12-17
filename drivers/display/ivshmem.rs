@@ -1,15 +1,14 @@
 //! QEMU ivshmem surface for Linux compositors.
 //!
 //! The host viewer maps the same shared-memory file and expects the `WIN1`
-//! header the native Wolfser publishes. A Linux process cannot program a PCI
+//! header the window protocol publishes. A Linux process cannot program a PCI
 //! BAR or map physical memory, so the kernel performs the tiny amount of PCI
 //! setup once and exposes the BAR through `/dev/ivshmem`; `mmap` on that
 //! device maps the host-shared pages Non-Cacheable.
 //!
 //! QEMU `virt` is the only platform where the Linux personality runs today.
 //! The device is located through ECAM, so the address does not depend on a
-//! hard-coded bus/device pair; the BAR target is the same 0x1040_0000 window
-//! Wolfser uses.
+//! hard-coded bus/device pair; the BAR target is the 0x1040_0000 window.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 

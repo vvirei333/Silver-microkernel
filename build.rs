@@ -190,7 +190,6 @@ fn main() {
         ("say", "say.elf"),
         ("sl", "sl.elf"),
         ("utils", "utils.elf"),
-        ("wolfser", "wolfser.elf"),
         ("secprobe", "secprobe.elf"),
         ("uart_driver", "uart_driver.elf"),
         ("net_driver", "net_driver.elf"),

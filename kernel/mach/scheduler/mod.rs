@@ -4784,8 +4784,8 @@ pub fn map_phys_to_current(phys_addr: usize, size: usize) -> Option<usize> {
     map_phys_to_current_mode(phys_addr, size, false)
 }
 
-/// Maps a device-window range as Normal Non-Cacheable. Used by Wolfser's
-/// ivshmem surface, which is host RAM rather than a register bank.
+/// Maps a device-window range as Normal Non-Cacheable for host-shared
+/// buffers (ivshmem), which are host RAM rather than a register bank.
 pub fn map_phys_nc_to_current(phys_addr: usize, size: usize) -> Option<usize> {
     map_phys_to_current_mode(phys_addr, size, true)
 }

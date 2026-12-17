@@ -306,7 +306,7 @@ pub fn mmio_range(program: u64) -> Option<Range> {
         crate::user_program::HOWLER => uart_range(),
         // The shell holds the GIC range only to delegate it to the IRQ probe.
         crate::user_program::HOWL => gic_range(),
-        // NET_DRIVER and WOLFSER obtain their BAR ranges through
+        // NET_DRIVER obtains its BAR ranges through
         // SYS_MMIO_CLAIM after PCI enumeration; the platform only publishes
         // the window below.
         _ => None,
@@ -341,7 +341,7 @@ fn dtb_uart_range() -> Option<Range> {
 pub fn bound(program: u64) -> bool {
     match program {
         crate::user_program::HOWLER => mmio_range(program).is_some(),
-        crate::user_program::NET_DRIVER | crate::user_program::WOLFSER => pci_window().is_some(),
+        crate::user_program::NET_DRIVER => pci_window().is_some(),
         _ => false,
     }
 }

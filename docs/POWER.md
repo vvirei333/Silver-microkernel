@@ -130,7 +130,7 @@ just to be inspected.
    resident, so a foreground return is instant;
 
 Victim selection is an **allowlist** of app-like programs (`ls`, `cat`, `echo`,
-`say`, `sl`, `utils`, `wolfser`, `bigdir`, `bigfile`, dynamically loaded
+`say`, `sl`, `utils`, `bigdir`, `bigfile`, dynamically loaded
 apps). Kernel tasks, idle contexts, supervisors, the shell, drivers, the
 binder broker and the two power daemons are never candidates, even if their
 state looks runnable. Newest-first is a policy choice: background apps are

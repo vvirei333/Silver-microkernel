@@ -723,7 +723,7 @@ pub(super) fn linux_kill(pid: i64, signal: u64) -> u64 {
         // 0 in this system, so a uid comparison would authorize everything;
         // the real boundary is the kernel object graph: self, own threads,
         // parent/child, an explicit CAP_KILL handle, or another Linux task.
-        // Native daemons (net_server, wolfser, drivers) are unreachable from
+        // Native daemons (net_server, drivers) are unreachable from
         // a stray pid guess.
         if !may_signal(task, target) {
             return errno(EPERM);

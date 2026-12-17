@@ -98,8 +98,8 @@ Authority is a capability, not an id (`src/capability.rs`):
   authority: the caller must hold `CAP_PCI`, the range must lie in the
   platform PCI window, no other live task may have claimed an overlapping
   range, and the kernel records the claim and inserts a region-scoped
-  `CAP_MMIO`. Claims are released on every teardown path. `net_driver` and
-  Wolfser use this instead of a whole-window grant.
+  `CAP_MMIO`. Claims are released on every teardown path. `net_driver` uses
+  this instead of a whole-window grant.
 - A range may be delegated down with `SYS_MMIO_GRANT(recipient, base, size)`:
   the caller must hold a covering range and the recipient must be itself or
   its own child. The shell uses this to give the IRQ/MMIO probe the GIC range.

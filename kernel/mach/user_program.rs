@@ -15,8 +15,6 @@ pub const NET_SERVER: u64 = 13;
 pub const BIGDIR: u64 = 17;
 pub const BIGFILE: u64 = 18;
 pub const UTILS: u64 = 19;
-/// Wolfser: the network browser that draws into the host-shared ivshmem surface.
-pub const WOLFSER: u64 = 20;
 /// Native security regression probe (M2 capability gates). No initial rights:
 /// the shell grants CAP_MMIO for the run, and the probe grants it down to the
 /// owner/attacker children it spawns.
@@ -52,12 +50,6 @@ static SL_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sl.elf"));
 static NET_DRIVER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/net_driver.elf"));
 static NET_SERVER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/net_server.elf"));
 static UTILS_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/utils.elf"));
-/// The fog image is console-only and its relocation proof has a 3.5 MiB
-/// source/destination gap. The litehtml-linked browser is ~3 MB, so embedding
-/// it would make the relocated image overlap its own source. QEMU builds
-/// still carry it.
-#[cfg(not(feature = "fog"))]
-static WOLFSER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wolfser.elf"));
 static SECPROBE_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/secprobe.elf"));
 #[cfg(feature = "android-personality")]
 static ANDROID_INIT_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/android_init.elf"));
@@ -89,8 +81,6 @@ pub fn image(program: u64) -> Option<&'static [u8]> {
         NET_DRIVER => Some(NET_DRIVER_ELF),
         NET_SERVER => Some(NET_SERVER_ELF),
         UTILS => Some(UTILS_ELF),
-        #[cfg(not(feature = "fog"))]
-        WOLFSER => Some(WOLFSER_ELF),
         SECPROBE => Some(SECPROBE_ELF),
         #[cfg(feature = "android-personality")]
         ANDROID_INIT => Some(ANDROID_INIT_ELF),
