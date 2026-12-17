@@ -249,7 +249,7 @@ pub(super) fn poll_loop(fds_pointer: u64, nfds: u64, timeout_ms: Option<u64>) ->
     let task = scheduler::current_task_id();
     loop {
         if crate::linux_signal::interrupts_wait(task) {
-            return Err(errno(EINTR));
+            return Err(EINTR);
         }
         let mut ready = 0u64;
         let mut entries: Vec<(i32, i16, i16)> = Vec::with_capacity(count);

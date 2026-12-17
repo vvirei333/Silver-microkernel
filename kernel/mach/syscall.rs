@@ -188,6 +188,9 @@ pub const SYS_PORT_DEATH: u64 = 128;
 /// binder broker to make `BitTube`s for services that hand file descriptors
 /// to clients; descriptor policy stays in EL0.
 pub const SYS_SOCKETPAIR: u64 = 115;
+/// `SYS_FD_SEND(fd, buffer, length)`: sends one datagram on an AF_UNIX socket
+/// descriptor in the caller's table (the broker's synthetic vsync BitTube).
+pub const SYS_FD_SEND: u64 = 129;
 
 const ARGUMENT_LIMIT: usize = 192;
 const PATH_LIMIT: usize = 191;
@@ -467,6 +470,7 @@ fn dispatch_for_personality(frame: &mut [u64; FRAME_QUADWORDS], number: u64) -> 
         SYS_PORT_REPLY => sys_port_reply(frame[0], frame[1], frame[2]),
         SYS_PORT_DEATH => sys_port_death(),
         SYS_SOCKETPAIR => sys_socketpair(frame[0]),
+        SYS_FD_SEND => sys_fd_send(frame[0], frame[1], frame[2]),
         SYS_PLATFORM_INFO => sys_platform_info(frame[0], frame[1]),
         SYS_TASK_LIST => sys_task_list(frame[0], frame[1]),
         SYS_SPAWN_ARGS => sys_spawn_with_args(frame[0], frame[1], frame[2], frame[3]),
@@ -1802,6 +1806,24 @@ fn sys_port_fetch_id(ptr: u64, capacity: u64, sender_ptr: u64) -> u64 {
         return SYSCALL_ERROR;
     }
     ((seq & 0xffff_ffff) << 32) | (len as u64 & 0xffff_ffff)
+}
+
+/// `SYS_FD_SEND(fd, buffer, length)`: writes bytes to a socket descriptor in
+/// the caller's table. Used by the broker to deliver synthetic vsync BitTube
+/// events to the display event receivers.
+fn sys_fd_send(fd: u64, buffer_ptr: u64, len: u64) -> u64 {
+    let len = len as usize;
+    if len == 0 || len > IO_LIMIT {
+        return SYSCALL_ERROR;
+    }
+    let mut bytes = alloc::vec![0_u8; len];
+    if user_memory::copy_from_user(buffer_ptr, &mut bytes).is_err() {
+        return SYSCALL_ERROR;
+    }
+    match crate::linux_fd::socket_send(scheduler::current_task_id(), fd, &bytes, &[], true) {
+        Ok(_) => 0,
+        Err(_) => SYSCALL_ERROR,
+    }
 }
 
 /// `SYS_PORT_DEATH()`: returns the next retired process tgid for the binder

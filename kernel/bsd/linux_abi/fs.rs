@@ -800,16 +800,40 @@ fn binder_fixup_reply(
                     break;
                 }
                 if cmd == BR_TRANSACTION || cmd == BR_REPLY {
-                    end = pos;
-                    break;
+                    // Transactions delivered before the completion (for
+                    // example a synthetic service invoking a callback while
+                    // acknowledging a oneway call) carry an inline parcel.
+                    if pos + 68 > reply.len() {
+                        end = pos;
+                        break;
+                    }
+                    let data_size = u64_at(pos + 4 + 32) as usize;
+                    let offsets_size = u64_at(pos + 4 + 40) as usize;
+                    let Some(next) = pos
+                        .checked_add(68)
+                        .and_then(|value| value.checked_add(data_size))
+                        .and_then(|value| value.checked_add(offsets_size))
+                    else {
+                        end = pos;
+                        break;
+                    };
+                    if next > reply.len() {
+                        end = pos;
+                        break;
+                    }
+                    pos = next;
+                    continue;
                 }
                 let size = ((cmd >> 16) & 0x3fff) as usize;
-                let step = 4 + size;
-                if pos + step > reply.len() {
+                let Some(next) = pos.checked_add(4 + size) else {
+                    end = pos;
+                    break;
+                };
+                if next > reply.len() {
                     end = pos;
                     break;
                 }
-                pos += step;
+                pos = next;
             }
             reply = &reply[..end];
         }
