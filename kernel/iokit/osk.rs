@@ -14,6 +14,7 @@ use silver_microkernel::simplefb::{Canvas, Info};
 use crate::console;
 use crate::fb_log;
 use crate::nvt_touch;
+use crate::synaptics_s3910;
 use crate::memory;
 
 #[path = "../platform/font5x7.rs"]
@@ -333,7 +334,11 @@ pub fn init() {
         return;
     }
     console::write_str("OSK: init\r\n");
-    let ready = nvt_touch::init();
+    let ready = if synaptics_s3910::present_from_dt() {
+        synaptics_s3910::init()
+    } else {
+        nvt_touch::init()
+    };
     TOUCH_READY.store(ready, Ordering::Release);
     if !ready {
         console::write_str("TOUCH: keyboard overlay is visible but input is offline\r\n");
@@ -358,7 +363,12 @@ pub fn poll() {
         return;
     }
     status_line();
-    if let Some((x, y)) = nvt_touch::poll() {
+    let point = if synaptics_s3910::is_ready() {
+        synaptics_s3910::poll()
+    } else {
+        nvt_touch::poll()
+    };
+    if let Some((x, y)) = point {
         on_tap(x, y);
     }
 }
@@ -378,7 +388,9 @@ fn status_line() {
     console::write_str("STATUS touch=");
     console::write_dec_u64(TOUCH_READY.load(Ordering::Acquire) as u64);
     console::write_str(" dt=");
-    console::write_dec_u64(nvt_touch::bound_from_dt() as u64);
+    console::write_dec_u64(
+        (nvt_touch::bound_from_dt() || synaptics_s3910::bound_from_dt()) as u64,
+    );
     if let Some(seconds) = crate::fog::auto_reset_remaining() {
         console::write_str(" reset=");
         console::write_dec_u64(seconds);

@@ -93,6 +93,9 @@ mod geni_uart;
 #[path = "../drivers/input/nvt_touch.rs"]
 mod nvt_touch;
 #[cfg(all(not(feature = "std"), feature = "fog", not(feature = "fog-drm-test")))]
+#[path = "../drivers/input/synaptics_s3910.rs"]
+mod synaptics_s3910;
+#[cfg(all(not(feature = "std"), feature = "fog", not(feature = "fog-drm-test")))]
 #[path = "../kernel/iokit/osk.rs"]
 mod osk;
 #[cfg(not(feature = "std"))]
