@@ -72,7 +72,7 @@ _start:
 
     // PML4[0] -> PDPT; PDPT[i] -> 2 MiB page i (identity, RW, present).
     movl $(PAGE_TABLES + 4096), %eax
-    orl $3, %eax
+    orl $7, %eax                // present | RW | U/S (all levels need U/S for ring3)
     movl %eax, PAGE_TABLES
     movl $0x83, %eax          // present | writable | huge page
     movl $(PAGE_TABLES + 4096), %edi
@@ -82,6 +82,8 @@ _start:
     addl $0x200000, %eax
     addl $8, %edi
     loop 1b
+
+    orl $4, (PAGE_TABLES + 4096)  // U/S on PDPT[0]: ring3 may touch the image page
 
     movl $PAGE_TABLES, %eax
     movl %eax, %cr3
@@ -101,11 +103,11 @@ _start:
     movl %eax, %cr0
 
     lgdt gdt64_descriptor
-    ljmp $0x08, $long_mode_entry
+    ljmp $0x10, $long_mode_entry
 
     .code64
 long_mode_entry:
-    movw $0x10, %ax
+    movw $0x08, %ax
     movw %ax, %ds
     movw %ax, %es
     movw %ax, %ss
@@ -119,16 +121,136 @@ long_mode_entry:
 
     .align 8
 gdt64:
-    .quad 0                   // null
-    .quad 0x00AF9A000000FFFF  // kernel code64: L=1, R/X
-    .quad 0x00CF92000000FFFF  // kernel data64
+    .quad 0                   // 0x00 null
+    .quad 0x00CF92000000FFFF  // 0x08 kernel data64 (idx1)
+    .quad 0x00AF9A000000FFFF  // 0x10 kernel code64: L=1, R/X (idx2)
+    .quad 0x00CFF2000000FFFF  // 0x18 user data64, ring3 (idx3) -> 0x1B
+    .quad 0x00AFFA000000FFFF  // 0x20 user code64: L=1, ring3 (idx4) -> 0x23
 gdt64_descriptor:
     .word gdt64_descriptor - gdt64 - 1
     .long gdt64
 
+    // ---- syscall entry (ring3 -> ring0 via `syscall`) -------------------
+    // STAR was programmed by kmain: CS=kernel code (0x10), sysret CS=+16
+    // (user code 0x20|3), sysret SS=+8 (user data 0x18|3).
+    // Entry stack is the USER stack; switch to the syscall kernel stack,
+    // stash the user RSP, shuffle args to the SysV handler ABI
+    // (num=rdi, a0=rsi, a1=rdx, a2=rcx, a3=r8), call, then sysretq.
+    .section .text, "ax"
+    .global syscall_entry
+syscall_entry:
+    movq %rsp, USER_RSP(%rip)
+    lea syscall_stack_top(%rip), %rsp
+    pushq %rcx                // return RIP (restored for sysret)
+    pushq %r11                // return RFLAGS
+    pushq %r10                // a3
+    pushq %rdx                // a2
+    pushq %rsi                // a1
+    pushq %rdi                // a0
+    movq %rax, %rdi           // syscall number
+    movq (%rsp), %rsi         // a0
+    movq 8(%rsp), %rdx        // a1
+    movq 16(%rsp), %rcx       // a2
+    movq 24(%rsp), %r8        // a3
+    call syscall_dispatch
+    addq $32, %rsp            // drop the four arg copies
+    popq %r11                 // return RFLAGS
+    popq %rcx                 // return RIP
+    movq USER_RSP(%rip), %r10
+    movq %r10, %rsp
+    sysretq
+
+    // ---- default exception stub ------------------------------------------
+    // CPU pushes [rip, cs, rflags] (+rsp/ss from ring3); the stub adds a
+    // dummy error word and vector 255, saves the scratch bank, and calls
+    // the Rust reporter, which prints and halts.
+    .global isr_default
+isr_default:
+    pushq $0                  // dummy error code
+    pushq $255                // vector placeholder
+    pushq %rax
+    pushq %rcx
+    pushq %rdx
+    pushq %rsi
+    pushq %rdi
+    pushq %r8
+    pushq %r9
+    pushq %r10
+    pushq %r11
+    movq %rsp, %rdi
+    call exception_report
+1:  cli
+    hlt
+    jmp 1b
+
+    // Timer IRQ stub (vector 32 after PIC remap): same register frame as
+    // `isr_default`, but returns via iretq after the Rust handler EOIs.
+    .global isr_timer
+isr_timer:
+    pushq $0
+    pushq $32
+    pushq %rax
+    pushq %rcx
+    pushq %rdx
+    pushq %rsi
+    pushq %rdi
+    pushq %r8
+    pushq %r9
+    pushq %r10
+    pushq %r11
+    movq %rsp, %rdi
+    call timer_handler
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rdi
+    popq %rsi
+    popq %rdx
+    popq %rcx
+    popq %rax
+    addq $16, %rsp
+    iretq
+
+    // ---- embedded ring3 test program --------------------------------------
+    // Prints via SYS 6 (ptr=rdi, len=rsi), checks SYS 7 (whoami) == 42,
+    // then SYS 1 (exit marker) and spins. The kernel reports each syscall
+    // on COM1; QEMU is stopped by the harness timeout.
+    .global user_test_entry
+user_test_entry:
+    movq $6, %rax
+    leaq user_msg(%rip), %rdi
+    movq $(user_msg_end - user_msg), %rsi
+    syscall
+    movq $7, %rax
+    syscall
+    cmpq $42, %rax
+    jne 2f
+    movq $1, %rax
+    syscall
+1:  jmp 1b
+2:  jmp 2b
+
+    .section .rodata
+user_msg:
+    .ascii "hello from ring3 via syscall\r\n"
+user_msg_end:
+
     .section .bss
     .align 16
-    .comm boot_stack, 65536
+    .global syscall_stack
+syscall_stack:
+    .skip 65536
+    .global syscall_stack_top
+syscall_stack_top:
+    .global user_stack
+user_stack:
+    .skip 16384
+    .global user_stack_top
+user_stack_top:
+    .global boot_stack
+boot_stack:
+    .skip 65536
     .global boot_stack_top
 boot_stack_top:
 "#, options(att_syntax));
@@ -332,6 +454,335 @@ fn multiboot_memory_kib(info_ptr: u64) -> Option<(u32, u32)> {
     ))
 }
 
+
+// ---------------------------------------------------------------------------
+// User-mode transition infrastructure (stage 2): runtime GDT + TSS, IDT,
+// syscall MSRs, the ring3 test entry and the kernel syscall dispatcher.
+// The boot GDT gets us into long mode; this richer table is installed by
+// `kmain` once Rust is running, exactly like a real kernel would reload
+// its descriptors after early boot.
+// ---------------------------------------------------------------------------
+
+#[allow(dead_code)]
+const KDATA_SEL: u64 = 0x08;
+const KCODE_SEL: u64 = 0x10;
+const UDATA_SEL: u64 = 0x18;
+const UCODE_SEL: u64 = 0x20;
+const TSS_SEL: u64 = 0x28;
+const UDATA_R3: u64 = UDATA_SEL | 3;
+const UCODE_R3: u64 = UCODE_SEL | 3;
+
+#[no_mangle]
+static mut USER_RSP: u64 = 0;
+
+extern "C" {
+    fn syscall_entry();
+    fn isr_default();
+    fn isr_timer();
+    fn user_test_entry();
+    static user_stack_top: u8;
+    static boot_stack_top: u8;
+}
+
+// 104-byte TSS as raw bytes: `rsp0` lives at offset 4 (right after a u32
+// reserved word), which `repr(C)` would pad to 8 — the CPU reads offset 4,
+// so a padded struct hands it a garbage kernel stack. Offsets are written
+// by hand below.
+static mut TSS: [u8; 104] = [0; 104];
+
+static mut GDT: [u64; 7] = [0; 7];
+
+#[repr(C, packed)]
+struct TableDescriptor {
+    limit: u16,
+    base: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct IdtEntry {
+    offset_low: u16,
+    selector: u16,
+    ist: u8,
+    attributes: u8,
+    offset_mid: u16,
+    offset_high: u32,
+    reserved: u32,
+}
+
+static mut IDT: [IdtEntry; 256] = [IdtEntry {
+    offset_low: 0,
+    selector: 0,
+    ist: 0,
+    attributes: 0,
+    offset_mid: 0,
+    offset_high: 0,
+    reserved: 0,
+}; 256];
+
+fn wrmsr(msr: u32, value: u64) {
+    unsafe {
+        core::arch::asm!(
+            "wrmsr",
+            in("ecx") msr,
+            in("eax") value as u32,
+            in("edx") (value >> 32) as u32,
+            options(nostack, preserves_flags),
+        );
+    }
+}
+
+fn rdmsr(msr: u32) -> u64 {
+    let lo: u32;
+    let hi: u32;
+    unsafe {
+        core::arch::asm!(
+            "rdmsr",
+            in("ecx") msr,
+            lateout("eax") lo,
+            lateout("edx") hi,
+            options(nostack, preserves_flags),
+        );
+    }
+    ((hi as u64) << 32) | lo as u64
+}
+
+/// Remap the legacy 8259 PICs to vectors 32..47 (their reset vectors
+/// 8..15 collide with CPU exceptions) and leave only IRQ0 (timer)
+/// unmasked. IOAPIC/LAPIC replace this later; QEMU q35 still exposes the
+/// pair and the PIT ticks without any setup.
+fn pic_remap_timer_only() {
+    unsafe {
+        outb(0x20, 0x11); // ICW1: initialise, ICW4 follows
+        outb(0xA0, 0x11);
+        outb(0x21, 32); // ICW2: master vectors 32..39
+        outb(0xA1, 40); // ICW2: slave vectors 40..47
+        outb(0x21, 0x04); // ICW3: slave on IRQ2
+        outb(0xA1, 0x02); // ICW3: cascade identity
+        outb(0x21, 0x01); // ICW4: 8086 mode
+        outb(0xA1, 0x01);
+        outb(0x21, 0xFF); // mask everything...
+        outb(0xA1, 0xFF);
+        outb(0x21, 0xFE); // ...except IRQ0 (timer)
+    }
+}
+
+static mut TIMER_TICKS: u64 = 0;
+
+/// Timer IRQ handler: count, EOI, report the first tick once. Runs on the
+/// ring0 stack switched via TSS (from ring3) or the interrupted ring0 stack.
+#[no_mangle]
+pub extern "C" fn timer_handler(_frame: *const ExceptionFrame) {
+    let tick = unsafe {
+        let t = core::ptr::addr_of_mut!(TIMER_TICKS);
+        *t += 1;
+        *t
+    };
+    unsafe { outb(0x20, 0x20) }; // EOI to master
+    if tick == 1 {
+        write_str("[timer] first tick (IRQ0 vector 32, EOI sent)\r\n");
+    }
+}
+
+fn install_user_tables() {
+    pic_remap_timer_only();
+    let tss_addr = core::ptr::addr_of_mut!(TSS) as u64;
+    let boot_top = core::ptr::addr_of!(boot_stack_top) as u64;
+    unsafe {
+        // rsp0 @4, IOPB offset @102 (=104: no I/O bitmap).
+        core::ptr::write(core::ptr::addr_of_mut!(TSS) as *mut u8 as *mut u64, 0);
+        core::ptr::write((core::ptr::addr_of_mut!(TSS) as *mut u8).add(4) as *mut u64, boot_top);
+        core::ptr::write((core::ptr::addr_of_mut!(TSS) as *mut u8).add(102) as *mut u16, 104u16);
+    }
+    let tss_limit: u64 = 103;
+    let tss_lo = tss_limit
+        | ((tss_addr & 0xFFFF) << 16)
+        | (((tss_addr >> 16) & 0xFF) << 32)
+        | (0x89u64 << 40)
+        | (((tss_addr >> 24) & 0xFF) << 48)
+        | (((tss_addr >> 32) & 0xFF) << 56);
+    let tss_hi = tss_addr >> 32;
+    let gdt = [
+        0u64,
+        0x00CF_9200_0000_FFFF, // kernel data
+        0x00AF_9A00_0000_FFFF, // kernel code
+        0x00CF_F200_0000_FFFF, // user data
+        0x00AF_FA00_0000_FFFF, // user code
+        tss_lo,
+        tss_hi,
+    ];
+    unsafe {
+        core::ptr::write(core::ptr::addr_of_mut!(GDT), gdt);
+        let desc = TableDescriptor {
+            limit: (core::mem::size_of::<[u64; 7]>() - 1) as u16,
+            base: core::ptr::addr_of!(GDT) as u64,
+        };
+        core::arch::asm!(
+            "lgdt [{d}]",
+            "ltr ax",
+            d = in(reg) &desc,
+            in("ax") TSS_SEL as u16,
+            options(nostack, preserves_flags),
+        );
+    }
+
+    // IDT: vectors 0..32 to the default reporter for now (stage 2); real
+    // per-vector handlers land with the timer/APIC stage.
+    let handler = isr_default as *const () as usize as u64;
+    unsafe {
+        let idt = core::ptr::addr_of_mut!(IDT);
+        for i in 0..32 {
+            core::ptr::write(
+                (*idt).as_mut_ptr().add(i),
+                IdtEntry {
+                    offset_low: handler as u16,
+                    selector: KCODE_SEL as u16,
+                    ist: 0,
+                    attributes: 0x8E,
+                    offset_mid: (handler >> 16) as u16,
+                    offset_high: (handler >> 32) as u32,
+                    reserved: 0,
+                },
+            );
+        }
+        // Vector 32 (timer after PIC remap) gets the returning stub.
+        let timer = isr_timer as *const () as usize as u64;
+        core::ptr::write(
+            (*idt).as_mut_ptr().add(32),
+            IdtEntry {
+                offset_low: timer as u16,
+                selector: KCODE_SEL as u16,
+                ist: 0,
+                attributes: 0x8E,
+                offset_mid: (timer >> 16) as u16,
+                offset_high: (timer >> 32) as u32,
+                reserved: 0,
+            },
+        );
+        let desc = TableDescriptor {
+            limit: (core::mem::size_of::<[IdtEntry; 256]>() - 1) as u16,
+            base: idt as u64,
+        };
+        core::arch::asm!("lidt [{d}]", d = in(reg) &desc, options(nostack, preserves_flags));
+    }
+
+    // syscall/sysret machinery: STAR (syscall CS = kernel code, sysret
+    // CS = +16 = user code, sysret SS = +8 = user data), LSTAR handler,
+    // SFMASK clears IF on entry, EFER.SCE enables the instruction.
+    wrmsr(0xC000_0081, (KCODE_SEL << 48) | (KCODE_SEL << 32));
+    wrmsr(0xC000_0082, syscall_entry as *const () as usize as u64);
+    wrmsr(0xC000_0084, 1 << 9);
+    wrmsr(0xC000_0080, rdmsr(0xC000_0080) | 1);
+}
+
+/// Enter the embedded ring3 test program via `iretq`. Never returns.
+fn enter_user_test() -> ! {
+    install_user_tables();
+    unsafe {
+        write_str("tss rsp0=");
+        write_hex(core::ptr::read((core::ptr::addr_of!(TSS) as *const u8).add(4) as *const u64));
+        write_str(" gdt5=");
+        write_hex(core::ptr::read((core::ptr::addr_of!(GDT) as *const u64).add(5)));
+        write_str(" gdt6=");
+        write_hex(core::ptr::read((core::ptr::addr_of!(GDT) as *const u64).add(6)));
+        write_str("\r\n");
+    }
+    write_str("entering ring3 (iretq)...\r\n");
+    let entry = user_test_entry as *const () as usize as u64;
+    let stack = core::ptr::addr_of!(user_stack_top) as u64;
+    unsafe {
+        core::arch::asm!(
+            "push {ss}",
+            "push {rsp}",
+            "push {flags}",
+            "push {cs}",
+            "push {rip}",
+            "iretq",
+            ss = in(reg) UDATA_R3,
+            rsp = in(reg) stack,
+            flags = in(reg) 0x202u64,
+            cs = in(reg) UCODE_R3,
+            rip = in(reg) entry,
+            options(nostack, noreturn),
+        );
+    }
+}
+
+/// Interrupt/exception frame built by `isr_default` (see the asm stub).
+#[repr(C)]
+pub struct ExceptionFrame {
+    r11: u64,
+    r10: u64,
+    r9: u64,
+    r8: u64,
+    rdi: u64,
+    rsi: u64,
+    rdx: u64,
+    rcx: u64,
+    rax: u64,
+    vector: u64,
+    error: u64,
+    rip: u64,
+    cs: u64,
+    rflags: u64,
+    rsp: u64,
+    ss: u64,
+}
+
+#[no_mangle]
+pub extern "C" fn exception_report(frame: *const ExceptionFrame) -> ! {
+    unsafe {
+        let f = &*frame;
+        write_str("\r\nEXCEPTION rip=");
+        write_hex(f.rip);
+        write_str(" cs=");
+        write_hex(f.cs);
+        write_str(" rsp=");
+        write_hex(f.rsp);
+        write_str(" ss=");
+        write_hex(f.ss);
+        write_str("\r\nstage2: default handler halting (per-vector handlers pending)\r\n");
+    }
+    halt_forever();
+}
+
+/// Kernel side of the Silver syscall ABI on x86_64.
+/// Numbers are the userspace table (`SYS_*` in WerewolfOS syscall.rs):
+/// 1 = exit marker, 6 = print, 7 = whoami for this stage.
+#[no_mangle]
+pub extern "C" fn syscall_dispatch(number: u64, a0: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
+    write_str("[syscall] n=");
+    write_u64(number);
+    match number {
+        6 => {
+            let len = a1 as usize;
+            if a0 == 0 || len > 256 {
+                return u64::MAX;
+            }
+            let mut buf = [0_u8; 256];
+            for i in 0..len {
+                buf[i] = unsafe { core::ptr::read_volatile((a0 as *const u8).add(i)) };
+            }
+            for &b in &buf[..len] {
+                putc(b);
+            }
+            write_str("[syscall] print done len=");
+            write_u64(len as u64);
+            write_str("\r\n");
+            len as u64
+        }
+        7 => 42,
+        1 => {
+            write_str("[syscall] ring3 exit requested\r\n");
+            0
+        }
+        _ => {
+            write_str(" unknown\r\n");
+            u64::MAX
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // kmain: banner, CPU/architecture report, line shell on COM1.
 // ---------------------------------------------------------------------------
@@ -415,7 +866,7 @@ fn shell(cpu: &CpuInfo, multiboot_info: u64) -> ! {
         let command = core::str::from_utf8(&line[..len]).unwrap_or("");
         match command.trim() {
             "help" => {
-                write_str("commands: help, arch, cpu, mem, reboot, poweroff\r\n");
+                write_str("commands: help, arch, cpu, mem, usertest, reboot, poweroff\r\n");
             }
             "arch" => {
                 write_str("arch=");
@@ -450,6 +901,9 @@ fn shell(cpu: &CpuInfo, multiboot_info: u64) -> ! {
                 }
                 None => write_str("memory unknown\r\n"),
             },
+            "usertest" => {
+                enter_user_test();
+            }
             "reboot" => {
                 write_str("rebooting\r\n");
                 reboot();
