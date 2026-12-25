@@ -8,14 +8,14 @@ limine_entry_stub:
     cli
     lea boot_stack_top(%rip), %rsp
     xor %edi, %edi
-    call limine_entry
+    call kmain
 1:  hlt
     jmp 1b
 
     .section .text, "ax"
     .global syscall_entry
 syscall_entry:
-    movq %rsp, USER_RSP(%rip)
+    movq %rsp, user_rsp_slot(%rip)
     lea syscall_stack_top(%rip), %rsp
     pushq %rcx
     pushq %r11
@@ -29,10 +29,11 @@ syscall_entry:
     movq 16(%rsp), %rcx
     movq 24(%rsp), %r8
     call syscall_dispatch
-    addq $32, %rsp
-    popq %r11
-    popq %rcx
-    movq USER_RSP(%rip), %r10
+    movq 32(%rsp), %r11
+    movq 40(%rsp), %rcx
+    addq $48, %rsp
+    movq user_rsp_slot(%rip), %r10
+    movq %r10, %rsp
     pushq $0x1b
     pushq %r10
     pushq %r11
@@ -88,6 +89,7 @@ isr_keyboard:
     .align 16
 syscall_stack: .skip 65536
 syscall_stack_top:
+user_rsp_slot: .quad 0
 user_stack: .skip 16384
 user_stack_top:
 boot_stack: .skip 65536

@@ -22,6 +22,20 @@ pub struct HhdmResponse {
 }
 
 #[repr(C)]
+pub struct ExecutableAddressResponse {
+    pub revision: u64,
+    pub physical_base: u64,
+    pub virtual_base: u64,
+}
+
+#[repr(C)]
+pub struct ExecutableAddressRequest {
+    pub id: [u64; 4],
+    pub revision: u64,
+    pub response: usize,
+}
+
+#[repr(C)]
 pub struct FramebufferRequest {
     pub id: [u64; 4],
     pub revision: u64,
@@ -122,6 +136,7 @@ const FB_ID: [u64; 4] = [COMMON_MAGIC, COMMON_MAGIC_2, 0x9d58_27dc_d881_dd75, 0x
 const HHDM_ID: [u64; 4] = [COMMON_MAGIC, COMMON_MAGIC_2, 0x48dc_f1cb_8ad2_b852, 0x6398_4e95_9a98_244b];
 const MEMMAP_ID: [u64; 4] = [COMMON_MAGIC, COMMON_MAGIC_2, 0x67cf_3d9d_378a_806f, 0xe304_acdf_c50c_3c62];
 const RSDP_ID: [u64; 4] = [COMMON_MAGIC, COMMON_MAGIC_2, 0xc5e7_7b6b_397e_7b43, 0x2763_7845_accd_cf3c];
+const EXECUTABLE_ADDRESS_ID: [u64; 4] = [COMMON_MAGIC, COMMON_MAGIC_2, 0x71ba_7686_3cc5_5f63, 0xb264_4a48_c516_a487];
 const MODULE_ID: [u64; 4] = [
     COMMON_MAGIC,
     COMMON_MAGIC_2,
@@ -166,6 +181,14 @@ pub static mut MEMMAP_REQUEST: MemmapRequest = MemmapRequest {
 #[link_section = ".limine_requests"]
 pub static mut RSDP_REQUEST: RsdpRequest = RsdpRequest {
     id: RSDP_ID,
+    revision: 0,
+    response: 0,
+};
+
+#[used]
+#[link_section = ".limine_requests"]
+pub static mut EXECUTABLE_ADDRESS_REQUEST: ExecutableAddressRequest = ExecutableAddressRequest {
+    id: EXECUTABLE_ADDRESS_ID,
     revision: 0,
     response: 0,
 };

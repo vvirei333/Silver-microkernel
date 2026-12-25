@@ -36,6 +36,15 @@ pub(crate) fn enter_ring3(entry: u64, arg: u64, linux_personality: bool, stack_o
     } else {
         crate::USER_STACK_TOP
     };
+    write_str("ring3 frame rip=");
+    write_hex(entry);
+    write_str(" rsp=");
+    write_hex(stack);
+    write_str(" cs=");
+    write_hex(UCODE_R3);
+    write_str(" ss=");
+    write_hex(UDATA_R3);
+    write_str("\r\n");
     unsafe {
         core::arch::asm!(
             "push {ss}",
@@ -151,6 +160,19 @@ pub extern "C" fn syscall_dispatch(number: u64, a0: u64, a1: u64, a2: u64, _a3: 
                     _ => u64::MAX,
                 }
             }
+            10 => 0, // mprotect: current early mappings are permissive 2 MiB pages.
+            21 => (-2i64) as u64, // access: rootfs pathname VFS is not connected yet.
+            24 => 0, // sched_yield: single runnable task.
+            39 => 1, // getpid
+            102 => 0, // getuid
+            104 => 0, // getgid
+            107 => 0, // geteuid
+            108 => 0, // getegid
+            186 => 1, // gettid
+            201 => 0, // time: epoch unavailable in this boot slice.
+            202 => 0, // futex: one task; no wait queue yet.
+            273 | 302 | 334 => 0,
+            218 => 0, // set_tid_address
             60 | 231 => {
                 write_str("[linux] exit status=");
                 write_u64(a0);
@@ -177,7 +199,6 @@ pub extern "C" fn syscall_dispatch(number: u64, a0: u64, a1: u64, a2: u64, _a3: 
             }
             // These operations are not implemented by this experimental
             // single-task loader. Fail closed rather than report success.
-            11 | 218 | 273 | 302 => (-38i64) as u64, // -ENOSYS
             12 => {
                 // brk(addr=a0): 0 queries; shrinking/growing inside the
                 // window just moves the break (pages already present).
@@ -193,7 +214,12 @@ pub extern "C" fn syscall_dispatch(number: u64, a0: u64, a1: u64, a2: u64, _a3: 
                     cur
                 }
             }
-            _ => (-38i64) as u64, // -ENOSYS: unknown Linux ABI number
+            _ => {
+                write_str("[linux] unsupported syscall=");
+                write_u64(number);
+                write_str("\r\n");
+                (-38i64) as u64
+            }, // -ENOSYS: unknown Linux ABI number
         };
     }
     match number {

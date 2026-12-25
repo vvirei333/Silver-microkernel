@@ -134,8 +134,8 @@ static USER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/uart_driver.e
 /// above low RAM — so the loader remaps that chunk's PDPT entry to this
 /// pool (in real DRAM) and copies segments relative to the window base.
 #[repr(C, align(2097152))]
-struct UserImagePool([u8; 8 * 2097152]);
-static mut USER_IMAGE_POOL: UserImagePool = UserImagePool([0; 8 * 2097152]);
+struct UserImagePool([u8; 24 * 2097152]);
+static mut USER_IMAGE_POOL: UserImagePool = UserImagePool([0; 24 * 2097152]);
 
 /// Dedicated physical backing for the user stack. It is separate from all
 /// kernel stacks and data, so its user mapping cannot expose kernel memory.
@@ -144,7 +144,8 @@ struct UserStackPool([u8; 2097152]);
 static mut USER_STACK_POOL: UserStackPool = UserStackPool([0; 2097152]);
 
 const USER_IMAGE_VA: u64 = 0x4000_0000;
-const USER_STACK_VA: u64 = 0x4100_0000;
+const INTERP_IMAGE_VA: u64 = 0x4100_0000;
+const USER_STACK_VA: u64 = 0x4300_0000;
 const USER_STACK_TOP: u64 = USER_STACK_VA + 0x20_0000;
 
 fn elf_u16(slice: &[u8], off: usize) -> Option<u16> {
@@ -158,6 +159,53 @@ fn elf_u32(slice: &[u8], off: usize) -> Option<u32> {
 fn elf_u64(slice: &[u8], off: usize) -> Option<u64> {
     let b = slice.get(off..off + 8)?;
     Some(u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+}
+
+#[cfg(silver_limine)]
+fn rootfs_virtual_to_physical(address: u64) -> u64 {
+    let response = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(crate::limine::EXECUTABLE_ADDRESS_REQUEST.response)) };
+    if response == 0 { return address; }
+    let mapping = unsafe { &*(response as *const crate::limine::ExecutableAddressResponse) };
+    address.wrapping_sub(mapping.virtual_base).wrapping_add(mapping.physical_base)
+}
+
+#[cfg(silver_limine)]
+fn limine_hhdm() -> Option<u64> {
+    let response = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(crate::limine::HHDM_REQUEST.response)) };
+    if response == 0 { return None; }
+    Some(unsafe { (*(response as *const crate::limine::HhdmResponse)).offset })
+}
+
+#[cfg(silver_limine)]
+fn active_cr3() -> u64 {
+    let value: u64;
+    unsafe { core::arch::asm!("mov {}, cr3", out(reg) value, options(nomem, nostack, preserves_flags)); }
+    value & !0xfff
+}
+
+#[cfg(silver_limine)]
+fn map_active_user_2m(virtual_address: u64, physical_address: u64) -> Result<(), &'static str> {
+    let hhdm = limine_hhdm().ok_or("HHDM response unavailable")?;
+    let root = (hhdm + active_cr3()) as *mut u64;
+    let pml4_index = ((virtual_address >> 39) & 0x1ff) as usize;
+    let pdpt_index = ((virtual_address >> 30) & 0x1ff) as usize;
+    let pd_index = ((virtual_address >> 21) & 0x1ff) as usize;
+    let pml4e = unsafe { core::ptr::read_volatile(root.add(pml4_index)) };
+    if pml4e & 1 == 0 { return Err("active PML4 entry missing"); }
+    // Limine's identity/HHDM mappings are supervisor-only. User mappings
+    // require U/S at every level, not merely the leaf 2 MiB PDE.
+    unsafe { core::ptr::write_volatile(root.add(pml4_index), pml4e | 4 | 2 | 1); }
+    let pdpt = (hhdm + (pml4e & !0xfff)) as *mut u64;
+    let pdpte = unsafe { core::ptr::read_volatile(pdpt.add(pdpt_index)) };
+    if pdpte & 1 == 0 { return Err("active PDPT entry missing"); }
+    if pdpte & (1 << 7) != 0 { return Err("active PDPT uses 1 GiB page"); }
+    unsafe { core::ptr::write_volatile(pdpt.add(pdpt_index), pdpte | 4 | 2 | 1); }
+    let pd = (hhdm + (pdpte & !0xfff)) as *mut u64;
+    unsafe {
+        core::ptr::write_volatile(pd.add(pd_index), (physical_address & !0x1f_ffff) | 0x87);
+        core::arch::asm!("invlpg [{address}]", address = in(reg) virtual_address, options(nostack, preserves_flags));
+    }
+    Ok(())
 }
 
 /// Loads `USER_ELF`; on success returns its entry point and every PT_LOAD
@@ -253,24 +301,39 @@ fn load_elf_image(elf: &[u8]) -> Result<(u64, u64, u64), &'static str> {
     }
     // Keep the entire identity map supervisor-only. Userspace gets two
     // dedicated physical large pages: one for the image and one for stack.
-    let pool_phys = core::ptr::addr_of_mut!(USER_IMAGE_POOL) as u64;
+    let pool_virt = core::ptr::addr_of_mut!(USER_IMAGE_POOL) as u64;
+    let pool_phys = rootfs_virtual_to_physical(pool_virt);
     let stack_phys = core::ptr::addr_of_mut!(USER_STACK_POOL) as u64;
+    #[cfg(not(silver_limine))]
     let tables = core::ptr::addr_of_mut!(PAGE_TABLES) as *mut u64;
     unsafe {
         // PDPT[1] addresses the prebuilt PD covering 1..2 GiB.
+        #[cfg(not(silver_limine))]
         let pdpt_entry = tables.add(512 + 1);
+        #[cfg(not(silver_limine))]
         core::ptr::write_volatile(pdpt_entry, core::ptr::read_volatile(pdpt_entry) | 7);
-        for index in 0..8usize {
+        #[cfg(not(silver_limine))]
+        for index in 0..24usize {
             core::ptr::write_volatile(tables.add(1024 + index), pool_phys + (index as u64 * 0x20_0000) | 0x87);
         }
-        core::ptr::write_volatile(tables.add(1032), stack_phys | 0x87);
+        #[cfg(not(silver_limine))]
+        core::ptr::write_volatile(tables.add(1048), stack_phys | 0x87);
     }
+    #[cfg(silver_limine)]
+    for index in 0..8usize {
+        map_active_user_2m(USER_IMAGE_VA + index as u64 * 0x20_0000, pool_phys + index as u64 * 0x20_0000)?;
+    }
+    #[cfg(silver_limine)]
+    map_active_user_2m(USER_STACK_VA, rootfs_virtual_to_physical(core::ptr::addr_of_mut!(USER_STACK_POOL) as u64))?;
     // Evict the old identity translations for the two reserved user VAs.
     unsafe {
         core::arch::asm!("invlpg [{a}]", a = in(reg) window_base, options(nostack, preserves_flags));
         core::arch::asm!("invlpg [{a}]", a = in(reg) USER_STACK_VA, options(nostack, preserves_flags));
     }
     for seg in &segs[..count] {
+        #[cfg(silver_limine)]
+        let dest = (limine_hhdm().ok_or("HHDM response unavailable")? + pool_phys + (seg.vaddr - linked_base)) as *mut u8;
+        #[cfg(not(silver_limine))]
         let dest = (pool_phys + (seg.vaddr - linked_base)) as *mut u8;
         unsafe {
             core::ptr::copy_nonoverlapping(elf.as_ptr().add(seg.offset), dest, seg.filesz);
@@ -291,7 +354,7 @@ fn load_elf_image(elf: &[u8]) -> Result<(u64, u64, u64), &'static str> {
         let base = (max_va + 0xFFF) & !0xFFF;
         core::ptr::write(core::ptr::addr_of_mut!(LINUX_BRK_CUR), base);
         core::ptr::write(core::ptr::addr_of_mut!(LINUX_MMAP_CUR), base + 0x1_0000);
-        core::ptr::write(core::ptr::addr_of_mut!(LINUX_WINDOW_END), window_base + 0x10_00000);
+        core::ptr::write(core::ptr::addr_of_mut!(LINUX_WINDOW_END), USER_STACK_VA);
     }
     let relocation = USER_IMAGE_VA.wrapping_sub(linked_base);
     Ok((entry.wrapping_add(relocation), phdr_va.wrapping_add(relocation), phnum as u64))
@@ -299,6 +362,77 @@ fn load_elf_image(elf: &[u8]) -> Result<(u64, u64, u64), &'static str> {
 
 fn load_user_elf() -> Result<(u64, u64, u64), &'static str> {
     load_elf_image(USER_ELF)
+}
+
+#[cfg(silver_limine)]
+fn map_dynamic_elf(elf: &[u8], target_base: u64) -> Result<(u64, u64, u64), &'static str> {
+    if elf.len() < 64 || &elf[..4] != b"\x7fELF" || elf[4] != 2 || elf[5] != 1 {
+        return Err("rootfs ELF header invalid");
+    }
+    let entry = elf_u64(elf, 24).ok_or("rootfs ELF entry missing")?;
+    let phoff = elf_u64(elf, 32).ok_or("rootfs ELF phoff missing")? as usize;
+    let phentsize = elf_u16(elf, 54).ok_or("rootfs ELF phentsize missing")? as usize;
+    let phnum = elf_u16(elf, 56).ok_or("rootfs ELF phnum missing")? as usize;
+    let mut min_va = u64::MAX;
+    let mut max_va = 0u64;
+    let mut phdr_va = 0u64;
+    for i in 0..phnum {
+        let off = phoff.checked_add(i.checked_mul(phentsize).ok_or("phdr overflow")?).ok_or("phdr overflow")?;
+        let kind = elf_u32(elf, off).ok_or("rootfs phdr truncated")?;
+        if kind == 6 && phoff >= elf_u64(elf, off + 8).unwrap_or(u64::MAX) as usize {
+            phdr_va = elf_u64(elf, off + 16).unwrap_or(0) + (phoff as u64 - elf_u64(elf, off + 8).unwrap_or(0));
+        }
+        if kind != 1 { continue; }
+        let vaddr = elf_u64(elf, off + 16).ok_or("rootfs LOAD vaddr missing")?;
+        let offset = elf_u64(elf, off + 8).ok_or("rootfs LOAD offset missing")? as usize;
+        let filesz = elf_u64(elf, off + 32).ok_or("rootfs LOAD filesz missing")? as usize;
+        let memsz = elf_u64(elf, off + 40).ok_or("rootfs LOAD memsz missing")? as usize;
+        if memsz < filesz || offset.checked_add(filesz).ok_or("rootfs file overflow")? > elf.len() {
+            return Err("rootfs LOAD range invalid");
+        }
+        min_va = min_va.min(vaddr);
+        max_va = max_va.max(vaddr.checked_add(memsz as u64).ok_or("rootfs VA overflow")?);
+        if phoff >= offset && phoff < offset + filesz {
+            phdr_va = vaddr + (phoff - offset) as u64;
+        }
+    }
+    if min_va == u64::MAX { return Err("rootfs ELF has no LOAD segments"); }
+    let linked_base = min_va & !0x1f_ffff;
+    let span = max_va.checked_sub(linked_base).ok_or("rootfs ELF span invalid")?;
+    if span > 0x8_00000 || target_base < USER_IMAGE_VA || target_base >= USER_STACK_VA {
+        return Err("rootfs ELF does not fit user window");
+    }
+    if target_base == INTERP_IMAGE_VA {
+        let aligned_base = min_va & !0x1f_ffff;
+        if linked_base != aligned_base { return Err("interpreter base alignment mismatch"); }
+    }
+    let pool_virt = core::ptr::addr_of_mut!(USER_IMAGE_POOL) as u64;
+    let pool_phys = rootfs_virtual_to_physical(pool_virt);
+    let first_page = ((target_base - USER_IMAGE_VA) / 0x20_0000) as usize;
+    let page_count = ((span + 0x1f_ffff) / 0x20_0000) as usize;
+    if first_page.checked_add(page_count).unwrap_or(usize::MAX) > 24 { return Err("rootfs ELF page window exhausted"); }
+    for index in 0..page_count {
+        map_active_user_2m(
+            target_base + index as u64 * 0x20_0000,
+            pool_phys + (first_page + index) as u64 * 0x20_0000,
+        )?;
+    }
+    let copy_base = limine_hhdm().ok_or("HHDM response unavailable")? + pool_phys
+        + first_page as u64 * 0x20_0000;
+    unsafe {
+        for i in 0..phnum {
+            let off = phoff + i * phentsize;
+            if elf_u32(elf, off).unwrap_or(0) != 1 { continue; }
+            let vaddr = elf_u64(elf, off + 16).unwrap_or(0);
+            let offset = elf_u64(elf, off + 8).unwrap_or(0) as usize;
+            let filesz = elf_u64(elf, off + 32).unwrap_or(0) as usize;
+            let memsz = elf_u64(elf, off + 40).unwrap_or(0) as usize;
+            let dest = (copy_base + (vaddr - linked_base)) as *mut u8;
+            core::ptr::copy_nonoverlapping(elf.as_ptr().add(offset), dest, filesz);
+            if memsz > filesz { core::ptr::write_bytes(dest.add(filesz), 0, memsz - filesz); }
+        }
+    }
+    Ok((entry.wrapping_add(target_base).wrapping_sub(linked_base), phdr_va.wrapping_add(target_base).wrapping_sub(linked_base), phnum as u64))
 }
 
 /// Load the embedded user ELF and enter it in ring3. Returns to the shell
@@ -323,6 +457,10 @@ fn run_user_elf() {
 /// top of the user stack buffer and return its SP. Strings and the
 /// AT_RANDOM bytes sit above the words; SP is 16-byte aligned.
 fn linux_initial_sp(phdr_va: u64, phnum: u64, entry: u64) -> u64 {
+    linux_initial_sp_with_base(phdr_va, phnum, entry, 0)
+}
+
+fn linux_initial_sp_with_base(phdr_va: u64, phnum: u64, entry: u64, interp_base: u64) -> u64 {
     let top = USER_STACK_TOP;
     let argv0_ptr = top - 16;
     let random_ptr = top - 32;
@@ -336,7 +474,7 @@ fn linux_initial_sp(phdr_va: u64, phnum: u64, entry: u64) -> u64 {
     }
     let words: [u64; 34] = [
         1, argv0_ptr, 0, 0, // argc, argv[0], NULL, envp terminator
-        3, phdr_va, 4, 56, 5, phnum, 6, 4096, 7, 0, 9, entry, // AT_PHDR/PHENT/PHNUM/PAGESZ/BASE/ENTRY
+        3, phdr_va, 4, 56, 5, phnum, 6, 4096, 7, interp_base, 9, entry, // AT_PHDR/PHENT/PHNUM/PAGESZ/BASE/ENTRY
         11, 1000, 12, 1000, 13, 1000, 14, 1000, // UID/GID/EUID/EGID
         16, 0, 17, 100, // HWCAP, CLKTCK
         25, random_ptr, 31, argv0_ptr, // AT_RANDOM, AT_EXECFN
@@ -377,6 +515,22 @@ fn run_linux_elf() {
 #[no_mangle]
 pub extern "C" fn kmain(multiboot_info: u64) -> ! {
     serial_init();
+    #[cfg(silver_limine)]
+    {
+        write_str("paging=Limine active CR3=");
+        let cr3: u64;
+        unsafe { core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags)); }
+        write_hex(cr3);
+        unsafe {
+            let response = core::ptr::read_volatile(core::ptr::addr_of!(crate::limine::EXECUTABLE_ADDRESS_REQUEST.response));
+            if response != 0 {
+                let address = &*(response as *const crate::limine::ExecutableAddressResponse);
+                write_str(" image_phys="); write_hex(address.physical_base);
+                write_str(" image_virt="); write_hex(address.virtual_base);
+            }
+        }
+        write_str("\r\n");
+    }
     enable_simd();
     ps2_init();
     // Interrupts before the shell: runtime GDT/TSS + IDT + PIC remap
@@ -422,6 +576,7 @@ pub extern "C" fn kmain(multiboot_info: u64) -> ! {
 
     shell(&cpu, multiboot_info);
 }
+
 
 #[cfg(silver_limine)]
 fn report_limine_rootfs_module() {
@@ -666,6 +821,81 @@ fn run_static_rootfs_elf(elf: &[u8]) {
     }
 }
 
+#[cfg(silver_limine)]
+fn run_dynamic_rootfs_init() {
+    let Some(program) = rootfs_lookup(b"bin/busybox") else {
+        write_str("rootfs-dynamic: /bin/busybox missing\r\n");
+        return;
+    };
+    let Some(loader) = rootfs_lookup(b"lib/ld-musl-x86_64.so.1") else {
+        write_str("rootfs-dynamic: musl loader missing\r\n");
+        return;
+    };
+    let Ok((program_entry, program_phdr, program_phnum)) = map_dynamic_elf(program, USER_IMAGE_VA) else {
+        write_str("rootfs-dynamic: BusyBox mapping failed\r\n");
+        return;
+    };
+    let Ok((loader_entry, _, _)) = map_dynamic_elf(loader, INTERP_IMAGE_VA) else {
+        write_str("rootfs-dynamic: musl loader mapping failed\r\n");
+        return;
+    };
+    write_str("rootfs-dynamic: probe loader code=");
+    unsafe {
+        let pool_virt = core::ptr::addr_of!(USER_IMAGE_POOL) as u64;
+        let pool_phys = rootfs_virtual_to_physical(pool_virt);
+        write_str("src="); write_hex(loader.get(0).copied().unwrap_or(0) as u64);
+        write_str(" virt="); write_hex(pool_virt);
+        write_str(" phys="); write_hex(pool_phys);
+        write_str(" virtdata="); write_hex(core::ptr::read_volatile(pool_virt as *const u64));
+        let hhdm_rsp = core::ptr::read_volatile(core::ptr::addr_of!(crate::limine::HHDM_REQUEST.response));
+        if hhdm_rsp != 0 {
+            let hhdm = (*(hhdm_rsp as *const crate::limine::HhdmResponse)).offset;
+            write_str(" physdata="); write_hex(core::ptr::read_volatile((hhdm + pool_phys) as *const u64));
+        }
+        let loader_word = core::ptr::read_volatile(loader_entry as *const u64);
+        write_str(" entry="); write_hex(loader_word);
+        write_str(" entry_bytes=");
+        let program_word = core::ptr::read_volatile(program_entry as *const u64);
+        write_hex(program_word);
+        write_str("\r\n");
+    }
+    // The dynamic path does not use load_elf_image, so initialize the Linux
+    // heap state explicitly before ld-musl issues brk/mmap during relocation.
+    unsafe {
+        core::ptr::write(core::ptr::addr_of_mut!(LINUX_BRK_CUR), 0x4200_0000);
+        core::ptr::write(core::ptr::addr_of_mut!(LINUX_MMAP_CUR), 0x4200_0000);
+        core::ptr::write(core::ptr::addr_of_mut!(LINUX_WINDOW_END), USER_STACK_VA);
+    }
+    // This path bypasses the legacy embedded ELF loader, so install the
+    // dedicated stack mapping explicitly before writing argc/auxv.
+    let stack_phys = rootfs_virtual_to_physical(core::ptr::addr_of_mut!(USER_STACK_POOL) as u64);
+    if let Err(why) = map_active_user_2m(USER_STACK_VA, stack_phys) {
+        write_str("rootfs-dynamic: stack mapping failed: ");
+        write_str(why);
+        write_str("\r\n");
+        return;
+    }
+    let stack_top = USER_STACK_TOP - 0x100;
+    unsafe {
+        let hhdm = match limine_hhdm() { Some(value) => value, None => { write_str("rootfs-dynamic: missing HHDM\r\n"); return; } };
+        let stack_alias = (hhdm + stack_phys + 0x20_0000 - 0x200) as *mut u64;
+        write_str("rootfs-dynamic: stack mapped pte probe at "); write_hex(stack_top); write_str("\r\n");
+        core::ptr::write_volatile(stack_alias, 0x51_51_51_51);
+    }
+    write_str("rootfs-dynamic: musl entry=");
+    write_hex(loader_entry);
+    write_str(" program entry=");
+    write_hex(program_entry);
+    write_str("\r\n");
+    let stack = linux_initial_sp_with_base(program_phdr, program_phnum, program_entry, INTERP_IMAGE_VA);
+    unsafe {
+        let argc = core::ptr::read_volatile(stack as *const u64);
+        write_str("rootfs-dynamic: initial argc="); write_u64(argc);
+        write_str(" sp="); write_hex(stack); write_str("\r\n");
+    }
+    enter_ring3(loader_entry, 0, true, stack);
+}
+
 /// Limine enters the kernel in 64-bit mode with its own stack after filling
 /// the protocol responses. The existing initialization is reusable; a zero
 /// Multiboot pointer selects the non-Multiboot memory-report path.
@@ -765,6 +995,12 @@ fn shell(cpu: &CpuInfo, multiboot_info: u64) -> ! {
                 run_rootfs_init();
                 #[cfg(not(silver_limine))]
                 write_str("rootfs-init: only available on Limine PC image\r\n");
+            }
+            "rootfs-dynamic" => {
+                #[cfg(silver_limine)]
+                run_dynamic_rootfs_init();
+                #[cfg(not(silver_limine))]
+                write_str("rootfs-dynamic: only available on Limine PC image\r\n");
             }
             "mem" => match multiboot_memory_kib(multiboot_info) {
                 Some((lower, upper)) => {

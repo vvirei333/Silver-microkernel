@@ -552,6 +552,12 @@ pub extern "C" fn exception_report(frame: *const ExceptionFrame) -> ! {
         write_hex(f.error);
         write_str(" fsbase=");
         write_hex(rdmsr(0xC000_0101));
+        write_str(" r10=");
+        write_hex(f.r10);
+        write_str(" r9=");
+        write_hex(f.r9);
+        write_str(" r8=");
+        write_hex(f.r8);
         write_str(" rdx=");
         write_hex(f.rdx);
         write_str(" rip=");
