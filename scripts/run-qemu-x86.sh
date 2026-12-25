@@ -13,6 +13,14 @@ for arg in "$@"; do
     [[ "$arg" == "--test" ]] && TEST=1
 done
 
+# Best effort: build the sibling WerewolfOS x86_64 uart_driver (Howler) so
+# the boot image embeds it for `runelf`. SILVER_X86_USER_ELF overrides.
+WS="$ROOT/../WerewolfOS/os/userspace"
+if [[ -d "$WS" ]]; then
+    (cd "$WS" && RUSTFLAGS="-C relocation-model=static" \
+        cargo build --target x86_64-unknown-none --release --bin uart_driver >/dev/null 2>&1) || true
+fi
+
 RUSTFLAGS="-C relocation-model=static" cargo build --release --target x86_64-unknown-none
 ELF="$ROOT/arch/x86_64/target/x86_64-unknown-none/release/silver_x86_boot"
 

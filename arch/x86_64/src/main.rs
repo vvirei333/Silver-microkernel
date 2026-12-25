@@ -83,12 +83,14 @@ _start:
     addl $8, %edi
     loop 1b
 
-    // Second PDPT: identity-map 1..2 GiB (userspace ELFs link at
-    // 0x4000_0000). Supervisor-only until the ELF loader sets U/S.
+    // Subdivide PDPT0[1] (the 1 GiB identity entry at phys 1 GiB) into a
+    // PD table of 2 MiB pages, so the ELF loader can remap the single
+    // 2 MiB chunk at VA 0x4000_0000 onto its DRAM pool (the identity phys
+    // there is the PCI hole). Other PDPT0 entries stay 1 GiB huge pages.
     movl $(PAGE_TABLES + 8192), %eax
     orl $3, %eax
-    movl %eax, PAGE_TABLES + 8
-    movl $0x40000083, %eax        // 1 GiB | present|RW|huge
+    movl %eax, PAGE_TABLES + 4104
+    movl $0x40000083, %eax        // phys 1 GiB | present|RW|huge
     movl $(PAGE_TABLES + 8192), %edi
     movl $512, %ecx
 2:  movl %eax, (%edi)
@@ -270,19 +272,19 @@ boot_stack_top:
 "#, options(att_syntax));
 
 // Page tables (PML4 + PDPT) zeroed by the stub above.
-#[repr(align(4096))]
+#[repr(C, align(4096))]
 #[allow(dead_code)]
 struct PageTables {
     pml4: [u64; 512],
     pdpt: [u64; 512],
-    pdpt2: [u64; 512],
+    pd: [u64; 512],
 }
 
 #[no_mangle]
 static mut PAGE_TABLES: PageTables = PageTables {
     pml4: [0; 512],
     pdpt: [0; 512],
-    pdpt2: [0; 512],
+    pd: [0; 512],
 };
 
 // ---------------------------------------------------------------------------
@@ -691,8 +693,9 @@ fn install_user_tables() {
     wrmsr(0xC000_0080, rdmsr(0xC000_0080) | 1);
 }
 
-/// Enter the embedded ring3 test program via `iretq`. Never returns.
-fn enter_user_test() -> ! {
+/// Enter ring3 at `entry` via `iretq`, with `arg` in `rdi` (the Silver
+/// userspace `_start(argument)` convention). Never returns.
+fn enter_ring3(entry: u64, arg: u64) -> ! {
     install_user_tables();
     unsafe {
         write_str("tss rsp0=");
@@ -704,7 +707,6 @@ fn enter_user_test() -> ! {
         write_str("\r\n");
     }
     write_str("entering ring3 (iretq)...\r\n");
-    let entry = user_test_entry as *const () as usize as u64;
     let stack = core::ptr::addr_of!(user_stack_top) as u64;
     unsafe {
         core::arch::asm!(
@@ -713,14 +715,222 @@ fn enter_user_test() -> ! {
             "push {flags}",
             "push {cs}",
             "push {rip}",
+            "mov {arg}, rdi",
             "iretq",
             ss = in(reg) UDATA_R3,
             rsp = in(reg) stack,
             flags = in(reg) 0x202u64,
             cs = in(reg) UCODE_R3,
             rip = in(reg) entry,
+            arg = in(reg) arg,
             options(nostack, noreturn),
         );
+    }
+}
+
+/// Enter the embedded ring3 test program via `iretq`. Never returns.
+fn enter_user_test() -> ! {
+    enter_ring3(user_test_entry as *const () as usize as u64, 0)
+}
+
+// ---------------------------------------------------------------------------
+// ELF64 loader for x86_64 userspace images (stage 5).
+//
+// The image is the prebuilt `uart_driver` (Howler) ELF embedded by
+// `build.rs` (`SILVER_X86_USER_ELF` or the sibling WerewolfOS build dir).
+// Segments are copied into the identity map at their link VAs (the map
+// already covers 0..2 GiB; U/S is set per 2 MiB chunk below), BSS tails
+// are zeroed, and control enters `e_entry` in ring3 with the program
+// argument in `rdi`. There is no per-process address space yet — this is
+// the single-task loader the scheduler stage will replace.
+// ---------------------------------------------------------------------------
+
+static USER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/uart_driver.elf"));
+
+/// Physical backing for the loaded user image: one 2 MiB-aligned window.
+/// The ELF links at 0x4000_0000, which identity-maps onto the PCI hole
+/// above low RAM — so the loader remaps that chunk's PDPT entry to this
+/// pool (in real DRAM) and copies segments relative to the window base.
+#[repr(C, align(2097152))]
+struct UserImagePool([u8; 2097152]);
+static mut USER_IMAGE_POOL: UserImagePool = UserImagePool([0; 2097152]);
+
+fn elf_u16(slice: &[u8], off: usize) -> Option<u16> {
+    let b = slice.get(off..off + 2)?;
+    Some(u16::from_le_bytes([b[0], b[1]]))
+}
+fn elf_u32(slice: &[u8], off: usize) -> Option<u32> {
+    let b = slice.get(off..off + 4)?;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+fn elf_u64(slice: &[u8], off: usize) -> Option<u64> {
+    let b = slice.get(off..off + 8)?;
+    Some(u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+}
+
+/// Set U/S on every 2 MiB chunk covering `[start, end)`.
+fn set_user_range(start: u64, end: u64) {
+    if start >= end {
+        return;
+    }
+    let first = start >> 21;
+    let last = (end - 1) >> 21;
+    let tables = core::ptr::addr_of_mut!(PAGE_TABLES) as *mut u64;
+    for chunk in first..=last {
+        unsafe {
+            if chunk < 512 {
+                core::ptr::write_volatile(tables, core::ptr::read_volatile(tables) | 4);
+                let pdpt0 = tables.add(512 + chunk as usize);
+                core::ptr::write_volatile(pdpt0, core::ptr::read_volatile(pdpt0) | 4);
+            } else {
+                // 2 MiB chunks under PDPT0[chunk / 512] (subdivided entries).
+                let pdpt_entry = tables.add(512 + (chunk / 512) as usize);
+                core::ptr::write_volatile(pdpt_entry, core::ptr::read_volatile(pdpt_entry) | 4);
+                let pd_entry = tables.add(1024 + (chunk % 512) as usize);
+                core::ptr::write_volatile(pd_entry, core::ptr::read_volatile(pd_entry) | 4);
+            }
+        }
+    }
+}
+
+/// Loads `USER_ELF`; on success returns its entry point and every PT_LOAD
+/// segment has been copied/zeroed into the pool window and made
+/// user-accessible.
+fn load_user_elf() -> Result<u64, &'static str> {
+    #[derive(Clone, Copy)]
+    struct Seg {
+        offset: usize,
+        vaddr: u64,
+        filesz: usize,
+        memsz: usize,
+    }
+    let elf: &[u8] = USER_ELF;
+    if elf.is_empty() {
+        return Err("no user ELF embedded (build WerewolfOS uart_driver for x86_64 or set SILVER_X86_USER_ELF)");
+    }
+    if elf.len() < 64 || &elf[0..4] != b"\x7fELF" {
+        return Err("bad ELF magic");
+    }
+    if elf[4] != 2 || elf[5] != 1 {
+        return Err("not a 64-bit little-endian ELF");
+    }
+    if elf_u16(elf, 18) != Some(0x3E) {
+        return Err("not an x86_64 ELF");
+    }
+    let entry = elf_u64(elf, 24).ok_or("truncated ELF header")?;
+    let phoff = elf_u64(elf, 32).ok_or("truncated ELF header")? as usize;
+    let phentsize = elf_u16(elf, 54).ok_or("truncated ELF header")? as usize;
+    let phnum = elf_u16(elf, 56).ok_or("truncated ELF header")? as usize;
+    if phentsize < 56 {
+        return Err("program header entry too small");
+    }
+    let mut segs = [Seg {
+        offset: 0,
+        vaddr: 0,
+        filesz: 0,
+        memsz: 0,
+    }; 16];
+    let mut count = 0usize;
+    let mut min_va = u64::MAX;
+    let mut max_va = 0u64;
+    for i in 0..phnum {
+        let off = phoff.checked_add(i * phentsize).ok_or("phdr overflow")?;
+        if elf_u32(elf, off).ok_or("truncated phdr")? != 1 {
+            continue; // PT_LOAD only
+        }
+        let seg = Seg {
+            offset: elf_u64(elf, off + 8).ok_or("truncated phdr")? as usize,
+            vaddr: elf_u64(elf, off + 16).ok_or("truncated phdr")?,
+            filesz: elf_u64(elf, off + 32).ok_or("truncated phdr")? as usize,
+            memsz: elf_u64(elf, off + 40).ok_or("truncated phdr")? as usize,
+        };
+        if seg.memsz < seg.filesz {
+            return Err("segment memsz < filesz");
+        }
+        let file_end = seg.offset.checked_add(seg.filesz).ok_or("file range overflow")?;
+        let va_end = seg.vaddr.checked_add(seg.memsz as u64).ok_or("VA range overflow")?;
+        if file_end > elf.len() {
+            return Err("segment extends past ELF file");
+        }
+        if va_end > 0x8000_0000 {
+            return Err("segment beyond the 2 GiB identity map");
+        }
+        if count >= segs.len() {
+            return Err("too many PT_LOAD segments for stage5 loader");
+        }
+        segs[count] = seg;
+        count += 1;
+        min_va = min_va.min(seg.vaddr);
+        max_va = max_va.max(va_end);
+    }
+    if count == 0 {
+        return Err("ELF has no PT_LOAD segments");
+    }
+    let window_base = min_va & !0x1F_FFFFu64;
+    if max_va - window_base > 0x20_0000 {
+        return Err("ELF wider than the single 2 MiB pool window (stage5)");
+    }
+    // Remap the window chunk to the pool's physical pages and make it
+    // user-accessible (present | RW | huge | US).
+    let pool_phys = core::ptr::addr_of_mut!(USER_IMAGE_POOL) as u64;
+    let chunk = window_base >> 21;
+    let tables = core::ptr::addr_of_mut!(PAGE_TABLES) as *mut u64;
+    unsafe {
+        if chunk < 512 {
+            let pml4_0 = tables;
+            core::ptr::write_volatile(pml4_0, core::ptr::read_volatile(pml4_0) | 4);
+            let entry = tables.add(512 + chunk as usize);
+            core::ptr::write_volatile(entry, pool_phys | 0x87);
+        } else {
+            // PDPT0[chunk/512] points at the PD table (set by the boot
+            // stub); make the walk user-accessible and remap the 2 MiB
+            // leaf onto the pool. PDPT entry must keep PS=0.
+            let pdpt_entry = tables.add(512 + (chunk / 512) as usize);
+            core::ptr::write_volatile(pdpt_entry, core::ptr::read_volatile(pdpt_entry) | 7);
+            let entry = tables.add(1024 + (chunk % 512) as usize);
+            core::ptr::write_volatile(entry, pool_phys | 0x87);
+        }
+    }
+    // The remapped chunk may still sit in the TLB from the identity map.
+    unsafe {
+        core::arch::asm!("invlpg [{a}]", a = in(reg) window_base, options(nostack, preserves_flags));
+    }
+    for seg in &segs[..count] {
+        let dest = (pool_phys + (seg.vaddr - window_base)) as *mut u8;
+        unsafe {
+            core::ptr::copy_nonoverlapping(elf.as_ptr().add(seg.offset), dest, seg.filesz);
+            if seg.memsz > seg.filesz {
+                core::ptr::write_bytes(dest.add(seg.filesz), 0, seg.memsz - seg.filesz);
+            }
+            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        }
+        write_str("LOAD vaddr=");
+        write_hex(seg.vaddr);
+        write_str(" filesz=");
+        write_u64(seg.filesz as u64);
+        write_str(" memsz=");
+        write_u64(seg.memsz as u64);
+        write_str("\r\n");
+    }
+    let _ = (min_va, max_va);
+    Ok(entry)
+}
+
+/// Load the embedded user ELF and enter it in ring3. Returns to the shell
+/// only when loading failed.
+fn run_user_elf() {
+    match load_user_elf() {
+        Ok(entry) => {
+            write_str("user ELF entry=");
+            write_hex(entry);
+            write_str("\r\n");
+            enter_ring3(entry, 0)
+        }
+        Err(why) => {
+            write_str("runelf: ");
+            write_str(why);
+            write_str("\r\n");
+        }
     }
 }
 
@@ -791,6 +1001,12 @@ pub extern "C" fn syscall_dispatch(number: u64, a0: u64, a1: u64, _a2: u64, _a3:
         1 => {
             write_str("[syscall] ring3 exit requested\r\n");
             0
+        }
+        15 => {
+            write_str("[syscall] ring3 SYS_EXIT status=");
+            write_u64(a0);
+            write_str(" (stage5: halting; no scheduler yet)\r\n");
+            halt_forever()
         }
         _ => {
             write_str(" unknown\r\n");
@@ -882,7 +1098,7 @@ fn shell(cpu: &CpuInfo, multiboot_info: u64) -> ! {
         let command = core::str::from_utf8(&line[..len]).unwrap_or("");
         match command.trim() {
             "help" => {
-                write_str("commands: help, arch, cpu, mem, usertest, reboot, poweroff\r\n");
+                write_str("commands: help, arch, cpu, mem, usertest, runelf, reboot, poweroff\r\n");
             }
             "arch" => {
                 write_str("arch=");
@@ -919,6 +1135,9 @@ fn shell(cpu: &CpuInfo, multiboot_info: u64) -> ! {
             },
             "usertest" => {
                 enter_user_test();
+            }
+            "runelf" => {
+                run_user_elf();
             }
             "reboot" => {
                 write_str("rebooting\r\n");
