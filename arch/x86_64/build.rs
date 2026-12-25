@@ -3,10 +3,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(silver_limine)");
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let script = root.join("linker.ld");
+    let limine = env::var_os("SILVER_X86_LIMINE").is_some();
+    let script = root.join(if limine { "linker-limine.ld" } else { "linker.ld" });
     println!("cargo:rerun-if-changed={}", script.display());
     println!("cargo:rustc-link-arg=-T{}", script.display());
+    println!("cargo:rerun-if-env-changed=SILVER_X86_LIMINE");
+    if limine {
+        println!("cargo:rustc-cfg=silver_limine");
+    }
     // Limine request sections are kept in this ELF while the existing
     // Multiboot low-address image remains the active entry path. A separate
     // higher-half linker layout is required before Limine can transfer control.

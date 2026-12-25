@@ -42,7 +42,10 @@ static GLOBAL: NullAlloc = NullAlloc;
 #[allow(dead_code)]
 mod arch;
 
+#[cfg(not(silver_limine))]
 mod boot;
+#[cfg(silver_limine)]
+mod limine_boot;
 mod cpu;
 mod interrupts;
 mod limine;
@@ -50,7 +53,10 @@ mod pci;
 mod serial;
 mod syscall;
 
+#[cfg(not(silver_limine))]
 use boot::PAGE_TABLES;
+#[cfg(silver_limine)]
+use limine_boot::PAGE_TABLES;
 use interrupts::{halt_forever, install_user_tables, kbd_pop, ps2_init, rdmsr, wrmsr};
 use syscall::enter_ring3;
 

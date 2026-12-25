@@ -218,7 +218,8 @@ pub(crate) fn wrmsr(msr: u32, value: u64) {
             in("ecx") msr,
             in("eax") value as u32,
             in("edx") (value >> 32) as u32,
-            options(nostack, preserves_flags),
+            // This block deliberately uses the stack for the far return.
+            options(preserves_flags),
         );
     }
 }
@@ -405,8 +406,21 @@ pub(crate) fn install_user_tables() {
         core::arch::asm!(
             "lgdt [{d}]",
             "ltr ax",
+            // Limine may enter with selectors belonging to its loader GDT.
+            // Reload every segment register and perform a far return so the
+            // first hardware IRQ uses the kernel GDT installed above.
+            "push 0x10",
+            "lea rdx, [rip + 2f]",
+            "push rdx",
+            "retfq",
+            "2:",
+            "mov dx, 0x08",
+            "mov ds, dx",
+            "mov es, dx",
+            "mov ss, dx",
             d = in(reg) &desc,
             in("ax") TSS_SEL as u16,
+            out("rdx") _,
             options(nostack, preserves_flags),
         );
     }
@@ -497,6 +511,10 @@ pub(crate) fn install_user_tables() {
     wrmsr(0xC000_0082, syscall_entry as *const () as usize as u64);
     wrmsr(0xC000_0084, 1 << 9);
     wrmsr(0xC000_0080, rdmsr(0xC000_0080) | 1);
+    // Keep the first Limine bring-up on the already validated 8259/PIT path.
+    // LAPIC calibration and routing can be enabled after the Limine interrupt
+    // return path is stable on real hardware.
+    #[cfg(not(silver_limine))]
     apic_timer_init();
 }
 
