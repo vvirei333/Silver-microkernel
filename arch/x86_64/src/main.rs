@@ -66,7 +66,7 @@ _start:
 
     // Zero the page tables (PML4 page + PDPT page live at PAGE_TABLES).
     movl $PAGE_TABLES, %edi
-    movl $2048, %ecx          // 2 pages * 4096 / 4
+    movl $3072, %ecx          // 3 pages * 4096 / 4
     xorl %eax, %eax
     rep stosl
 
@@ -82,6 +82,20 @@ _start:
     addl $0x200000, %eax
     addl $8, %edi
     loop 1b
+
+    // Second PDPT: identity-map 1..2 GiB (userspace ELFs link at
+    // 0x4000_0000). Supervisor-only until the ELF loader sets U/S.
+    movl $(PAGE_TABLES + 8192), %eax
+    orl $3, %eax
+    movl %eax, PAGE_TABLES + 8
+    movl $0x40000083, %eax        // 1 GiB | present|RW|huge
+    movl $(PAGE_TABLES + 8192), %edi
+    movl $512, %ecx
+2:  movl %eax, (%edi)
+    movl $0, 4(%edi)
+    addl $0x200000, %eax
+    addl $8, %edi
+    loop 2b
 
     orl $4, (PAGE_TABLES + 4096)  // U/S on PDPT[0]: ring3 may touch the image page
 
@@ -261,12 +275,14 @@ boot_stack_top:
 struct PageTables {
     pml4: [u64; 512],
     pdpt: [u64; 512],
+    pdpt2: [u64; 512],
 }
 
 #[no_mangle]
 static mut PAGE_TABLES: PageTables = PageTables {
     pml4: [0; 512],
     pdpt: [0; 512],
+    pdpt2: [0; 512],
 };
 
 // ---------------------------------------------------------------------------
