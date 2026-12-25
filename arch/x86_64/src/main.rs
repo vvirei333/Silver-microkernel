@@ -256,10 +256,26 @@ linux_test_entry:
     leaq linux_msg(%rip), %rsi
     movq $(linux_msg_end - linux_msg), %rdx
     syscall
-    movq $60, %rax
-    movq $7, %rdi
+    movq $63, %rax                  // uname(&utsbuf)
+    leaq linux_utsbuf(%rip), %rdi
+    syscall
+    movq $0, %rax                   // read(0, &readbuf, 1)
+    movq $0, %rdi
+    leaq linux_readbuf(%rip), %rsi
+    movq $1, %rdx
+    syscall
+    cmpq $1, %rax
+    jne 2f
+    movq $1, %rax                   // write(1, &readbuf, 1): echo the byte
+    movq $1, %rdi
+    leaq linux_readbuf(%rip), %rsi
+    movq $1, %rdx
+    syscall
+    movq $231, %rax                 // exit_group(3)
+    movq $3, %rdi
     syscall
 1:  jmp 1b
+2:  jmp 2b
 
     .section .rodata
 linux_msg:
@@ -286,6 +302,12 @@ boot_stack:
     .skip 65536
     .global boot_stack_top
 boot_stack_top:
+    .global linux_utsbuf
+linux_utsbuf:
+    .skip 512
+    .global linux_readbuf
+linux_readbuf:
+    .skip 16
 "#, options(att_syntax));
 
 // Page tables (PML4 + PDPT) zeroed by the stub above.
@@ -1136,7 +1158,60 @@ pub extern "C" fn syscall_dispatch(number: u64, a0: u64, a1: u64, a2: u64, _a3: 
                 write_str("[linux] write done\r\n");
                 a2
             }
-            60 => {
+            0 => {
+                // read(fd=0, buf=a1, len=a2) from the COM1 console.
+                if a0 != 0 || a1 == 0 || a2 > 256 {
+                    return u64::MAX;
+                }
+                for i in 0..a2 as usize {
+                    let byte = getc();
+                    unsafe { core::ptr::write_volatile((a1 as *mut u8).add(i), byte) };
+                }
+                write_str("[linux] read done\r\n");
+                a2
+            }
+            63 => {
+                // uname(struct utsname *a1): six 65-byte fields. The
+                // values mirror the AArch64 Linux personality identity.
+                if a1 == 0 {
+                    return u64::MAX;
+                }
+                let mut uts = [0u8; 390];
+                let fields: [(usize, &[u8]); 4] = [
+                    (0, b"Linux"),
+                    (65, b"silver-pc"),
+                    (130, b"6.6.0-silver"),
+                    (260, b"x86_64"),
+                ];
+                for (off, text) in fields {
+                    uts[off..off + text.len()].copy_from_slice(text);
+                }
+                for (i, &b) in uts.iter().enumerate() {
+                    unsafe { core::ptr::write_volatile((a1 as *mut u8).add(i), b) };
+                }
+                write_str("[linux] uname ok\r\n");
+                0
+            }
+            158 => {
+                // arch_prctl: FS base is the one glibc TLS cannot live
+                // without — write the MSR directly (stage: no GS either).
+                match a0 {
+                    0x1002 => {
+                        wrmsr(0xC000_0101, a1);
+                        0
+                    }
+                    0x1003 => {
+                        if a1 == 0 {
+                            return u64::MAX;
+                        }
+                        let fs_base = rdmsr(0xC000_0101);
+                        unsafe { core::ptr::write_volatile(a1 as *mut u64, fs_base) };
+                        0
+                    }
+                    _ => u64::MAX,
+                }
+            }
+            60 | 231 => {
                 write_str("[linux] exit status=");
                 write_u64(a0);
                 write_str("\r\n");
