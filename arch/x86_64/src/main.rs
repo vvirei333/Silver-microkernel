@@ -719,7 +719,7 @@ fn enter_ring3(entry: u64, arg: u64) -> ! {
             "iretq",
             ss = in(reg) UDATA_R3,
             rsp = in(reg) stack,
-            flags = in(reg) 0x202u64,
+            flags = in(reg) 0x3202u64, // IF + IOPL3 (stage: grants ring3 port I/O to the 16550)
             cs = in(reg) UCODE_R3,
             rip = in(reg) entry,
             arg = in(reg) arg,
@@ -977,10 +977,9 @@ pub extern "C" fn exception_report(frame: *const ExceptionFrame) -> ! {
 /// 1 = exit marker, 6 = print, 7 = whoami for this stage.
 #[no_mangle]
 pub extern "C" fn syscall_dispatch(number: u64, a0: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
-    write_str("[syscall] n=");
-    write_u64(number);
     match number {
         6 => {
+            write_str("[syscall] n=6");
             let len = a1 as usize;
             if a0 == 0 || len > 256 {
                 return u64::MAX;
@@ -1008,7 +1007,27 @@ pub extern "C" fn syscall_dispatch(number: u64, a0: u64, a1: u64, _a2: u64, _a3:
             write_str(" (stage5: halting; no scheduler yet)\r\n");
             halt_forever()
         }
+        111 => {
+            // SYS_UART_INFO: 0=base 1=size 2=irq 3=kind (3 = NS16550).
+            match a0 {
+                0 => 0x3F8,
+                1 => 8,
+                2 => 4,
+                3 => 3,
+                _ => u64::MAX,
+            }
+        }
+        // Quiet polling-path syscalls Howler spins on; real semantics land
+        // with the scheduler (stage 6): receive times out, wait_irq
+        // returns immediately (busy poll), try_send fails (no tasks yet),
+        // stop_console is a no-op without a console owner.
+        3 => u64::MAX - 1, // SYS_RECEIVE timeout sentinel
+        64 => 0,          // SYS_WAIT_IRQ
+        65 => u64::MAX,   // SYS_TRY_SEND
+        66 => 0,          // SYS_STOP_CONSOLE
         _ => {
+            write_str("[syscall] n=");
+            write_u64(number);
             write_str(" unknown\r\n");
             u64::MAX
         }
