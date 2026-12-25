@@ -7,6 +7,9 @@ fn main() {
     let script = root.join("linker.ld");
     println!("cargo:rerun-if-changed={}", script.display());
     println!("cargo:rustc-link-arg=-T{}", script.display());
+    // Limine request sections are kept in this ELF while the existing
+    // Multiboot low-address image remains the active entry path. A separate
+    // higher-half linker layout is required before Limine can transfer control.
 
     // Embed the x86_64 userspace ELF the boot image loads in ring3
     // (`runelf` in the shell). Default payload: WerewolfOS's `uart_driver`

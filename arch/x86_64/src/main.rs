@@ -45,6 +45,7 @@ mod arch;
 mod boot;
 mod cpu;
 mod interrupts;
+mod limine;
 mod pci;
 mod serial;
 mod syscall;
@@ -390,6 +391,14 @@ pub extern "C" fn kmain(multiboot_info: u64) -> ! {
     write_str("console=COM1 (16550) input=serial shell=silver-pc\r\n");
 
     shell(&cpu, multiboot_info);
+}
+
+/// Limine enters the kernel in 64-bit mode with its own stack after filling
+/// the protocol responses. The existing initialization is reusable; a zero
+/// Multiboot pointer selects the non-Multiboot memory-report path.
+#[no_mangle]
+pub extern "C" fn limine_entry() -> ! {
+    kmain(0)
 }
 
 fn shell(cpu: &CpuInfo, multiboot_info: u64) -> ! {

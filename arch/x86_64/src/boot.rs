@@ -18,7 +18,7 @@ _multiboot_header:
     .long -0x1BADB002         // checksum: magic + flags + checksum == 0
     .long 0, 0, 0, 0, 0       // header_addr, load_addr, load_end, bss_end, entry (0 = ELF entry)
 
-    .global _start
+.global _start
 _start:
     cli
     movl %ebx, %ebp           // Multiboot info pointer -> rdi in long mode

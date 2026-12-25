@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+IMAGE="${LIMINE_IMAGE:-$ROOT/target/silver-limine-x86_64.img}"
+VARS="${LIMINE_VARS:-$ROOT/target/limine-vars.fd}"
+KERNEL="$ROOT/arch/x86_64/target/x86_64-unknown-none/release/silver_x86_boot"
+
+[[ -x /usr/bin/limine ]] || { echo "missing limine" >&2; exit 1; }
+[[ -r /usr/share/limine/BOOTX64.EFI ]] || { echo "missing Limine BOOTX64.EFI" >&2; exit 1; }
+[[ -r "$KERNEL" ]] || { echo "build x86 kernel first: $KERNEL" >&2; exit 1; }
+
+mkdir -p "$ROOT/target"
+rm -f "$IMAGE"
+truncate -s 64M "$IMAGE"
+mkfs.fat -F 32 -n SILVER "$IMAGE" >/dev/null
+WORK="$(mktemp -d /tmp/silver-limine.XXXXXX)"
+trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$WORK/EFI/BOOT" "$WORK/boot"
+cp /usr/share/limine/BOOTX64.EFI "$WORK/EFI/BOOT/BOOTX64.EFI"
+cp "$ROOT/limine.conf" "$WORK/limine.conf"
+cp "$KERNEL" "$WORK/boot/silver_x86_boot"
+mcopy -i "$IMAGE" -s "$WORK"/* ::/ >/dev/null
+cp /usr/share/edk2/x64/OVMF_VARS.4m.fd "$VARS"
+echo "limine_image=$IMAGE"
+echo "kernel=$KERNEL"
+echo "bootloader=/EFI/BOOT/BOOTX64.EFI"
+echo "config=/limine.conf"
+echo "status=ready for OVMF"
+
+if [[ "${1:-}" == "--run" ]]; then
+    exec qemu-system-x86_64 -machine q35,accel=kvm:tcg -m 256M \
+        -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd \
+        -drive if=pflash,format=raw,file="$VARS" \
+        -drive format=raw,file="$IMAGE" -display none -serial stdio -monitor none -no-reboot
+fi
