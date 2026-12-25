@@ -49,7 +49,9 @@ pub(crate) fn enter_ring3(entry: u64, arg: u64, linux_personality: bool, stack_o
             "iretq",
             ss = in(reg) UDATA_R3,
             rsp = in(reg) stack,
-            flags = in(reg) 0x3202u64, // IF + IOPL3 (stage: grants ring3 port I/O to the 16550)
+            // IF=1, bit 1 set. IOPL remains zero: ring3 cannot execute port
+            // I/O directly and must use the syscall console interface.
+            flags = in(reg) 0x0202u64,
             cs = in(reg) UCODE_R3,
             rip = in(reg) entry,
             arg = in(reg) arg,
@@ -185,7 +187,9 @@ pub extern "C" fn syscall_dispatch(number: u64, a0: u64, a1: u64, a2: u64, _a3: 
                 }
                 cur
             }
-            11 => 0, // munmap: arena memory is reclaimed with the task later
+            // These operations are not implemented by this experimental
+            // single-task loader. Fail closed rather than report success.
+            11 | 218 | 273 | 302 => (-38i64) as u64, // -ENOSYS
             12 => {
                 // brk(addr=a0): 0 queries; shrinking/growing inside the
                 // window just moves the break (pages already present).
@@ -201,10 +205,7 @@ pub extern "C" fn syscall_dispatch(number: u64, a0: u64, a1: u64, a2: u64, _a3: 
                     cur
                 }
             }
-            218 => 1, // set_tid_address: report a fixed tid
-            273 => 0, // set_robust_list
-            302 => 0, // prlimit64: tolerate, limits untouched
-            _ => u64::MAX,
+            _ => (-38i64) as u64, // -ENOSYS: unknown Linux ABI number
         };
     }
     match number {
