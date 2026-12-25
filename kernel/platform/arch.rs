@@ -136,10 +136,12 @@ impl FormFactor {
     }
 }
 
-/// One-line identity for boot logs and `uname`-style reports, e.g.
-/// `arch=x86_64 form=pc` / `arch=aarch64 form=mobile`.
-pub fn describe() -> alloc::string::String {
-    alloc::format!("arch={} form={}", Arch::current().name(), FormFactor::current().name())
+/// One-line identity for boot logs and `uname`-style reports, as the
+/// `(arch, form)` pair behind `arch=x86_64 form=pc`. Returned as names,
+/// not an allocated string, so the x86_64 early-boot image (no allocator
+/// yet) can print it too.
+pub const fn describe() -> (&'static str, &'static str) {
+    (Arch::current().name(), FormFactor::current().name())
 }
 
 #[cfg(test)]
@@ -185,9 +187,8 @@ mod tests {
 
     #[test]
     fn describe_mentions_arch_and_form() {
-        let text = describe();
-        assert!(text.starts_with("arch="), "{text}");
-        assert!(text.contains(" form="), "{text}");
-        assert!(text.contains(Arch::current().name()), "{text}");
+        let (arch, form) = describe();
+        assert_eq!(arch, Arch::current().name());
+        assert_eq!(form, FormFactor::current().name());
     }
 }

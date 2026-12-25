@@ -1,0 +1,20 @@
+[package]
+name = "silver_x86_boot"
+version = "1.0.3"
+edition = "2021"
+description = "Silver microkernel early x86_64 PC boot path (Multiboot, long mode, COM1 shell)"
+license = "MIT"
+publish = false
+
+[features]
+default = []
+
+[dependencies]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1
