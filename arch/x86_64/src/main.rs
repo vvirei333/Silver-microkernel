@@ -351,6 +351,12 @@ fn pci_scan() {
             write_u64(func as u64);
             write_str(" vendor=");
             write_hex((id & 0xFFFF) as u64);
+            match id & 0xFFFF {
+                0x10DE => write_str("(NVIDIA)"),
+                0x1002 => write_str("(AMD)"),
+                0x8086 => write_str("(Intel)"),
+                _ => {}
+            }
             write_str(" device=");
             write_hex((id >> 16) as u64);
             write_str(" class=");
@@ -358,6 +364,31 @@ fn pci_scan() {
             write_str(" subclass=");
             write_hex(((class >> 16) & 0xFF) as u64);
             write_str("\r\n");
+            // Display devices: report each BAR's decoded address and size
+            // (write-all-ones probe, original restored). This is the lean
+            // first step toward driving the GPU framebuffer — no driver
+            // fat, just "where is the hardware and how big is it".
+            if class >> 24 == 0x03 {
+                for bar in 0..6u8 {
+                    let off = 0x10 + bar * 4;
+                    let orig = pci_read32(0, dev, func, off);
+                    if orig == 0 {
+                        continue;
+                    }
+                    unsafe { outl(0xCF8, 0x8000_0000 | ((dev as u32) << 11) | ((func as u32) << 8) | off as u32) };
+                    unsafe { outl(0xCFC, 0xFFFF_FFFF) };
+                    let mask = pci_read32(0, dev, func, off);
+                    unsafe { outl(0xCF8, 0x8000_0000 | ((dev as u32) << 11) | ((func as u32) << 8) | off as u32) };
+                    unsafe { outl(0xCFC, orig) };
+                    write_str("  BAR");
+                    write_u64(bar as u64);
+                    write_str(" addr=");
+                    write_hex((orig & !0xF) as u64);
+                    write_str(" size=");
+                    write_hex((!(mask & !0xF)).wrapping_add(1) as u64);
+                    write_str("\r\n");
+                }
+            }
             found += 1;
         }
     }
@@ -459,6 +490,11 @@ struct CpuInfo {
     family: u32,
     model: u32,
     max_leaf: u32,
+    /// AMD extended topology/features (leaves 0x8000_0001/0x8000_0008);
+    /// zero on non-AMD CPUs. Kept to two words: the target PC is AMD, and
+    /// cores/NX/SVM are all the early boot path needs to know.
+    amd_cores_minus1: u32,
+    amd_feature_edx: u32,
 }
 
 fn cpu_info() -> CpuInfo {
@@ -494,12 +530,27 @@ fn cpu_info() -> CpuInfo {
             }
         }
     }
+    let max_ext = __cpuid(0x8000_0000).eax;
+    let (amd_cores_minus1, amd_feature_edx) = if max_ext >= 0x8000_0008 {
+        (
+            __cpuid(0x8000_0008).ecx & 0xFF,
+            if max_ext >= 0x8000_0001 {
+                __cpuid(0x8000_0001).edx
+            } else {
+                0
+            },
+        )
+    } else {
+        (0, 0)
+    };
     CpuInfo {
         vendor,
         brand,
         family,
         model,
         max_leaf: vendor_leaf.eax,
+        amd_cores_minus1,
+        amd_feature_edx,
     }
 }
 
@@ -1202,6 +1253,17 @@ fn shell(cpu: &CpuInfo, multiboot_info: u64) -> ! {
             "cpu" => {
                 write_str(cpu_name(cpu));
                 write_str("\r\n");
+                if cpu.amd_feature_edx != 0 || cpu.vendor == *b"AuthenticAMD" {
+                    write_str("amd cores=");
+                    write_u64((cpu.amd_cores_minus1 + 1) as u64);
+                    write_str(" nx=");
+                    write_str(if cpu.amd_feature_edx & (1 << 20) != 0 { "yes" } else { "no" });
+                    write_str(" svm=");
+                    write_str(if cpu.amd_feature_edx & (1 << 2) != 0 { "yes" } else { "no" });
+                    write_str(" syscall=");
+                    write_str(if cpu.amd_feature_edx & (1 << 11) != 0 { "yes" } else { "no" });
+                    write_str("\r\n");
+                }
             }
             "pci" => {
                 pci_scan();
