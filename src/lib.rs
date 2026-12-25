@@ -55,6 +55,8 @@ pub mod robust;
 pub mod sha256;
 #[path = "../kernel/platform/simplefb.rs"]
 pub mod simplefb;
+#[path = "../kernel/platform/uefi_boot.rs"]
+pub mod uefi_boot;
 #[path = "../kernel/libkern/table_registry.rs"]
 pub mod table_registry;
 #[path = "../kernel/mach/wait_queue.rs"]

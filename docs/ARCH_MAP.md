@@ -6,14 +6,14 @@ projects in one repository. The agreed target shape:
 ```text
 arch/
   aarch64/    boot stub, exception vectors, MMU, context switch, GIC/timer glue
-  x86_64/     boot stub, IDT, paging, APIC/PIC, ACPI (later)
+  x86_64/     boot stub, IDT, paging, APIC/PIC, UEFI loader (later)
 kernel/
   mach/ bsd/ libkern/ conf/     shared kernel logic (scheduler core, IPC,
                                 capabilities, VFS/SFS, ELF, Linux ABI)
   platform/
     common/                     console/display/PCI traits and shared code
     aarch64/                    board files (fog/ossi), FDT platform glue
-    x86_64/                     PC board glue (PCI hosts, ACPI)
+    x86_64/                     PC board glue (PCI hosts, ACPI hand-off)
 drivers/                        shared where hardware is shared (virtio …)
 ```
 
