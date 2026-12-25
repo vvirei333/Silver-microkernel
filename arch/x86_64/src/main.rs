@@ -228,6 +228,34 @@ isr_timer:
     addq $16, %rsp
     iretq
 
+    // Keyboard IRQ1 stub (vector 33): same frame/restore as the timer.
+    .global isr_keyboard
+isr_keyboard:
+    pushq $0
+    pushq $33
+    pushq %rax
+    pushq %rcx
+    pushq %rdx
+    pushq %rsi
+    pushq %rdi
+    pushq %r8
+    pushq %r9
+    pushq %r10
+    pushq %r11
+    movq %rsp, %rdi
+    call keyboard_handler
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rdi
+    popq %rsi
+    popq %rdx
+    popq %rcx
+    popq %rax
+    addq $16, %rsp
+    iretq
+
     // ---- embedded ring3 test program --------------------------------------
     // Prints via SYS 6 (ptr=rdi, len=rsi), checks SYS 7 (whoami) == 42,
     // then SYS 1 (exit marker) and spins. The kernel reports each syscall
@@ -509,8 +537,146 @@ fn write_hex(mut value: u64) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// PS/2 keyboard (8042): polled init here, bytes land in a ring buffer from
+// IRQ1 and `getc` drains it before the serial port. Bounded waits
+// everywhere: a machine without the controller must not hang the boot.
+// ---------------------------------------------------------------------------
+
+const KBD_RING_SIZE: usize = 128;
+static mut KBD_RING: [u8; KBD_RING_SIZE] = [0; KBD_RING_SIZE];
+static mut KBD_HEAD: usize = 0;
+static mut KBD_TAIL: usize = 0;
+static mut KBD_SHIFT: bool = false;
+static mut KBD_EXTENDED: bool = false;
+
+fn ps2_wait_read() -> bool {
+    for _ in 0..100_000 {
+        if unsafe { inb(0x64) } & 0x01 != 0 {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    false
+}
+
+fn ps2_wait_write() -> bool {
+    for _ in 0..100_000 {
+        if unsafe { inb(0x64) } & 0x02 == 0 {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    false
+}
+
+fn ps2_init() {
+    unsafe {
+        outb(0x64, 0xAD); // disable first port clock while configuring
+        let _ = ps2_wait_write();
+        // Flush any stale output bytes.
+        while unsafe { inb(0x64) } & 0x01 != 0 {
+            let _ = inb(0x60);
+        }
+        // Configuration byte: IRQ1 enable | translate set2 -> set1.
+        outb(0x64, 0x20);
+        if ps2_wait_read() {
+            let config = inb(0x60);
+            outb(0x64, 0x60);
+            let _ = ps2_wait_write();
+            outb(0x60, config | 0x41);
+            let _ = ps2_wait_write();
+        }
+        outb(0x64, 0xAE); // re-enable first port
+        let _ = ps2_wait_write();
+        // Reset the keyboard; expect ACK (0xFA).
+        outb(0x60, 0xFF);
+        if ps2_wait_read() {
+            let _ = inb(0x60);
+        }
+        if ps2_wait_read() {
+            let _ = inb(0x60);
+        }
+    }
+}
+
+fn kbd_push(byte: u8) {
+    unsafe {
+        let head = core::ptr::read_volatile(core::ptr::addr_of!(KBD_HEAD));
+        let next = (head + 1) % KBD_RING_SIZE;
+        if next == core::ptr::read_volatile(core::ptr::addr_of!(KBD_TAIL)) {
+            return; // full: drop, the shell will miss a keystroke at worst
+        }
+        core::ptr::write_volatile((core::ptr::addr_of_mut!(KBD_RING) as *mut u8).add(head), byte);
+        core::ptr::write_volatile(core::ptr::addr_of_mut!(KBD_HEAD), next);
+    }
+}
+
+fn kbd_pop() -> Option<u8> {
+    unsafe {
+        let tail = core::ptr::read_volatile(core::ptr::addr_of!(KBD_TAIL));
+        if tail == core::ptr::read_volatile(core::ptr::addr_of!(KBD_HEAD)) {
+            return None;
+        }
+        let byte = core::ptr::read_volatile((core::ptr::addr_of!(KBD_RING) as *const u8).add(tail));
+        core::ptr::write_volatile(core::ptr::addr_of_mut!(KBD_TAIL), (tail + 1) % KBD_RING_SIZE);
+        Some(byte)
+    }
+}
+
+const SCAN_LOWER: &[u8] = b"\0\x1b1234567890-=\x08\tqwertyuiop[]\r\0asdfghjkl;'`\0\\zxcvbnm,./";
+const SCAN_SHIFT: &[u8] = b"\0\x1b!@#$%^&*()_+\x08\tQWERTYUIOP{}\r\0ASDFGHJKL:\"~\0|ZXCVBNM<>?";
+
+#[no_mangle]
+pub extern "C" fn keyboard_handler(_frame: *const ExceptionFrame) {
+    unsafe { outb(0x20, 0x20) }; // EOI (keyboard is master-only IRQ1)
+    if unsafe { inb(0x64) } & 0x01 == 0 {
+        return;
+    }
+    let code = unsafe { inb(0x60) };
+    let extended = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(KBD_EXTENDED)) };
+    if code == 0xE0 {
+        unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!(KBD_EXTENDED), true) };
+        return;
+    }
+    if extended {
+        unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!(KBD_EXTENDED), false) };
+        return; // arrow keys etc: not text input, drop for now
+    }
+    if code == 0x2A || code == 0x36 {
+        unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!(KBD_SHIFT), true) };
+        return;
+    }
+    if code == 0xAA || code == 0xB6 {
+        unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!(KBD_SHIFT), false) };
+        return;
+    }
+    if code & 0x80 != 0 {
+        return; // break code
+    }
+    let ch = if code == 0x39 {
+        b' '
+    } else if (code as usize) < SCAN_LOWER.len() {
+        let shift = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(KBD_SHIFT)) };
+        let byte = SCAN_LOWER[code as usize];
+        if shift && byte != 0 {
+            SCAN_SHIFT[code as usize]
+        } else {
+            byte
+        }
+    } else {
+        0
+    };
+    if ch != 0 {
+        kbd_push(ch);
+    }
+}
+
 fn getc() -> u8 {
     loop {
+        if let Some(byte) = kbd_pop() {
+            return byte;
+        }
         let flags = unsafe { inb(COM_LSR) };
         if flags & COM_DATA_READY != 0 {
             return unsafe { inb(COM1) };
@@ -653,6 +819,7 @@ extern "C" {
     fn syscall_entry();
     fn isr_default();
     fn isr_timer();
+    fn isr_keyboard();
     fn user_test_entry();
     fn linux_test_entry();
     static user_stack_top: u8;
@@ -723,9 +890,9 @@ fn rdmsr(msr: u32) -> u64 {
 }
 
 /// Remap the legacy 8259 PICs to vectors 32..47 (their reset vectors
-/// 8..15 collide with CPU exceptions) and leave only IRQ0 (timer)
-/// unmasked. IOAPIC/LAPIC replace this later; QEMU q35 still exposes the
-/// pair and the PIT ticks without any setup.
+/// 8..15 collide with CPU exceptions) and unmask IRQ0 (timer) + IRQ1
+/// (PS/2 keyboard). IOAPIC/LAPIC replace this later; QEMU q35 still
+/// exposes the pair and the PIT ticks without any setup.
 fn pic_remap_timer_only() {
     unsafe {
         outb(0x20, 0x11); // ICW1: initialise, ICW4 follows
@@ -738,7 +905,7 @@ fn pic_remap_timer_only() {
         outb(0xA1, 0x01);
         outb(0x21, 0xFF); // mask everything...
         outb(0xA1, 0xFF);
-        outb(0x21, 0xFE); // ...except IRQ0 (timer)
+        outb(0x21, 0xFC); // ...except IRQ0 (timer) and IRQ1 (keyboard)
     }
 }
 
@@ -831,6 +998,19 @@ fn install_user_tables() {
                 attributes: 0x8E,
                 offset_mid: (timer >> 16) as u16,
                 offset_high: (timer >> 32) as u32,
+                reserved: 0,
+            },
+        );
+        let keyboard = isr_keyboard as *const () as usize as u64;
+        core::ptr::write(
+            (*idt).as_mut_ptr().add(33),
+            IdtEntry {
+                offset_low: keyboard as u16,
+                selector: KCODE_SEL as u16,
+                ist: 0,
+                attributes: 0x8E,
+                offset_mid: (keyboard >> 16) as u16,
+                offset_high: (keyboard >> 32) as u32,
                 reserved: 0,
             },
         );
@@ -1458,6 +1638,14 @@ fn enable_simd() {
 pub extern "C" fn kmain(multiboot_info: u64) -> ! {
     serial_init();
     enable_simd();
+    ps2_init();
+    // Interrupts before the shell: runtime GDT/TSS + IDT + PIC remap
+    // (vectors 32/33 timer/keyboard). Until now this only ran on ring3
+    // entry; the shell needs it too or IRQ1 has nowhere to go.
+    install_user_tables();
+    unsafe {
+        core::arch::asm!("sti", options(nomem, nostack, preserves_flags));
+    }
     let cpu = cpu_info();
     let detected = arch::Arch::current();
     let form = arch::FormFactor::current();
