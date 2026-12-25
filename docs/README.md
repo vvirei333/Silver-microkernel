@@ -19,6 +19,7 @@ bring-up, release notes) lives in the
 | work on drivers | [DRIVER_MODEL.md](DRIVER_MODEL.md) — driver/device model and its deviations |
 | understand a decision | [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md) — decisions with reasons, including superseded ones |
 | work on the x86_64 PC track | [X86_64.md](X86_64.md) — Multiboot boot, ring3 loaders, lean Linux shim, blockers |
+| restructure to arch/ + kernel/ | [ARCH_MAP.md](ARCH_MAP.md) — dependency map, target homes, migration order |
 | read the boot/IPC/capability rules | [SECURITY.md](SECURITY.md) |
 | check SMP status | [SMP_STATUS.md](SMP_STATUS.md) |
 | read the filesystem format | [SFS2_DESIGN.md](SFS2_DESIGN.md) |
