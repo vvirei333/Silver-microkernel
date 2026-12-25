@@ -247,7 +247,24 @@ user_test_entry:
 1:  jmp 1b
 2:  jmp 2b
 
+    // Linux-personality test: Linux x86_64 syscall numbers, not Silver's.
+    // write(1, msg, len) then exit(60) with status 7.
+    .global linux_test_entry
+linux_test_entry:
+    movq $1, %rax
+    movq $1, %rdi
+    leaq linux_msg(%rip), %rsi
+    movq $(linux_msg_end - linux_msg), %rdx
+    syscall
+    movq $60, %rax
+    movq $7, %rdi
+    syscall
+1:  jmp 1b
+
     .section .rodata
+linux_msg:
+    .ascii "hello from linux personality\r\n"
+linux_msg_end:
 user_msg:
     .ascii "hello from ring3 via syscall\r\n"
 user_msg_end:
@@ -605,11 +622,17 @@ const UCODE_R3: u64 = UCODE_SEL | 3;
 #[no_mangle]
 static mut USER_RSP: u64 = 0;
 
+/// Current task's syscall personality (stage: single task). The mobile
+/// kernel gets the same split from its `linux_abi` module; on x86 the
+/// dispatch below maps the Linux number table when this is set.
+static mut LINUX_PERSONALITY: bool = false;
+
 extern "C" {
     fn syscall_entry();
     fn isr_default();
     fn isr_timer();
     fn user_test_entry();
+    fn linux_test_entry();
     static user_stack_top: u8;
     static boot_stack_top: u8;
 }
@@ -807,8 +830,9 @@ fn install_user_tables() {
 
 /// Enter ring3 at `entry` via `iretq`, with `arg` in `rdi` (the Silver
 /// userspace `_start(argument)` convention). Never returns.
-fn enter_ring3(entry: u64, arg: u64) -> ! {
+fn enter_ring3(entry: u64, arg: u64, linux_personality: bool) -> ! {
     install_user_tables();
+    unsafe { core::ptr::write(core::ptr::addr_of_mut!(LINUX_PERSONALITY), linux_personality) };
     unsafe {
         write_str("tss rsp0=");
         write_hex(core::ptr::read((core::ptr::addr_of!(TSS) as *const u8).add(4) as *const u64));
@@ -842,7 +866,12 @@ fn enter_ring3(entry: u64, arg: u64) -> ! {
 
 /// Enter the embedded ring3 test program via `iretq`. Never returns.
 fn enter_user_test() -> ! {
-    enter_ring3(user_test_entry as *const () as usize as u64, 0)
+    enter_ring3(user_test_entry as *const () as usize as u64, 0, false)
+}
+
+/// Enter the Linux-personality test program. Never returns.
+fn enter_linux_test() -> ! {
+    enter_ring3(linux_test_entry as *const () as usize as u64, 0, true)
 }
 
 // ---------------------------------------------------------------------------
@@ -1036,7 +1065,7 @@ fn run_user_elf() {
             write_str("user ELF entry=");
             write_hex(entry);
             write_str("\r\n");
-            enter_ring3(entry, 0)
+            enter_ring3(entry, 0, false)
         }
         Err(why) => {
             write_str("runelf: ");
@@ -1088,7 +1117,34 @@ pub extern "C" fn exception_report(frame: *const ExceptionFrame) -> ! {
 /// Numbers are the userspace table (`SYS_*` in WerewolfOS syscall.rs):
 /// 1 = exit marker, 6 = print, 7 = whoami for this stage.
 #[no_mangle]
-pub extern "C" fn syscall_dispatch(number: u64, a0: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
+pub extern "C" fn syscall_dispatch(number: u64, a0: u64, a1: u64, a2: u64, _a3: u64) -> u64 {
+    // Linux x86_64 personality (the same idea as the AArch64 `linux_abi`
+    // module, kept deliberately tiny here): only the numbers a first
+    // Linux ELF needs. fd=1 write and exit; everything else fails closed
+    // until the ported fd/VFS layer lands.
+    let linux = unsafe { core::ptr::read(core::ptr::addr_of!(LINUX_PERSONALITY)) };
+    if linux {
+        return match number {
+            1 => {
+                // write(fd=a0, buf=a1, len=a2); only stdout is wired.
+                if a0 != 1 || a1 == 0 || a2 > 256 {
+                    return u64::MAX;
+                }
+                for i in 0..a2 as usize {
+                    putc(unsafe { core::ptr::read_volatile((a1 as *const u8).add(i)) });
+                }
+                write_str("[linux] write done\r\n");
+                a2
+            }
+            60 => {
+                write_str("[linux] exit status=");
+                write_u64(a0);
+                write_str("\r\n");
+                halt_forever()
+            }
+            _ => u64::MAX,
+        };
+    }
     match number {
         6 => {
             write_str("[syscall] n=6");
@@ -1229,7 +1285,7 @@ fn shell(cpu: &CpuInfo, multiboot_info: u64) -> ! {
         let command = core::str::from_utf8(&line[..len]).unwrap_or("");
         match command.trim() {
             "help" => {
-                write_str("commands: help, arch, cpu, mem, pci, usertest, runelf, reboot, poweroff\r\n");
+                write_str("commands: help, arch, cpu, mem, pci, usertest, linuxtest, runelf, reboot, poweroff\r\n");
             }
             "arch" => {
                 write_str("arch=");
@@ -1280,6 +1336,9 @@ fn shell(cpu: &CpuInfo, multiboot_info: u64) -> ! {
             },
             "usertest" => {
                 enter_user_test();
+            }
+            "linuxtest" => {
+                enter_linux_test();
             }
             "runelf" => {
                 run_user_elf();
