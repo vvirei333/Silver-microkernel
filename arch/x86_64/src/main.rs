@@ -305,6 +305,67 @@ unsafe fn inb(port: u16) -> u8 {
     value
 }
 
+unsafe fn outl(port: u16, value: u32) {
+    unsafe {
+        core::arch::asm!("out dx, eax", in("dx") port, in("eax") value, options(nomem, nostack));
+    }
+}
+
+unsafe fn inl(port: u16) -> u32 {
+    let value: u32;
+    unsafe {
+        core::arch::asm!("in eax, dx", in("dx") port, out("eax") value, options(nomem, nostack));
+    }
+    value
+}
+
+/// PCI configuration-space read via the CF8/CFC mechanism (ports
+/// 0xCF8/0xCFC). Works on q35/i440fx and real PC chipsets; ECAM/PCIe
+/// config space comes later.
+fn pci_read32(bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
+    let address = 0x8000_0000u32
+        | ((bus as u32) << 16)
+        | ((dev as u32) << 11)
+        | ((func as u32) << 8)
+        | (offset as u32 & 0xFC);
+    unsafe {
+        outl(0xCF8, address);
+        inl(0xCFC)
+    }
+}
+
+fn pci_scan() {
+    let mut found = 0u32;
+    for dev in 0..32u8 {
+        let header = pci_read32(0, dev, 0, 0x0E) >> 16;
+        let functions = if header & 0x80 != 0 { 8 } else { 1 };
+        for func in 0..functions {
+            let id = pci_read32(0, dev, func, 0x00);
+            if id & 0xFFFF == 0xFFFF || id == 0 {
+                continue;
+            }
+            let class = pci_read32(0, dev, func, 0x08);
+            write_str("pci 00:");
+            write_hex(dev as u64);
+            putc(b'.');
+            write_u64(func as u64);
+            write_str(" vendor=");
+            write_hex((id & 0xFFFF) as u64);
+            write_str(" device=");
+            write_hex((id >> 16) as u64);
+            write_str(" class=");
+            write_hex((class >> 24) as u64);
+            write_str(" subclass=");
+            write_hex(((class >> 16) & 0xFF) as u64);
+            write_str("\r\n");
+            found += 1;
+        }
+    }
+    write_str("pci: ");
+    write_u64(found as u64);
+    write_str(" function(s) on bus 0\r\n");
+}
+
 const COM1: u16 = 0x3F8;
 const COM_LSR: u16 = COM1 + 5;
 const COM_THR_EMPTY: u8 = 0x20;
@@ -1117,7 +1178,7 @@ fn shell(cpu: &CpuInfo, multiboot_info: u64) -> ! {
         let command = core::str::from_utf8(&line[..len]).unwrap_or("");
         match command.trim() {
             "help" => {
-                write_str("commands: help, arch, cpu, mem, usertest, runelf, reboot, poweroff\r\n");
+                write_str("commands: help, arch, cpu, mem, pci, usertest, runelf, reboot, poweroff\r\n");
             }
             "arch" => {
                 write_str("arch=");
@@ -1141,6 +1202,9 @@ fn shell(cpu: &CpuInfo, multiboot_info: u64) -> ! {
             "cpu" => {
                 write_str(cpu_name(cpu));
                 write_str("\r\n");
+            }
+            "pci" => {
+                pci_scan();
             }
             "mem" => match multiboot_memory_kib(multiboot_info) {
                 Some((lower, upper)) => {
