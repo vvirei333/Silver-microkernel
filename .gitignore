@@ -33,5 +33,8 @@ port_trace.txt
 # Nested proto crate build output
 /userspace/android-proto/target
 
+# x86_64 early-boot crate build output
+/arch/x86_64/target/
+
 # Staged bionic runtime for the opt-in bionic-probe image
 /build/bionic
