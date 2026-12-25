@@ -852,7 +852,7 @@ fn install_user_tables() {
 
 /// Enter ring3 at `entry` via `iretq`, with `arg` in `rdi` (the Silver
 /// userspace `_start(argument)` convention). Never returns.
-fn enter_ring3(entry: u64, arg: u64, linux_personality: bool) -> ! {
+fn enter_ring3(entry: u64, arg: u64, linux_personality: bool, stack_override: u64) -> ! {
     install_user_tables();
     unsafe { core::ptr::write(core::ptr::addr_of_mut!(LINUX_PERSONALITY), linux_personality) };
     unsafe {
@@ -865,7 +865,11 @@ fn enter_ring3(entry: u64, arg: u64, linux_personality: bool) -> ! {
         write_str("\r\n");
     }
     write_str("entering ring3 (iretq)...\r\n");
-    let stack = core::ptr::addr_of!(user_stack_top) as u64;
+    let stack = if stack_override != 0 {
+        stack_override
+    } else {
+        core::ptr::addr_of!(user_stack_top) as u64
+    };
     unsafe {
         core::arch::asm!(
             "push {ss}",
@@ -888,12 +892,12 @@ fn enter_ring3(entry: u64, arg: u64, linux_personality: bool) -> ! {
 
 /// Enter the embedded ring3 test program via `iretq`. Never returns.
 fn enter_user_test() -> ! {
-    enter_ring3(user_test_entry as *const () as usize as u64, 0, false)
+    enter_ring3(user_test_entry as *const () as usize as u64, 0, false, 0)
 }
 
 /// Enter the Linux-personality test program. Never returns.
 fn enter_linux_test() -> ! {
-    enter_ring3(linux_test_entry as *const () as usize as u64, 0, true)
+    enter_ring3(linux_test_entry as *const () as usize as u64, 0, true, 0)
 }
 
 // ---------------------------------------------------------------------------
@@ -959,7 +963,11 @@ fn set_user_range(start: u64, end: u64) {
 /// Loads `USER_ELF`; on success returns its entry point and every PT_LOAD
 /// segment has been copied/zeroed into the pool window and made
 /// user-accessible.
-fn load_user_elf() -> Result<u64, &'static str> {
+static mut LINUX_BRK_CUR: u64 = 0;
+static mut LINUX_MMAP_CUR: u64 = 0;
+static mut LINUX_WINDOW_END: u64 = 0;
+
+fn load_user_elf() -> Result<(u64, u64, u64), &'static str> {
     #[derive(Clone, Copy)]
     struct Seg {
         offset: usize,
@@ -1029,6 +1037,13 @@ fn load_user_elf() -> Result<u64, &'static str> {
     if count == 0 {
         return Err("ELF has no PT_LOAD segments");
     }
+    // VA of the program headers (for AT_PHDR): the segment that contains
+    // the file's phdr table, rebased onto its load VA.
+    let phdr_va = segs[..count]
+        .iter()
+        .find(|seg| phoff >= seg.offset && phoff < seg.offset + seg.filesz)
+        .map(|seg| seg.vaddr + (phoff - seg.offset) as u64)
+        .unwrap_or(0);
     let window_base = min_va & !0x1F_FFFFu64;
     if max_va - window_base > 0x20_0000 {
         return Err("ELF wider than the single 2 MiB pool window (stage5)");
@@ -1075,22 +1090,78 @@ fn load_user_elf() -> Result<u64, &'static str> {
         write_u64(seg.memsz as u64);
         write_str("\r\n");
     }
-    let _ = (min_va, max_va);
-    Ok(entry)
+    unsafe {
+        let base = (max_va + 0xFFF) & !0xFFF;
+        core::ptr::write(core::ptr::addr_of_mut!(LINUX_BRK_CUR), base);
+        core::ptr::write(core::ptr::addr_of_mut!(LINUX_MMAP_CUR), base + 0x1_0000);
+        core::ptr::write(core::ptr::addr_of_mut!(LINUX_WINDOW_END), window_base + 0x20_0000);
+    }
+    Ok((entry, phdr_va, phnum as u64))
 }
 
 /// Load the embedded user ELF and enter it in ring3. Returns to the shell
 /// only when loading failed.
 fn run_user_elf() {
     match load_user_elf() {
-        Ok(entry) => {
+        Ok((entry, _, _)) => {
             write_str("user ELF entry=");
             write_hex(entry);
             write_str("\r\n");
-            enter_ring3(entry, 0, false)
+            enter_ring3(entry, 0, false, 0)
         }
         Err(why) => {
             write_str("runelf: ");
+            write_str(why);
+            write_str("\r\n");
+        }
+    }
+}
+
+/// Build the Linux `_start` initial stack (argc/argv/envp/auxv) at the
+/// top of the user stack buffer and return its SP. Strings and the
+/// AT_RANDOM bytes sit above the words; SP is 16-byte aligned.
+fn linux_initial_sp(phdr_va: u64, phnum: u64, entry: u64) -> u64 {
+    let top = core::ptr::addr_of!(user_stack_top) as u64;
+    let argv0_ptr = top - 16;
+    let random_ptr = top - 32;
+    unsafe {
+        for (i, &b) in b"linuxrun\0".iter().enumerate() {
+            core::ptr::write_volatile((argv0_ptr as *mut u8).add(i), b);
+        }
+        for i in 0..16u64 {
+            core::ptr::write_volatile((random_ptr as *mut u8).add(i as usize), (i * 37 + 11) as u8);
+        }
+    }
+    let words: [u64; 34] = [
+        1, argv0_ptr, 0, 0, // argc, argv[0], NULL, envp terminator
+        3, phdr_va, 4, 56, 5, phnum, 6, 4096, 7, 0, 9, entry, // AT_PHDR/PHENT/PHNUM/PAGESZ/BASE/ENTRY
+        11, 1000, 12, 1000, 13, 1000, 14, 1000, // UID/GID/EUID/EGID
+        16, 0, 17, 100, // HWCAP, CLKTCK
+        25, random_ptr, 31, argv0_ptr, // AT_RANDOM, AT_EXECFN
+        0, 0, // AT_NULL
+    ];
+    let used_words = words.len();
+    let mut sp = top - 128 - (used_words as u64) * 8;
+    sp &= !0xF;
+    for (i, &w) in words[..used_words].iter().enumerate() {
+        unsafe { core::ptr::write_volatile((sp as *mut u64).add(i), w) };
+    }
+    sp
+}
+
+/// Load the embedded ELF as a Linux-personality task. Never returns on
+/// success; returns to the shell only when loading failed.
+fn run_linux_elf() {
+    match load_user_elf() {
+        Ok((entry, phdr_va, phnum)) => {
+            write_str("linuxrun entry=");
+            write_hex(entry);
+            write_str("\r\n");
+            let sp = linux_initial_sp(phdr_va, phnum, entry);
+            enter_ring3(entry, 0, true, sp);
+        }
+        Err(why) => {
+            write_str("linuxrun: ");
             write_str(why);
             write_str("\r\n");
         }
@@ -1122,7 +1193,13 @@ pub struct ExceptionFrame {
 pub extern "C" fn exception_report(frame: *const ExceptionFrame) -> ! {
     unsafe {
         let f = &*frame;
-        write_str("\r\nEXCEPTION rip=");
+        write_str("\r\nEXCEPTION rax=");
+        write_hex(f.rax);
+        write_str(" fsbase=");
+        write_hex(rdmsr(0xC000_0101));
+        write_str(" rdx=");
+        write_hex(f.rdx);
+        write_str(" rip=");
         write_hex(f.rip);
         write_str(" cs=");
         write_hex(f.cs);
@@ -1148,15 +1225,35 @@ pub extern "C" fn syscall_dispatch(number: u64, a0: u64, a1: u64, a2: u64, _a3: 
     if linux {
         return match number {
             1 => {
-                // write(fd=a0, buf=a1, len=a2); only stdout is wired.
-                if a0 != 1 || a1 == 0 || a2 > 256 {
+                // write(fd=a0, buf=a1, len=a2); stdout/stderr both go to
+                // the console at this stage (glibc fatal diagnostics use fd 2).
+                if (a0 != 1 && a0 != 2) || a1 == 0 || a2 > 256 {
                     return u64::MAX;
                 }
                 for i in 0..a2 as usize {
                     putc(unsafe { core::ptr::read_volatile((a1 as *const u8).add(i)) });
                 }
-                write_str("[linux] write done\r\n");
                 a2
+            }
+            20 => {
+                // writev(fd=a0, iov=a1, iovcnt=a2): iovec pairs (ptr,len).
+                if (a0 != 1 && a0 != 2) || a1 == 0 || a2 > 16 {
+                    return u64::MAX;
+                }
+                let mut total = 0u64;
+                for i in 0..a2 as usize {
+                    let base = unsafe { (a1 as *const u8).add(i * 16) };
+                    let ptr = unsafe { core::ptr::read_volatile(base as *const u64) };
+                    let len = unsafe { core::ptr::read_volatile(base.add(8) as *const u64) };
+                    if ptr == 0 || len > 4096 {
+                        return u64::MAX;
+                    }
+                    for j in 0..len as usize {
+                        putc(unsafe { core::ptr::read_volatile((ptr as *const u8).add(j)) });
+                    }
+                    total += len;
+                }
+                total
             }
             0 => {
                 // read(fd=0, buf=a1, len=a2) from the COM1 console.
@@ -1167,7 +1264,6 @@ pub extern "C" fn syscall_dispatch(number: u64, a0: u64, a1: u64, a2: u64, _a3: 
                     let byte = getc();
                     unsafe { core::ptr::write_volatile((a1 as *mut u8).add(i), byte) };
                 }
-                write_str("[linux] read done\r\n");
                 a2
             }
             63 => {
@@ -1189,7 +1285,6 @@ pub extern "C" fn syscall_dispatch(number: u64, a0: u64, a1: u64, a2: u64, _a3: 
                 for (i, &b) in uts.iter().enumerate() {
                     unsafe { core::ptr::write_volatile((a1 as *mut u8).add(i), b) };
                 }
-                write_str("[linux] uname ok\r\n");
                 0
             }
             158 => {
@@ -1217,6 +1312,43 @@ pub extern "C" fn syscall_dispatch(number: u64, a0: u64, a1: u64, a2: u64, _a3: 
                 write_str("\r\n");
                 halt_forever()
             }
+            9 => {
+                // mmap(addr=a0 hint ignored, len=a1, prot, flags, fd, off):
+                // bump-allocate inside the loaded image window. The stage
+                // loader maps one 2 MiB window, so that is the arena.
+                let len = (a1 + 0xFFF) & !0xFFF;
+                let cur = unsafe { core::ptr::read(core::ptr::addr_of!(LINUX_MMAP_CUR)) };
+                let end = unsafe { core::ptr::read(core::ptr::addr_of!(LINUX_WINDOW_END)) };
+                if a1 == 0 || cur + len > end || cur == 0 {
+                    return u64::MAX;
+                }
+                // Linux guarantees zero-filled fresh mappings; the pool
+                // arena holds stale ELF bytes until we clear them.
+                unsafe {
+                    core::ptr::write_bytes(cur as *mut u8, 0, len as usize);
+                    core::ptr::write(core::ptr::addr_of_mut!(LINUX_MMAP_CUR), cur + len);
+                }
+                cur
+            }
+            11 => 0, // munmap: arena memory is reclaimed with the task later
+            12 => {
+                // brk(addr=a0): 0 queries; shrinking/growing inside the
+                // window just moves the break (pages already present).
+                let cur = unsafe { core::ptr::read(core::ptr::addr_of!(LINUX_BRK_CUR)) };
+                let end = unsafe { core::ptr::read(core::ptr::addr_of!(LINUX_WINDOW_END)) };
+                if a0 != 0 && a0 >= cur.saturating_sub(0x1000_0000) && a0 < end {
+                    if a0 > cur {
+                        unsafe { core::ptr::write_bytes(cur as *mut u8, 0, (a0 - cur) as usize) };
+                    }
+                    unsafe { core::ptr::write(core::ptr::addr_of_mut!(LINUX_BRK_CUR), a0) };
+                    a0
+                } else {
+                    cur
+                }
+            }
+            218 => 1, // set_tid_address: report a fixed tid
+            273 => 0, // set_robust_list
+            302 => 0, // prlimit64: tolerate, limits untouched
             _ => u64::MAX,
         };
     }
@@ -1281,9 +1413,51 @@ pub extern "C" fn syscall_dispatch(number: u64, a0: u64, a1: u64, a2: u64, _a3: 
 // kmain: banner, CPU/architecture report, line shell on COM1.
 // ---------------------------------------------------------------------------
 
+/// Enable x87/SSE (and AVX when the CPU has it): CR4.OSFXSR always on
+/// x86_64, OSXSAVE+XCR0 (x87|SSE|AVX) only when CPUID says the state and
+/// the instruction both exist. Without this, glibc's AVX IFUNCs die with
+/// #UD in ring3 even on `-cpu max`.
+fn enable_simd() {
+    use core::arch::x86_64::__cpuid;
+    let leaf1 = __cpuid(1);
+    let has_sse = leaf1.edx & (1 << 25) != 0;
+    let cr4: u64;
+    unsafe {
+        core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+    }
+    let mut new_cr4 = cr4;
+    if has_sse {
+        new_cr4 |= (1 << 9) | (1 << 10); // OSFXSR | OSXMMEXCPT
+    }
+    // NB: CPUID bit 27 (OSXSAVE) only reports state *we* enabled via
+    // CR4, so requiring it here would never turn AVX on. XSAVE+AVX is
+    // the real gate; we set OSXSAVE ourselves below.
+    let avx_usable = leaf1.ecx & (1 << 26) != 0 // XSAVE
+        && leaf1.ecx & (1 << 28) != 0; // AVX
+    if avx_usable {
+        new_cr4 |= 1 << 18; // OSXSAVE
+    }
+    unsafe {
+        core::arch::asm!("mov cr4, {}", in(reg) new_cr4, options(nomem, nostack, preserves_flags));
+    }
+    if avx_usable {
+        let xcr0: u64 = 0x7; // x87 | SSE | YMM
+        unsafe {
+            core::arch::asm!(
+                "xsetbv",
+                in("ecx") 0u32,
+                in("eax") xcr0 as u32,
+                in("edx") (xcr0 >> 32) as u32,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn kmain(multiboot_info: u64) -> ! {
     serial_init();
+    enable_simd();
     let cpu = cpu_info();
     let detected = arch::Arch::current();
     let form = arch::FormFactor::current();
@@ -1360,7 +1534,7 @@ fn shell(cpu: &CpuInfo, multiboot_info: u64) -> ! {
         let command = core::str::from_utf8(&line[..len]).unwrap_or("");
         match command.trim() {
             "help" => {
-                write_str("commands: help, arch, cpu, mem, pci, usertest, linuxtest, runelf, reboot, poweroff\r\n");
+                write_str("commands: help, arch, cpu, mem, pci, usertest, linuxtest, runelf, linuxrun, reboot, poweroff\r\n");
             }
             "arch" => {
                 write_str("arch=");
@@ -1417,6 +1591,9 @@ fn shell(cpu: &CpuInfo, multiboot_info: u64) -> ! {
             }
             "runelf" => {
                 run_user_elf();
+            }
+            "linuxrun" => {
+                run_linux_elf();
             }
             "reboot" => {
                 write_str("rebooting\r\n");
