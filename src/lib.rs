@@ -10,6 +10,8 @@ extern crate alloc;
 
 #[path = "../kernel/platform/board.rs"]
 pub mod board;
+#[path = "../kernel/platform/arch.rs"]
+pub mod arch;
 #[path = "../kernel/bsd/bundle.rs"]
 pub mod bundle;
 #[path = "../kernel/iokit/devices.rs"]

@@ -53,7 +53,11 @@ pub fn description() -> alloc::string::String {
         }
         return alloc::format!("FOG ({})", info.compatible_str());
     }
-    alloc::format!("{} / AArch64", detect().name())
+    alloc::format!(
+        "{} / {}",
+        detect().name(),
+        silver_microkernel::arch::Arch::current().name()
+    )
 }
 
 /// Raw `MIDR_EL1` for the boot banner; identity still comes from the FDT.
