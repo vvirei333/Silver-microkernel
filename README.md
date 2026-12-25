@@ -95,4 +95,10 @@ in WerewolfOS.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+The original source in this repository is licensed under MIT; see [LICENSE](LICENSE).
+Files in `third_party/` retain their own licenses and notices, and the OS/GSI
+distribution material is maintained separately in WerewolfOS. Implementing a
+Linux-compatible ABI does not mean this repository contains Linux kernel source
+or grants/replaces any Linux kernel license. See
+[WerewolfOS third-party notices](https://github.com/vvirei333/WerewolfOS/blob/main/THIRD_PARTY_NOTICES.md)
+for the Android 16 crDroid GSI and kernel-source boundary.
