@@ -74,12 +74,12 @@ _start:
     movl $(PAGE_TABLES + 4096), %eax
     orl $7, %eax                // present | RW | U/S (all levels need U/S for ring3)
     movl %eax, PAGE_TABLES
-    movl $0x83, %eax          // present | writable | huge page
+    movl $0x83, %eax          // present | writable | huge page (1 GiB entries)
     movl $(PAGE_TABLES + 4096), %edi
     movl $512, %ecx
 1:  movl %eax, (%edi)
     movl $0, 4(%edi)
-    addl $0x200000, %eax
+    addl $0x40000000, %eax
     addl $8, %edi
     loop 1b
 
@@ -920,10 +920,104 @@ pub extern "C" fn timer_handler(_frame: *const ExceptionFrame) {
         *t += 1;
         *t
     };
-    unsafe { outb(0x20, 0x20) }; // EOI to master
+    unsafe {
+        // EOI only the source that fired: under KVM a stray PIC EOI after
+        // a LAPIC tick made the following iretq to ring3 fault (#GP).
+        if core::ptr::read(core::ptr::addr_of!(APIC_TIMER_READY)) {
+            lapic_write(LAPIC_EOI, 0);
+        } else {
+            outb(0x20, 0x20);
+        }
+    };
     if tick == 1 {
         write_str("[timer] first tick (IRQ0 vector 32, EOI sent)\r\n");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Local APIC timer: calibrated against PIT channel 2, then IRQ0 on the PIC
+// is masked off and the tick comes from the LAPIC (vector 32). Falls back
+// to the PIC timer when anything is missing — the shell must boot either
+// way. LAPIC MMIO at 0xFEE0_0000 is reachable through the identity map.
+// ---------------------------------------------------------------------------
+
+const LAPIC_BASE: usize = 0xFEE0_0000;
+const LAPIC_EOI: usize = LAPIC_BASE + 0xB0;
+const LAPIC_SPURIOUS: usize = LAPIC_BASE + 0xF0;
+const LAPIC_LVT_TIMER: usize = LAPIC_BASE + 0x320;
+const LAPIC_TIMER_DIVIDE: usize = LAPIC_BASE + 0x3E0;
+const LAPIC_TIMER_INIT: usize = LAPIC_BASE + 0x380;
+const LAPIC_TIMER_CUR: usize = LAPIC_BASE + 0x390;
+
+static mut APIC_TIMER_READY: bool = false;
+
+unsafe fn lapic_write(offset_addr: usize, value: u32) {
+    unsafe { core::ptr::write_volatile(offset_addr as *mut u32, value) };
+}
+
+unsafe fn lapic_read(offset_addr: usize) -> u32 {
+    unsafe { core::ptr::read_volatile(offset_addr as *const u32) }
+}
+
+/// PIT channel 2 one-shot wait used only for calibration: programs the
+/// counter for `count` PIT ticks (~0.838 us each) and polls the gate pin.
+/// Returns false on timeout instead of hanging a controller-less machine.
+fn pit2_wait(count: u16) -> bool {
+    unsafe {
+        outb(0x43, 0xB2); // channel 2, lobyte/hibyte, mode 0 (one-shot)
+        outb(0x42, (count & 0xFF) as u8);
+        outb(0x42, (count >> 8) as u8);
+        for _ in 0..2_000_000 {
+            if inb(0x61) & 0x20 != 0 {
+                return true;
+            }
+            core::hint::spin_loop();
+        }
+    }
+    false
+}
+
+fn apic_timer_init() {
+    use core::arch::x86_64::__cpuid;
+    if unsafe { core::ptr::read(core::ptr::addr_of!(APIC_TIMER_READY)) } {
+        return;
+    }
+    if __cpuid(1).edx & (1 << 9) == 0 {
+        write_str("[apic] no local APIC in CPUID, PIT timer kept\r\n");
+        return;
+    }
+    unsafe {
+        // Spurious vector 0xFF + enable; divide by 16; masked LVT while
+        // calibrating so a stray expiry cannot vector into a half-set IDT.
+        lapic_write(LAPIC_SPURIOUS, 0x1FF);
+        lapic_write(LAPIC_TIMER_DIVIDE, 0x3);
+        lapic_write(LAPIC_LVT_TIMER, 0x20 | (1 << 16));
+        lapic_write(LAPIC_TIMER_INIT, 0xFFFF_FFFF);
+    }
+    // 65535 PIT ticks ~= 54925 us; LAPIC elapsed in that window scales to
+    // a 10 ms initial count.
+    if !pit2_wait(0xFFFF) {
+        write_str("[apic] PIT2 calibration timeout, PIT timer kept\r\n");
+        return;
+    }
+    let elapsed = 0xFFFF_FFFFu32 - unsafe { lapic_read(LAPIC_TIMER_CUR) };
+    if elapsed == 0 {
+        write_str("[apic] LAPIC timer did not count, PIT timer kept\r\n");
+        return;
+    }
+    let per_10ms = (elapsed as u64 * 10_000 / 54_925) as u32;
+    unsafe {
+        lapic_write(LAPIC_TIMER_INIT, 0);
+        lapic_write(LAPIC_LVT_TIMER, 0x20); // vector 32, periodic, unmasked
+        lapic_write(LAPIC_TIMER_INIT, per_10ms);
+        // PIC IRQ0 off: the LAPIC owns vector 32 now.
+        let mask = inb(0x21);
+        outb(0x21, mask | 0x01);
+        core::ptr::write(core::ptr::addr_of_mut!(APIC_TIMER_READY), true);
+    }
+    write_str("[apic] timer calibrated initcount=");
+    write_hex(per_10ms as u64);
+    write_str(" (10ms tick)\r\n");
 }
 
 fn install_user_tables() {
@@ -1028,6 +1122,7 @@ fn install_user_tables() {
     wrmsr(0xC000_0082, syscall_entry as *const () as usize as u64);
     wrmsr(0xC000_0084, 1 << 9);
     wrmsr(0xC000_0080, rdmsr(0xC000_0080) | 1);
+    apic_timer_init();
 }
 
 /// Enter ring3 at `entry` via `iretq`, with `arg` in `rdi` (the Silver
