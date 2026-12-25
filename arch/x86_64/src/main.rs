@@ -129,13 +129,13 @@ fn multiboot_memory_kib(info_ptr: u64) -> Option<(u32, u32)> {
 
 static USER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/uart_driver.elf"));
 
-/// Physical backing for the loaded user image: one 2 MiB-aligned window.
+/// Physical backing for the loaded user image: an aligned 16 MiB window.
 /// The ELF links at 0x4000_0000, which identity-maps onto the PCI hole
 /// above low RAM — so the loader remaps that chunk's PDPT entry to this
 /// pool (in real DRAM) and copies segments relative to the window base.
 #[repr(C, align(2097152))]
-struct UserImagePool([u8; 2097152]);
-static mut USER_IMAGE_POOL: UserImagePool = UserImagePool([0; 2097152]);
+struct UserImagePool([u8; 8 * 2097152]);
+static mut USER_IMAGE_POOL: UserImagePool = UserImagePool([0; 8 * 2097152]);
 
 /// Dedicated physical backing for the user stack. It is separate from all
 /// kernel stacks and data, so its user mapping cannot expose kernel memory.
@@ -144,7 +144,7 @@ struct UserStackPool([u8; 2097152]);
 static mut USER_STACK_POOL: UserStackPool = UserStackPool([0; 2097152]);
 
 const USER_IMAGE_VA: u64 = 0x4000_0000;
-const USER_STACK_VA: u64 = 0x4020_0000;
+const USER_STACK_VA: u64 = 0x4100_0000;
 const USER_STACK_TOP: u64 = USER_STACK_VA + 0x20_0000;
 
 fn elf_u16(slice: &[u8], off: usize) -> Option<u16> {
@@ -167,7 +167,7 @@ static mut LINUX_BRK_CUR: u64 = 0;
 static mut LINUX_MMAP_CUR: u64 = 0;
 static mut LINUX_WINDOW_END: u64 = 0;
 
-fn load_user_elf() -> Result<(u64, u64, u64), &'static str> {
+fn load_elf_image(elf: &[u8]) -> Result<(u64, u64, u64), &'static str> {
     #[derive(Clone, Copy)]
     struct Seg {
         offset: usize,
@@ -175,9 +175,8 @@ fn load_user_elf() -> Result<(u64, u64, u64), &'static str> {
         filesz: usize,
         memsz: usize,
     }
-    let elf: &[u8] = USER_ELF;
     if elf.is_empty() {
-        return Err("no user ELF embedded (build WerewolfOS uart_driver for x86_64 or set SILVER_X86_USER_ELF)");
+        return Err("empty ELF image");
     }
     if elf.len() < 64 || &elf[0..4] != b"\x7fELF" {
         return Err("bad ELF magic");
@@ -244,12 +243,13 @@ fn load_user_elf() -> Result<(u64, u64, u64), &'static str> {
         .find(|seg| phoff >= seg.offset && phoff < seg.offset + seg.filesz)
         .map(|seg| seg.vaddr + (phoff - seg.offset) as u64)
         .unwrap_or(0);
-    let window_base = min_va & !0x1F_FFFFu64;
-    if window_base != USER_IMAGE_VA {
+    let linked_base = min_va & !0x1F_FFFFu64;
+    let window_base = if linked_base == 0 { USER_IMAGE_VA } else { linked_base };
+    if linked_base != 0 && window_base != USER_IMAGE_VA {
         return Err("stage5 ELF must be linked in the reserved 0x40000000 image window");
     }
-    if max_va - window_base > 0x20_0000 {
-        return Err("ELF wider than the single 2 MiB pool window (stage5)");
+    if max_va - linked_base > 0x10_00000 {
+        return Err("ELF wider than the 16 MiB pool window");
     }
     // Keep the entire identity map supervisor-only. Userspace gets two
     // dedicated physical large pages: one for the image and one for stack.
@@ -260,8 +260,10 @@ fn load_user_elf() -> Result<(u64, u64, u64), &'static str> {
         // PDPT[1] addresses the prebuilt PD covering 1..2 GiB.
         let pdpt_entry = tables.add(512 + 1);
         core::ptr::write_volatile(pdpt_entry, core::ptr::read_volatile(pdpt_entry) | 7);
-        core::ptr::write_volatile(tables.add(1024), pool_phys | 0x87);
-        core::ptr::write_volatile(tables.add(1025), stack_phys | 0x87);
+        for index in 0..8usize {
+            core::ptr::write_volatile(tables.add(1024 + index), pool_phys + (index as u64 * 0x20_0000) | 0x87);
+        }
+        core::ptr::write_volatile(tables.add(1032), stack_phys | 0x87);
     }
     // Evict the old identity translations for the two reserved user VAs.
     unsafe {
@@ -269,7 +271,7 @@ fn load_user_elf() -> Result<(u64, u64, u64), &'static str> {
         core::arch::asm!("invlpg [{a}]", a = in(reg) USER_STACK_VA, options(nostack, preserves_flags));
     }
     for seg in &segs[..count] {
-        let dest = (pool_phys + (seg.vaddr - window_base)) as *mut u8;
+        let dest = (pool_phys + (seg.vaddr - linked_base)) as *mut u8;
         unsafe {
             core::ptr::copy_nonoverlapping(elf.as_ptr().add(seg.offset), dest, seg.filesz);
             if seg.memsz > seg.filesz {
@@ -289,9 +291,14 @@ fn load_user_elf() -> Result<(u64, u64, u64), &'static str> {
         let base = (max_va + 0xFFF) & !0xFFF;
         core::ptr::write(core::ptr::addr_of_mut!(LINUX_BRK_CUR), base);
         core::ptr::write(core::ptr::addr_of_mut!(LINUX_MMAP_CUR), base + 0x1_0000);
-        core::ptr::write(core::ptr::addr_of_mut!(LINUX_WINDOW_END), window_base + 0x20_0000);
+        core::ptr::write(core::ptr::addr_of_mut!(LINUX_WINDOW_END), window_base + 0x10_00000);
     }
-    Ok((entry, phdr_va, phnum as u64))
+    let relocation = USER_IMAGE_VA.wrapping_sub(linked_base);
+    Ok((entry.wrapping_add(relocation), phdr_va.wrapping_add(relocation), phnum as u64))
+}
+
+fn load_user_elf() -> Result<(u64, u64, u64), &'static str> {
+    load_elf_image(USER_ELF)
 }
 
 /// Load the embedded user ELF and enter it in ring3. Returns to the shell
@@ -576,6 +583,89 @@ fn report_rootfs_lookup() {
     }
 }
 
+#[cfg(silver_limine)]
+fn run_rootfs_init() {
+    let Some(init) = rootfs_lookup(b"sbin/init") else {
+        write_str("rootfs-init: /sbin/init missing\r\n");
+        return;
+    };
+    // Alpine's init is normally a symlink to BusyBox. The tar lookup returns
+    // the symlink's empty payload, so resolve the known target explicitly.
+    if init.len() >= 4 && &init[..4] == b"\x7fELF" {
+        write_str("rootfs-init: direct ELF init is not yet selected\r\n");
+        return;
+    }
+    let Some(busybox) = rootfs_lookup(b"bin/busybox") else {
+        let Some(static_busybox) = rootfs_lookup(b"sbin/init.static") else {
+            write_str("rootfs-init: BusyBox target missing\r\n");
+            return;
+        };
+        run_static_rootfs_elf(static_busybox);
+        return;
+    };
+    if busybox.len() < 64 {
+        write_str("rootfs-init: BusyBox ELF truncated\r\n");
+        return;
+    }
+    let phoff = elf_u64(busybox, 32).unwrap_or(0) as usize;
+    let phentsize = elf_u16(busybox, 54).unwrap_or(0) as usize;
+    let phnum = elf_u16(busybox, 56).unwrap_or(0) as usize;
+    for i in 0..phnum {
+        let off = phoff.saturating_add(i.saturating_mul(phentsize));
+        if elf_u32(busybox, off).unwrap_or(0) == 3 {
+            write_str("rootfs-init: dynamic BusyBox requires musl PT_INTERP; using init.static\r\n");
+            if let Some(static_busybox) = rootfs_lookup(b"sbin/init.static") {
+                run_static_rootfs_elf(static_busybox);
+            }
+            return;
+        }
+    }
+    match load_elf_image(busybox) {
+        Ok((entry, _, _)) => {
+            write_str("rootfs-init: entering static BusyBox entry=");
+            write_hex(entry);
+            write_str("\r\n");
+            enter_ring3(entry, 0, true, 0);
+        }
+        Err(why) => {
+            write_str("rootfs-init: ");
+            write_str(why);
+            write_str("\r\n");
+        }
+    }
+}
+
+#[cfg(silver_limine)]
+fn run_static_rootfs_elf(elf: &[u8]) {
+    if elf.len() < 64 || &elf[..4] != b"\x7fELF" {
+        write_str("rootfs-init: static fallback is not ELF\r\n");
+        return;
+    }
+    let phoff = elf_u64(elf, 32).unwrap_or(0) as usize;
+    let phentsize = elf_u16(elf, 54).unwrap_or(0) as usize;
+    let phnum = elf_u16(elf, 56).unwrap_or(0) as usize;
+    for i in 0..phnum {
+        let off = phoff.saturating_add(i.saturating_mul(phentsize));
+        if elf_u32(elf, off).unwrap_or(0) == 3 {
+            write_str("rootfs-init: static fallback unexpectedly has PT_INTERP\r\n");
+            return;
+        }
+    }
+    match load_elf_image(elf) {
+        Ok((entry, _, _)) => {
+            write_str("rootfs-init: entering static BusyBox entry=");
+            write_hex(entry);
+            write_str("\r\n");
+            enter_ring3(entry, 0, true, 0);
+        }
+        Err(why) => {
+            write_str("rootfs-init: ");
+            write_str(why);
+            write_str("\r\n");
+        }
+    }
+}
+
 /// Limine enters the kernel in 64-bit mode with its own stack after filling
 /// the protocol responses. The existing initialization is reusable; a zero
 /// Multiboot pointer selects the non-Multiboot memory-report path.
@@ -669,6 +759,12 @@ fn shell(cpu: &CpuInfo, multiboot_info: u64) -> ! {
                 report_rootfs_lookup();
                 #[cfg(not(silver_limine))]
                 write_str("rootfs: only available on Limine PC image\r\n");
+            }
+            "rootfs-init" => {
+                #[cfg(silver_limine)]
+                run_rootfs_init();
+                #[cfg(not(silver_limine))]
+                write_str("rootfs-init: only available on Limine PC image\r\n");
             }
             "mem" => match multiboot_memory_kib(multiboot_info) {
                 Some((lower, upper)) => {
