@@ -51,11 +51,8 @@ mod syscall;
 
 use boot::PAGE_TABLES;
 use interrupts::{halt_forever, install_user_tables, kbd_pop, ps2_init, rdmsr, wrmsr};
-use syscall::{enter_linux_test, enter_ring3, enter_user_test};
+use syscall::enter_ring3;
 
-extern "C" {
-    static user_stack_top: u8;
-}
 use cpu::{CpuInfo, cpu_info, cpu_name, enable_simd};
 use pci::pci_scan;
 use serial::{inb, outb, putc, serial_init, write_hex, write_str, write_u64};
@@ -102,7 +99,7 @@ fn multiboot_memory_kib(info_ptr: u64) -> Option<(u32, u32)> {
 // The image is the prebuilt `uart_driver` (Howler) ELF embedded by
 // `build.rs` (`SILVER_X86_USER_ELF` or the sibling WerewolfOS build dir).
 // Segments are copied into the identity map at their link VAs (the map
-// already covers 0..2 GiB; U/S is set per 2 MiB chunk below), BSS tails
+// already covers 0..2 GiB; userspace receives dedicated pool pages below), BSS tails
 // are zeroed, and control enters `e_entry` in ring3 with the program
 // argument in `rdi`. There is no per-process address space yet — this is
 // the single-task loader the scheduler stage will replace.
@@ -118,6 +115,16 @@ static USER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/uart_driver.e
 struct UserImagePool([u8; 2097152]);
 static mut USER_IMAGE_POOL: UserImagePool = UserImagePool([0; 2097152]);
 
+/// Dedicated physical backing for the user stack. It is separate from all
+/// kernel stacks and data, so its user mapping cannot expose kernel memory.
+#[repr(C, align(2097152))]
+struct UserStackPool([u8; 2097152]);
+static mut USER_STACK_POOL: UserStackPool = UserStackPool([0; 2097152]);
+
+const USER_IMAGE_VA: u64 = 0x4000_0000;
+const USER_STACK_VA: u64 = 0x4020_0000;
+const USER_STACK_TOP: u64 = USER_STACK_VA + 0x20_0000;
+
 fn elf_u16(slice: &[u8], off: usize) -> Option<u16> {
     let b = slice.get(off..off + 2)?;
     Some(u16::from_le_bytes([b[0], b[1]]))
@@ -129,31 +136,6 @@ fn elf_u32(slice: &[u8], off: usize) -> Option<u32> {
 fn elf_u64(slice: &[u8], off: usize) -> Option<u64> {
     let b = slice.get(off..off + 8)?;
     Some(u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
-}
-
-/// Set U/S on every 2 MiB chunk covering `[start, end)`.
-fn set_user_range(start: u64, end: u64) {
-    if start >= end {
-        return;
-    }
-    let first = start >> 21;
-    let last = (end - 1) >> 21;
-    let tables = core::ptr::addr_of_mut!(PAGE_TABLES) as *mut u64;
-    for chunk in first..=last {
-        unsafe {
-            if chunk < 512 {
-                core::ptr::write_volatile(tables, core::ptr::read_volatile(tables) | 4);
-                let pdpt0 = tables.add(512 + chunk as usize);
-                core::ptr::write_volatile(pdpt0, core::ptr::read_volatile(pdpt0) | 4);
-            } else {
-                // 2 MiB chunks under PDPT0[chunk / 512] (subdivided entries).
-                let pdpt_entry = tables.add(512 + (chunk / 512) as usize);
-                core::ptr::write_volatile(pdpt_entry, core::ptr::read_volatile(pdpt_entry) | 4);
-                let pd_entry = tables.add(1024 + (chunk % 512) as usize);
-                core::ptr::write_volatile(pd_entry, core::ptr::read_volatile(pd_entry) | 4);
-            }
-        }
-    }
 }
 
 /// Loads `USER_ELF`; on success returns its entry point and every PT_LOAD
@@ -241,33 +223,28 @@ fn load_user_elf() -> Result<(u64, u64, u64), &'static str> {
         .map(|seg| seg.vaddr + (phoff - seg.offset) as u64)
         .unwrap_or(0);
     let window_base = min_va & !0x1F_FFFFu64;
+    if window_base != USER_IMAGE_VA {
+        return Err("stage5 ELF must be linked in the reserved 0x40000000 image window");
+    }
     if max_va - window_base > 0x20_0000 {
         return Err("ELF wider than the single 2 MiB pool window (stage5)");
     }
-    // Remap the window chunk to the pool's physical pages and make it
-    // user-accessible (present | RW | huge | US).
+    // Keep the entire identity map supervisor-only. Userspace gets two
+    // dedicated physical large pages: one for the image and one for stack.
     let pool_phys = core::ptr::addr_of_mut!(USER_IMAGE_POOL) as u64;
-    let chunk = window_base >> 21;
+    let stack_phys = core::ptr::addr_of_mut!(USER_STACK_POOL) as u64;
     let tables = core::ptr::addr_of_mut!(PAGE_TABLES) as *mut u64;
     unsafe {
-        if chunk < 512 {
-            let pml4_0 = tables;
-            core::ptr::write_volatile(pml4_0, core::ptr::read_volatile(pml4_0) | 4);
-            let entry = tables.add(512 + chunk as usize);
-            core::ptr::write_volatile(entry, pool_phys | 0x87);
-        } else {
-            // PDPT0[chunk/512] points at the PD table (set by the boot
-            // stub); make the walk user-accessible and remap the 2 MiB
-            // leaf onto the pool. PDPT entry must keep PS=0.
-            let pdpt_entry = tables.add(512 + (chunk / 512) as usize);
-            core::ptr::write_volatile(pdpt_entry, core::ptr::read_volatile(pdpt_entry) | 7);
-            let entry = tables.add(1024 + (chunk % 512) as usize);
-            core::ptr::write_volatile(entry, pool_phys | 0x87);
-        }
+        // PDPT[1] addresses the prebuilt PD covering 1..2 GiB.
+        let pdpt_entry = tables.add(512 + 1);
+        core::ptr::write_volatile(pdpt_entry, core::ptr::read_volatile(pdpt_entry) | 7);
+        core::ptr::write_volatile(tables.add(1024), pool_phys | 0x87);
+        core::ptr::write_volatile(tables.add(1025), stack_phys | 0x87);
     }
-    // The remapped chunk may still sit in the TLB from the identity map.
+    // Evict the old identity translations for the two reserved user VAs.
     unsafe {
         core::arch::asm!("invlpg [{a}]", a = in(reg) window_base, options(nostack, preserves_flags));
+        core::arch::asm!("invlpg [{a}]", a = in(reg) USER_STACK_VA, options(nostack, preserves_flags));
     }
     for seg in &segs[..count] {
         let dest = (pool_phys + (seg.vaddr - window_base)) as *mut u8;
@@ -317,7 +294,7 @@ fn run_user_elf() {
 /// top of the user stack buffer and return its SP. Strings and the
 /// AT_RANDOM bytes sit above the words; SP is 16-byte aligned.
 fn linux_initial_sp(phdr_va: u64, phnum: u64, entry: u64) -> u64 {
-    let top = core::ptr::addr_of!(user_stack_top) as u64;
+    let top = USER_STACK_TOP;
     let argv0_ptr = top - 16;
     let random_ptr = top - 32;
     unsafe {
@@ -456,7 +433,7 @@ fn shell(cpu: &CpuInfo, multiboot_info: u64) -> ! {
         let command = core::str::from_utf8(&line[..len]).unwrap_or("");
         match command.trim() {
             "help" => {
-                write_str("commands: help, arch, cpu, mem, pci, usertest, linuxtest, runelf, linuxrun, reboot, poweroff\r\n");
+                write_str("commands: help, arch, cpu, mem, pci, runelf, linuxrun, reboot, poweroff\r\n");
             }
             "arch" => {
                 write_str("arch=");
@@ -505,12 +482,6 @@ fn shell(cpu: &CpuInfo, multiboot_info: u64) -> ! {
                 }
                 None => write_str("memory unknown\r\n"),
             },
-            "usertest" => {
-                enter_user_test();
-            }
-            "linuxtest" => {
-                enter_linux_test();
-            }
             "runelf" => {
                 run_user_elf();
             }

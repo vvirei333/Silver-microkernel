@@ -168,11 +168,10 @@ pub(crate) static mut LINUX_PERSONALITY: bool = false;
 extern "C" {
     fn syscall_entry();
     fn isr_default();
+    fn isr_page_fault();
+    fn isr_general_protection();
     fn isr_timer();
     fn isr_keyboard();
-    fn user_test_entry();
-    fn linux_test_entry();
-    static user_stack_top: u8;
     static boot_stack_top: u8;
 }
 
@@ -431,6 +430,32 @@ pub(crate) fn install_user_tables() {
                 },
             );
         }
+        let page_fault = isr_page_fault as *const () as usize as u64;
+        core::ptr::write(
+            (*idt).as_mut_ptr().add(14),
+            IdtEntry {
+                offset_low: page_fault as u16,
+                selector: KCODE_SEL as u16,
+                ist: 0,
+                attributes: 0x8E,
+                offset_mid: (page_fault >> 16) as u16,
+                offset_high: (page_fault >> 32) as u32,
+                reserved: 0,
+            },
+        );
+        let general_protection = isr_general_protection as *const () as usize as u64;
+        core::ptr::write(
+            (*idt).as_mut_ptr().add(13),
+            IdtEntry {
+                offset_low: general_protection as u16,
+                selector: KCODE_SEL as u16,
+                ist: 0,
+                attributes: 0x8E,
+                offset_mid: (general_protection >> 16) as u16,
+                offset_high: (general_protection >> 32) as u32,
+                reserved: 0,
+            },
+        );
         // Vector 32 (timer after PIC remap) gets the returning stub.
         let timer = isr_timer as *const () as usize as u64;
         core::ptr::write(
@@ -503,6 +528,10 @@ pub extern "C" fn exception_report(frame: *const ExceptionFrame) -> ! {
         let f = &*frame;
         write_str("\r\nEXCEPTION rax=");
         write_hex(f.rax);
+        write_str(" vector=");
+        write_hex(f.vector);
+        write_str(" error=");
+        write_hex(f.error);
         write_str(" fsbase=");
         write_hex(rdmsr(0xC000_0101));
         write_str(" rdx=");
@@ -531,4 +560,3 @@ pub(crate) fn halt_forever() -> ! {
         }
     }
 }
-

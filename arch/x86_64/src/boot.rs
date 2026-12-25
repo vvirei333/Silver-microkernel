@@ -59,8 +59,6 @@ _start:
     addl $8, %edi
     loop 2b
 
-    orl $4, (PAGE_TABLES + 4096)  // U/S on PDPT[0]: ring3 may touch the image page
-
     movl $PAGE_TABLES, %eax
     movl %eax, %cr3
 
@@ -93,6 +91,25 @@ long_mode_entry:
     movq %rbp, %rdi           // Multiboot info pointer
     call kmain
 1:  hlt
+    jmp 1b
+
+    .global isr_general_protection
+isr_general_protection:
+    // #GP supplies an error code before entering this stub.
+    pushq $13
+    pushq %rax
+    pushq %rcx
+    pushq %rdx
+    pushq %rsi
+    pushq %rdi
+    pushq %r8
+    pushq %r9
+    pushq %r10
+    pushq %r11
+    movq %rsp, %rdi
+    call exception_report
+1:  cli
+    hlt
     jmp 1b
 
     .align 8
@@ -132,9 +149,16 @@ syscall_entry:
     addq $32, %rsp            // drop the four arg copies
     popq %r11                 // return RFLAGS
     popq %rcx                 // return RIP
+    // Return with an explicit iret frame. This keeps the user selectors and
+    // RFLAGS visible and avoids relying on SYSRET selector arithmetic while
+    // the runtime GDT is still a fixed early-boot table.
     movq USER_RSP(%rip), %r10
-    movq %r10, %rsp
-    sysretq
+    pushq $0x1B                 // user data, RPL3
+    pushq %r10                  // user RSP
+    pushq %r11                  // user RFLAGS
+    pushq $0x23                 // user code, RPL3
+    pushq %rcx                  // user RIP
+    iretq
 
     // ---- default exception stub ------------------------------------------
     // CPU pushes [rip, cs, rflags] (+rsp/ss from ring3); the stub adds a
@@ -144,6 +168,26 @@ syscall_entry:
 isr_default:
     pushq $0                  // dummy error code
     pushq $255                // vector placeholder
+    pushq %rax
+    pushq %rcx
+    pushq %rdx
+    pushq %rsi
+    pushq %rdi
+    pushq %r8
+    pushq %r9
+    pushq %r10
+    pushq %r11
+    movq %rsp, %rdi
+    call exception_report
+1:  cli
+    hlt
+    jmp 1b
+
+    // Page fault has a CPU-pushed error code already; do not add the dummy
+    // word used by isr_default or the saved RIP frame becomes misaligned.
+    .global isr_page_fault
+isr_page_fault:
+    pushq $14
     pushq %rax
     pushq %rcx
     pushq %rdx
@@ -313,4 +357,3 @@ pub(crate) static mut PAGE_TABLES: PageTables = PageTables {
     pdpt: [0; 512],
     pd: [0; 512],
 };
-

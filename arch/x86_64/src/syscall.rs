@@ -11,11 +11,9 @@ use crate::interrupts::{
 };
 use crate::serial::{putc, write_hex, write_str, write_u64};
 use crate::{LINUX_BRK_CUR, LINUX_MMAP_CUR, LINUX_WINDOW_END, getc};
+use crate::serial;
 
 extern "C" {
-    fn user_test_entry();
-    fn linux_test_entry();
-    static user_stack_top: u8;
 }
 
 /// Enter ring3 at `entry` via `iretq`, with `arg` in `rdi` (the Silver
@@ -36,7 +34,7 @@ pub(crate) fn enter_ring3(entry: u64, arg: u64, linux_personality: bool, stack_o
     let stack = if stack_override != 0 {
         stack_override
     } else {
-        core::ptr::addr_of!(user_stack_top) as u64
+        crate::USER_STACK_TOP
     };
     unsafe {
         core::arch::asm!(
@@ -58,16 +56,6 @@ pub(crate) fn enter_ring3(entry: u64, arg: u64, linux_personality: bool, stack_o
             options(nostack, noreturn),
         );
     }
-}
-
-/// Enter the embedded ring3 test program via `iretq`. Never returns.
-pub(crate) fn enter_user_test() -> ! {
-    enter_ring3(user_test_entry as *const () as usize as u64, 0, false, 0)
-}
-
-/// Enter the Linux-personality test program. Never returns.
-pub(crate) fn enter_linux_test() -> ! {
-    enter_ring3(linux_test_entry as *const () as usize as u64, 0, true, 0)
 }
 
 /// Kernel side of the Silver syscall ABI on x86_64 (native numbers plus
@@ -228,6 +216,14 @@ pub extern "C" fn syscall_dispatch(number: u64, a0: u64, a1: u64, a2: u64, _a3: 
             len as u64
         }
         7 => 42,
+        19 => {
+            // Native userspace console input: one non-blocking byte. The
+            // userspace UART service uses this instead of port I/O.
+            match serial::poll_serial().or_else(crate::interrupts::kbd_pop) {
+                Some(byte) => byte as u64,
+                None => u64::MAX,
+            }
+        }
         1 => {
             write_str("[syscall] ring3 exit requested\r\n");
             0
