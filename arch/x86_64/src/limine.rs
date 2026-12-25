@@ -84,10 +84,50 @@ pub struct RsdpResponse {
     pub address: usize,
 }
 
+#[repr(C)]
+pub struct LimineFile {
+    pub revision: u64,
+    pub address: usize,
+    pub size: u64,
+    pub path: usize,
+    pub string: usize,
+    pub media_type: u32,
+    pub unused: u32,
+    pub tftp_ipv4: [u8; 4],
+    pub tftp_port: u32,
+    pub partition_index: u32,
+    pub mbr_disk_id: u32,
+    pub gpt_disk_uuid: [u8; 16],
+    pub gpt_part_uuid: [u8; 16],
+    pub part_uuid: [u8; 16],
+}
+
+#[repr(C)]
+pub struct ModuleResponse {
+    pub revision: u64,
+    pub module_count: u64,
+    pub modules: usize,
+}
+
+#[repr(C)]
+pub struct ModuleRequest {
+    pub id: [u64; 4],
+    pub revision: u64,
+    pub response: usize,
+    pub internal_module_count: u64,
+    pub internal_modules: usize,
+}
+
 const FB_ID: [u64; 4] = [COMMON_MAGIC, COMMON_MAGIC_2, 0x9d58_27dc_d881_dd75, 0xa314_8604_f6fa_b11b];
 const HHDM_ID: [u64; 4] = [COMMON_MAGIC, COMMON_MAGIC_2, 0x48dc_f1cb_8ad2_b852, 0x6398_4e95_9a98_244b];
 const MEMMAP_ID: [u64; 4] = [COMMON_MAGIC, COMMON_MAGIC_2, 0x67cf_3d9d_378a_806f, 0xe304_acdf_c50c_3c62];
 const RSDP_ID: [u64; 4] = [COMMON_MAGIC, COMMON_MAGIC_2, 0xc5e7_7b6b_397e_7b43, 0x2763_7845_accd_cf3c];
+const MODULE_ID: [u64; 4] = [
+    COMMON_MAGIC,
+    COMMON_MAGIC_2,
+    0x3e7e_2797_02be_32af,
+    0xca1c_4f3b_d128_0cee,
+];
 
 #[used]
 #[link_section = ".limine_requests_start"]
@@ -128,6 +168,16 @@ pub static mut RSDP_REQUEST: RsdpRequest = RsdpRequest {
     id: RSDP_ID,
     revision: 0,
     response: 0,
+};
+
+#[used]
+#[link_section = ".limine_requests"]
+pub static mut MODULE_REQUEST: ModuleRequest = ModuleRequest {
+    id: MODULE_ID,
+    revision: 0,
+    response: 0,
+    internal_module_count: 0,
+    internal_modules: 0,
 };
 
 #[used]

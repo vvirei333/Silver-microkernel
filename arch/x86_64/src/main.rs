@@ -57,12 +57,27 @@ mod syscall;
 use boot::PAGE_TABLES;
 #[cfg(silver_limine)]
 use limine_boot::PAGE_TABLES;
+
+#[cfg(silver_limine)]
+use crate::limine::MODULE_REQUEST;
 use interrupts::{halt_forever, install_user_tables, kbd_pop, ps2_init, rdmsr, wrmsr};
 use syscall::enter_ring3;
 
 use cpu::{CpuInfo, cpu_info, cpu_name, enable_simd};
 use pci::pci_scan;
 use serial::{inb, outb, putc, serial_init, write_hex, write_str, write_u64};
+
+#[cfg(silver_limine)]
+#[derive(Clone, Copy)]
+struct RootfsModule {
+    base: usize,
+    size: usize,
+    files: u32,
+    bytes: u64,
+}
+
+#[cfg(silver_limine)]
+static mut ROOTFS_MODULE: Option<RootfsModule> = None;
 
 // ---------------------------------------------------------------------------
 // Boot stub: Multiboot 1 header, 32-bit setup, long mode, then `kmain`.
@@ -395,8 +410,170 @@ pub extern "C" fn kmain(multiboot_info: u64) -> ! {
         write_str("memory_kib unknown (no Multiboot mem fields)\r\n");
     }
     write_str("console=COM1 (16550) input=serial shell=silver-pc\r\n");
+    #[cfg(silver_limine)]
+    report_limine_rootfs_module();
 
     shell(&cpu, multiboot_info);
+}
+
+#[cfg(silver_limine)]
+fn report_limine_rootfs_module() {
+    unsafe {
+        let response = core::ptr::read_volatile(core::ptr::addr_of!(MODULE_REQUEST.response));
+        if response == 0 {
+            write_str("rootfs=Limine module response unavailable\r\n");
+            return;
+        }
+        let response = &*(response as *const crate::limine::ModuleResponse);
+        if response.module_count == 0 || response.modules == 0 {
+            write_str("rootfs=Limine module missing\r\n");
+            return;
+        }
+        let file_ptr = core::ptr::read_volatile(response.modules as *const usize);
+        if file_ptr == 0 {
+            write_str("rootfs=Limine module pointer missing\r\n");
+            return;
+        }
+        let file = &*(file_ptr as *const crate::limine::LimineFile);
+        write_str("rootfs=Limine module loaded bytes=");
+        write_u64(file.size);
+        write_str(" address=");
+        write_hex(file.address as u64);
+        let module = RootfsModule {
+            base: file.address,
+            size: file.size as usize,
+            files: 0,
+            bytes: 0,
+        };
+        let indexed = index_rootfs_tar(module);
+        if indexed.files == 0 {
+            write_str(" format=invalid\r\n");
+            return;
+        }
+        core::ptr::write(core::ptr::addr_of_mut!(ROOTFS_MODULE), Some(indexed));
+        write_str(" format=tar files=");
+        write_u64(indexed.files as u64);
+        write_str(" payload_bytes=");
+        write_u64(indexed.bytes);
+        write_str(" (read-only lookup mounted)\r\n");
+    }
+}
+
+#[cfg(silver_limine)]
+fn tar_octal(bytes: &[u8]) -> Option<u64> {
+    let mut value = 0u64;
+    let mut saw = false;
+    for byte in bytes {
+        if *byte == 0 || *byte == b' ' {
+            if saw { break; } else { continue; }
+        }
+        if !(b'0'..=b'7').contains(byte) { return None; }
+        value = value.checked_mul(8)?.checked_add((byte - b'0') as u64)?;
+        saw = true;
+    }
+    if saw { Some(value) } else { Some(0) }
+}
+
+#[cfg(silver_limine)]
+fn tar_name_matches(header: &[u8], path: &[u8]) -> bool {
+    let name = &header[..100];
+    let mut end = 0;
+    while end < name.len() && name[end] != 0 { end += 1; }
+    let name = &name[..end];
+    (name == path) || (name.strip_prefix(b"./").unwrap_or(name) == path)
+}
+
+#[cfg(silver_limine)]
+fn tar_type(header: &[u8]) -> u8 {
+    if header[156] == 0 { b'0' } else { header[156] }
+}
+
+#[cfg(silver_limine)]
+fn rootfs_lookup(path: &[u8]) -> Option<&'static [u8]> {
+    let module = unsafe { core::ptr::read(core::ptr::addr_of!(ROOTFS_MODULE))? };
+    let mut offset = 0usize;
+    let mut pax_path: Option<[u8; 100]> = None;
+    while offset.checked_add(512)? <= module.size {
+        let header = unsafe { core::slice::from_raw_parts((module.base + offset) as *const u8, 512) };
+        if header.iter().all(|byte| *byte == 0) { return None; }
+        let size = tar_octal(&header[124..136])? as usize;
+        let data_offset = offset.checked_add(512)?;
+        if data_offset.checked_add(size)? > module.size { return None; }
+        if tar_type(header) == b'x' {
+            let data = unsafe { core::slice::from_raw_parts((module.base + data_offset) as *const u8, size) };
+            let mut cursor = 0usize;
+            while cursor < data.len() {
+                let end = data[cursor..].iter().position(|byte| *byte == b'\n')? + cursor;
+                let record = &data[cursor..end];
+                let space = record.iter().position(|byte| *byte == b' ')?;
+                let length = core::str::from_utf8(&record[..space]).ok()?.parse::<usize>().ok()?;
+                if length > data.len() - cursor { return None; }
+                let value = &data[cursor + space + 1..cursor + length - 1];
+                if let Some(value) = value.strip_prefix(b"path=") {
+                    let mut path_buf = [0u8; 100];
+                    let length = value.len().min(path_buf.len());
+                    path_buf[..length].copy_from_slice(&value[..length]);
+                    pax_path = Some(path_buf);
+                }
+                cursor += length;
+            }
+            offset = data_offset.checked_add((size + 511) & !511)?;
+            continue;
+        }
+        let path_matches = if let Some(path_buf) = pax_path.take() {
+            let end = path_buf.iter().position(|byte| *byte == 0).unwrap_or(path_buf.len());
+            path_buf[..end].strip_prefix(b"./").unwrap_or(&path_buf[..end]) == path
+        } else {
+            tar_name_matches(header, path)
+        };
+        if path_matches
+            && (tar_type(header) == b'0' || tar_type(header) == b'\0' || tar_type(header) == b'2')
+        {
+            return Some(unsafe { core::slice::from_raw_parts((module.base + data_offset) as *const u8, size) });
+        }
+        offset = data_offset.checked_add((size + 511) & !511)?;
+    }
+    None
+}
+
+#[cfg(silver_limine)]
+fn index_rootfs_tar(mut module: RootfsModule) -> RootfsModule {
+    let mut offset = 0usize;
+    while offset.checked_add(512).is_some_and(|end| end <= module.size) {
+        let header = unsafe { core::slice::from_raw_parts((module.base + offset) as *const u8, 512) };
+        if header.iter().all(|byte| *byte == 0) { break; }
+        let Some(size) = tar_octal(&header[124..136]) else { break; };
+        let Some(data_offset) = offset.checked_add(512) else { break; };
+        let Some(end) = data_offset.checked_add(size as usize) else { break; };
+        if end > module.size { break; }
+        // PAX/global metadata and directory records are valid tar entries,
+        // but are not rootfs files consumed by the Linux personality.
+        if tar_type(header) == b'0' || tar_type(header) == b'\0' || tar_type(header) == b'2' {
+            module.files += 1;
+            module.bytes += size;
+        }
+        offset = end.saturating_add((size as usize + 511) & !511);
+    }
+    module
+}
+
+#[cfg(silver_limine)]
+fn report_rootfs_lookup() {
+    for (path, label) in [
+        (b"sbin/init".as_slice(), "init"),
+        (b"sbin/openrc".as_slice(), "openrc"),
+        (b"lib/ld-musl-x86_64.so.1".as_slice(), "musl-loader"),
+        (b"etc/werewolf-profile".as_slice(), "profile"),
+    ] {
+        write_str("rootfs ");
+        write_str(label);
+        write_str("=");
+        match rootfs_lookup(path) {
+            Some(data) => write_u64(data.len() as u64),
+            None => write_str("missing"),
+        }
+        write_str(" bytes\r\n");
+    }
 }
 
 /// Limine enters the kernel in 64-bit mode with its own stack after filling
@@ -448,7 +625,7 @@ fn shell(cpu: &CpuInfo, multiboot_info: u64) -> ! {
         let command = core::str::from_utf8(&line[..len]).unwrap_or("");
         match command.trim() {
             "help" => {
-                write_str("commands: help, arch, cpu, mem, pci, runelf, linuxrun, reboot, poweroff\r\n");
+                write_str("commands: help, arch, cpu, mem, pci, rootfs, runelf, linuxrun, reboot, poweroff\r\n");
             }
             "arch" => {
                 write_str("arch=");
@@ -486,6 +663,12 @@ fn shell(cpu: &CpuInfo, multiboot_info: u64) -> ! {
             }
             "pci" => {
                 pci_scan();
+            }
+            "rootfs" => {
+                #[cfg(silver_limine)]
+                report_rootfs_lookup();
+                #[cfg(not(silver_limine))]
+                write_str("rootfs: only available on Limine PC image\r\n");
             }
             "mem" => match multiboot_memory_kib(multiboot_info) {
                 Some((lower, upper)) => {

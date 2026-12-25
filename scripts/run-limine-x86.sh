@@ -5,6 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE="${LIMINE_IMAGE:-$ROOT/target/silver-limine-x86_64.img}"
 VARS="${LIMINE_VARS:-$ROOT/target/limine-vars.fd}"
 KERNEL="$ROOT/arch/x86_64/target/x86_64-unknown-none/release/silver_x86_limine"
+ROOTFS_MODULE="${SILVER_X86_ROOTFS_MODULE:-$ROOT/../WerewolfOS/build/pc-alpine-x86_64/werewolf-pc-alpine-x86_64.tar}"
 
 [[ -x /usr/bin/limine ]] || { echo "missing limine" >&2; exit 1; }
 [[ -r /usr/share/limine/BOOTX64.EFI ]] || { echo "missing Limine BOOTX64.EFI" >&2; exit 1; }
@@ -15,6 +16,7 @@ if [[ "${SILVER_X86_LIMINE_REBUILD:-1}" == 1 ]]; then
     cp "$ROOT/arch/x86_64/target/x86_64-unknown-none/release/silver_x86_boot" "$KERNEL"
 fi
 [[ -r "$KERNEL" ]] || { echo "build x86 kernel first: $KERNEL" >&2; exit 1; }
+[[ -r "$ROOTFS_MODULE" ]] || { echo "missing PC rootfs module: $ROOTFS_MODULE" >&2; exit 1; }
 
 mkdir -p "$ROOT/target"
 rm -f "$IMAGE"
@@ -26,6 +28,7 @@ mkdir -p "$WORK/EFI/BOOT" "$WORK/boot"
 cp /usr/share/limine/BOOTX64.EFI "$WORK/EFI/BOOT/BOOTX64.EFI"
 cp "$ROOT/limine.conf" "$WORK/limine.conf"
 cp "$KERNEL" "$WORK/boot/silver_x86_limine"
+cp "$ROOTFS_MODULE" "$WORK/boot/werewolf-pc-alpine-x86_64.tar"
 mcopy -i "$IMAGE" -s "$WORK"/* ::/ >/dev/null
 cp /usr/share/edk2/x64/OVMF_VARS.4m.fd "$VARS"
 echo "limine_image=$IMAGE"
