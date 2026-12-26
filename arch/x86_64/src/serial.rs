@@ -99,7 +99,11 @@ pub(crate) fn write_hex(mut value: u64) {
     let mut len = 0;
     while value > 0 {
         let digit = (value & 0xF) as u8;
-        buf[len] = if digit < 10 { b'0' + digit } else { b'a' + digit - 10 };
+        buf[len] = if digit < 10 {
+            b'0' + digit
+        } else {
+            b'a' + digit - 10
+        };
         len += 1;
         value >>= 4;
     }
@@ -108,7 +112,6 @@ pub(crate) fn write_hex(mut value: u64) {
         putc(buf[len]);
     }
 }
-
 
 /// One non-blocking serial receive poll (the keyboard leg lives in main).
 pub(crate) fn poll_serial() -> Option<u8> {

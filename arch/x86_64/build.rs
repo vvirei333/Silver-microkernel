@@ -6,16 +6,19 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(silver_limine)");
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let limine = env::var_os("SILVER_X86_LIMINE").is_some();
-    let script = root.join(if limine { "linker-limine.ld" } else { "linker.ld" });
+    let script = root.join(if limine {
+        "linker-limine.ld"
+    } else {
+        "linker.ld"
+    });
     println!("cargo:rerun-if-changed={}", script.display());
     println!("cargo:rustc-link-arg=-T{}", script.display());
     println!("cargo:rerun-if-env-changed=SILVER_X86_LIMINE");
     if limine {
         println!("cargo:rustc-cfg=silver_limine");
     }
-    // Limine request sections are kept in this ELF while the existing
-    // Multiboot low-address image remains the active entry path. A separate
-    // higher-half linker layout is required before Limine can transfer control.
+    // The Limine build uses the higher-half linker layout and request section;
+    // the Multiboot low-address image remains a separate build configuration.
 
     // Embed silverd as the x86 init and uart_driver as the recovery console.
     // Explicit environment overrides keep bring-up builds reproducible.
@@ -39,7 +42,11 @@ fn main() {
         }
         fs::copy(src, out_dir.join(name))
             .unwrap_or_else(|e| panic!("failed to embed user ELF {}: {e}", src.display()));
-        println!("cargo:warning=user ELF {} embedded from {}", name, src.display());
+        println!(
+            "cargo:warning=user ELF {} embedded from {}",
+            name,
+            src.display()
+        );
     }
     let _ = Path::new("");
 }

@@ -5,7 +5,7 @@
 //! authorize DMA. Those operations will be separate capabilities after the
 //! device service and IOMMU paths exist.
 
-use crate::pci::{PciDevice, PCI_DEVICE_COUNT, PCI_DEVICES, MAX_PCI_DEVICES};
+use crate::pci::{PciDevice, MAX_PCI_DEVICES, PCI_DEVICES, PCI_DEVICE_COUNT};
 use crate::serial::{putc, write_hex, write_str, write_u64};
 
 const MAX_OWNERS: usize = MAX_PCI_DEVICES;
@@ -19,7 +19,12 @@ struct Ownership {
     rights: u64,
 }
 
-const EMPTY: Ownership = Ownership { bdf: 0xffff, owner: 0, token: 0, rights: 0 };
+const EMPTY: Ownership = Ownership {
+    bdf: 0xffff,
+    owner: 0,
+    token: 0,
+    rights: 0,
+};
 static mut OWNERS: [Ownership; MAX_OWNERS] = [EMPTY; MAX_OWNERS];
 
 fn token_for(bdf: u16, client: u64) -> u64 {
@@ -46,17 +51,28 @@ pub(crate) fn claim(bdf: u16, client: u64) -> Option<u64> {
     unsafe {
         for entry in OWNERS.iter_mut() {
             if entry.bdf == bdf {
-                return if entry.owner == client { Some(entry.token) } else { None };
+                return if entry.owner == client {
+                    Some(entry.token)
+                } else {
+                    None
+                };
             }
         }
-        let device_exists = PCI_DEVICES[..PCI_DEVICE_COUNT].iter().any(|device| device.bdf == bdf);
+        let device_exists = PCI_DEVICES[..PCI_DEVICE_COUNT]
+            .iter()
+            .any(|device| device.bdf == bdf);
         if !device_exists {
             return None;
         }
         for entry in OWNERS.iter_mut() {
             if entry.bdf == 0xffff {
                 let token = token_for(bdf, client);
-                *entry = Ownership { bdf, owner: client, token, rights: CAP_CLAIM };
+                *entry = Ownership {
+                    bdf,
+                    owner: client,
+                    token,
+                    rights: CAP_CLAIM,
+                };
                 return Some(token);
             }
         }
@@ -83,7 +99,9 @@ pub(crate) fn self_test() -> bool {
         return false;
     }
     let bdf = unsafe { PCI_DEVICES[0].bdf };
-    let Some(token) = claim(bdf, 0x101) else { return false };
+    let Some(token) = claim(bdf, 0x101) else {
+        return false;
+    };
     let same_owner_is_idempotent = claim(bdf, 0x101) == Some(token);
     let second_owner_denied = claim(bdf, 0x202).is_none();
     let wrong_token_denied = !release(bdf, 0x101, token ^ 1);
@@ -100,7 +118,11 @@ pub(crate) fn self_test() -> bool {
         && first_release_ok
         && second_owner_can_claim
         && second_release_ok;
-    write_str(if ok { "pci-broker-test: PASS\r\n" } else { "pci-broker-test: FAIL\r\n" });
+    write_str(if ok {
+        "pci-broker-test: PASS\r\n"
+    } else {
+        "pci-broker-test: FAIL\r\n"
+    });
     ok
 }
 

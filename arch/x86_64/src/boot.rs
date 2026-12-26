@@ -340,7 +340,9 @@ linux_utsbuf:
     .global linux_readbuf
 linux_readbuf:
     .skip 16
-"#, options(att_syntax));
+"#,
+    options(att_syntax)
+);
 
 // Page tables (PML4 + PDPT) zeroed by the stub above.
 #[repr(C, align(4096))]

@@ -1,7 +1,7 @@
 //! Limine protocol requests for the x86_64 PC image.
 //!
 //! The request records are ABI-compatible with Limine v10. Limine can fill the
-//! response pointers once the dedicated higher-half entry path is enabled.
+//! response pointers on the active higher-half Limine boot path.
 
 #![allow(dead_code)]
 
@@ -139,16 +139,60 @@ pub struct ModuleRequest {
     pub internal_modules: usize,
 }
 
-const FB_ID: [u64; 4] = [COMMON_MAGIC, COMMON_MAGIC_2, 0x9d58_27dc_d881_dd75, 0xa314_8604_f6fa_b11b];
-const HHDM_ID: [u64; 4] = [COMMON_MAGIC, COMMON_MAGIC_2, 0x48dc_f1cb_8ad2_b852, 0x6398_4e95_9a98_244b];
-const MEMMAP_ID: [u64; 4] = [COMMON_MAGIC, COMMON_MAGIC_2, 0x67cf_3d9d_378a_806f, 0xe304_acdf_c50c_3c62];
-const RSDP_ID: [u64; 4] = [COMMON_MAGIC, COMMON_MAGIC_2, 0xc5e7_7b6b_397e_7b43, 0x2763_7845_accd_cf3c];
-const EXECUTABLE_ADDRESS_ID: [u64; 4] = [COMMON_MAGIC, COMMON_MAGIC_2, 0x71ba_7686_3cc5_5f63, 0xb264_4a48_c516_a487];
+#[repr(C)]
+pub struct ExecutableCmdlineResponse {
+    pub revision: u64,
+    pub cmdline: usize,
+}
+
+#[repr(C)]
+pub struct ExecutableCmdlineRequest {
+    pub id: [u64; 4],
+    pub revision: u64,
+    pub response: usize,
+}
+
+const FB_ID: [u64; 4] = [
+    COMMON_MAGIC,
+    COMMON_MAGIC_2,
+    0x9d58_27dc_d881_dd75,
+    0xa314_8604_f6fa_b11b,
+];
+const HHDM_ID: [u64; 4] = [
+    COMMON_MAGIC,
+    COMMON_MAGIC_2,
+    0x48dc_f1cb_8ad2_b852,
+    0x6398_4e95_9a98_244b,
+];
+const MEMMAP_ID: [u64; 4] = [
+    COMMON_MAGIC,
+    COMMON_MAGIC_2,
+    0x67cf_3d9d_378a_806f,
+    0xe304_acdf_c50c_3c62,
+];
+const RSDP_ID: [u64; 4] = [
+    COMMON_MAGIC,
+    COMMON_MAGIC_2,
+    0xc5e7_7b6b_397e_7b43,
+    0x2763_7845_accd_cf3c,
+];
+const EXECUTABLE_ADDRESS_ID: [u64; 4] = [
+    COMMON_MAGIC,
+    COMMON_MAGIC_2,
+    0x71ba_7686_3cc5_5f63,
+    0xb264_4a48_c516_a487,
+];
 const MODULE_ID: [u64; 4] = [
     COMMON_MAGIC,
     COMMON_MAGIC_2,
     0x3e7e_2797_02be_32af,
     0xca1c_4f3b_d128_0cee,
+];
+const EXECUTABLE_CMDLINE_ID: [u64; 4] = [
+    COMMON_MAGIC,
+    COMMON_MAGIC_2,
+    0x4b16_1536_e598_651e,
+    0xb390_ad4a_2f1f_303a,
 ];
 
 #[used]
@@ -208,6 +252,14 @@ pub static mut MODULE_REQUEST: ModuleRequest = ModuleRequest {
     response: 0,
     internal_module_count: 0,
     internal_modules: 0,
+};
+
+#[used]
+#[link_section = ".limine_requests"]
+pub static mut EXECUTABLE_CMDLINE_REQUEST: ExecutableCmdlineRequest = ExecutableCmdlineRequest {
+    id: EXECUTABLE_CMDLINE_ID,
+    revision: 0,
+    response: 0,
 };
 
 #[used]

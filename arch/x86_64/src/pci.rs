@@ -18,7 +18,11 @@ pub(crate) struct PciBar {
 }
 
 impl PciBar {
-    const EMPTY: Self = Self { value: 0, io: false, prefetchable: false };
+    const EMPTY: Self = Self {
+        value: 0,
+        io: false,
+        prefetchable: false,
+    };
 }
 
 #[derive(Clone, Copy)]
@@ -52,7 +56,32 @@ pub(crate) static mut PCI_DEVICES: [PciDevice; MAX_PCI_DEVICES] =
     [PciDevice::EMPTY; MAX_PCI_DEVICES];
 pub(crate) static mut PCI_DEVICE_COUNT: usize = 0;
 
+#[cfg(silver_limine)]
+static mut ECAM: Option<(u64, u16, u8, u8)> = None;
+
+#[cfg(silver_limine)]
+pub(crate) fn ecam_add_segment(base: u64, segment: u16, first_bus: u8, last_bus: u8) {
+    unsafe {
+        ECAM = Some((base, segment, first_bus, last_bus));
+    }
+}
+
 pub(crate) fn pci_read32(bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
+    #[cfg(silver_limine)]
+    if let Some((base, segment, first, last)) = unsafe { ECAM } {
+        if segment == 0 && bus >= first && bus <= last {
+            let phys = base
+                + (((bus - first) as u64) << 20)
+                + ((dev as u64) << 15)
+                + ((func as u64) << 12)
+                + (offset as u64 & !3);
+            if let Ok(window) = crate::map_pci_mmio_2m(phys & !0x1f_ffff) {
+                return unsafe {
+                    core::ptr::read_volatile((window + (phys & 0x1f_ffff)) as *const u32)
+                };
+            }
+        }
+    }
     let address = 0x8000_0000u32
         | ((bus as u32) << 16)
         | ((dev as u32) << 11)
@@ -95,7 +124,11 @@ fn report_bar(bus: u8, dev: u8, func: u8, bar: u8, value: u32) {
             write_str(" mmio64");
         } else {
             write_hex((value & !0xF) as u64);
-            write_str(if value & 8 != 0 { " mmio-prefetch" } else { " mmio" });
+            write_str(if value & 8 != 0 {
+                " mmio-prefetch"
+            } else {
+                " mmio"
+            });
         }
     }
     write_str("\r\n");
@@ -131,7 +164,13 @@ fn report_function(bus: u8, dev: u8, func: u8, id: u32, header: u8) -> PciDevice
     write_str("\r\n");
 
     // Type 0 endpoints have six BARs; PCI-to-PCI bridges have two.
-    let bar_count = if header & 0x7f == 0x00 { 6 } else if header & 0x7f == 0x01 { 2 } else { 0 };
+    let bar_count = if header & 0x7f == 0x00 {
+        6
+    } else if header & 0x7f == 0x01 {
+        2
+    } else {
+        0
+    };
     let mut bars = [PciBar::EMPTY; 6];
     let mut bar_count_seen = 0u8;
     let mut bar = 0u8;
@@ -149,10 +188,18 @@ fn report_function(bus: u8, dev: u8, func: u8, id: u32, header: u8) -> PciDevice
             } else {
                 (value & !0xF) as u64
             };
-            bars[bar as usize] = PciBar { value: address, io, prefetchable };
+            bars[bar as usize] = PciBar {
+                value: address,
+                io,
+                prefetchable,
+            };
             bar_count_seen = bar_count_seen.max(bar + 1);
         }
-        bar += if value & 1 == 0 && (value >> 1) & 3 == 2 { 2 } else { 1 };
+        bar += if value & 1 == 0 && (value >> 1) & 3 == 2 {
+            2
+        } else {
+            1
+        };
     }
     PciDevice {
         bdf: ((bus as u16) << 8) | ((dev as u16) << 3) | func as u16,
@@ -183,7 +230,11 @@ pub(crate) fn pci_scan() {
             let header0 = (pci_read32(bus, dev, 0, 0x0c) >> 16) as u8;
             let functions = if header0 & 0x80 != 0 { 8 } else { 1 };
             for func in 0..functions {
-                let id = if func == 0 { id0 } else { pci_read32(bus, dev, func, 0x00) };
+                let id = if func == 0 {
+                    id0
+                } else {
+                    pci_read32(bus, dev, func, 0x00)
+                };
                 if id & 0xffff == 0xffff || id == 0 {
                     continue;
                 }

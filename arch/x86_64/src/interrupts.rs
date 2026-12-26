@@ -75,7 +75,10 @@ fn kbd_push(byte: u8) {
         if next == core::ptr::read_volatile(core::ptr::addr_of!(KBD_TAIL)) {
             return; // full: drop, the shell will miss a keystroke at worst
         }
-        core::ptr::write_volatile((core::ptr::addr_of_mut!(KBD_RING) as *mut u8).add(head), byte);
+        core::ptr::write_volatile(
+            (core::ptr::addr_of_mut!(KBD_RING) as *mut u8).add(head),
+            byte,
+        );
         core::ptr::write_volatile(core::ptr::addr_of_mut!(KBD_HEAD), next);
     }
 }
@@ -87,7 +90,10 @@ pub(crate) fn kbd_pop() -> Option<u8> {
             return None;
         }
         let byte = core::ptr::read_volatile((core::ptr::addr_of!(KBD_RING) as *const u8).add(tail));
-        core::ptr::write_volatile(core::ptr::addr_of_mut!(KBD_TAIL), (tail + 1) % KBD_RING_SIZE);
+        core::ptr::write_volatile(
+            core::ptr::addr_of_mut!(KBD_TAIL),
+            (tail + 1) % KBD_RING_SIZE,
+        );
         Some(byte)
     }
 }
@@ -158,7 +164,7 @@ pub(crate) const UDATA_R3: u64 = UDATA_SEL | 3;
 pub(crate) const UCODE_R3: u64 = UCODE_SEL | 3;
 
 #[no_mangle]
-static mut USER_RSP: u64 = 0;
+pub(crate) static mut USER_RSP: u64 = 0;
 
 /// Current task's syscall personality (stage: single task). The mobile
 /// kernel gets the same split from its `linux_abi` module; on x86 the
@@ -167,6 +173,7 @@ pub(crate) static mut LINUX_PERSONALITY: bool = false;
 
 extern "C" {
     fn syscall_entry();
+    static syscall_stack_top: u8;
     fn isr_default();
     fn isr_page_fault();
     fn isr_general_protection();
@@ -180,6 +187,11 @@ extern "C" {
 // so a padded struct hands it a garbage kernel stack. Offsets are written
 // by hand below.
 pub(crate) static mut TSS: [u8; 104] = [0; 104];
+
+/// Kernel stack selected by the current task for the SYSCALL entry stub.
+/// Kept as a raw symbol because the assembly trampoline reads it directly.
+#[no_mangle]
+pub(crate) static mut CURRENT_SYSCALL_STACK_TOP: u64 = 0;
 
 pub(crate) static mut GDT: [u64; 7] = [0; 7];
 
@@ -301,6 +313,59 @@ const LAPIC_TIMER_CUR: usize = LAPIC_BASE + 0x390;
 
 static mut APIC_TIMER_READY: bool = false;
 
+#[cfg(silver_limine)]
+static mut IOAPIC: Option<(u64, u32, u32)> = None; // virtual base, GSI base, pin count
+
+#[cfg(silver_limine)]
+pub(crate) fn ioapic_register(base: u32, gsi_base: u32) -> bool {
+    let Ok(va) = crate::map_pci_mmio_2m((base as u64) & !0x1f_ffff) else {
+        return false;
+    };
+    let va = va + (base as u64 & 0x1f_ffff);
+    let read = |reg: u32| unsafe {
+        core::ptr::write_volatile(va as *mut u32, reg);
+        core::ptr::read_volatile((va + 0x10) as *const u32)
+    };
+    let max_redir = ((read(1) >> 16) & 0xff) + 1;
+    unsafe {
+        IOAPIC = Some((va, gsi_base, max_redir));
+    }
+    true
+}
+
+/// Program one GSI and leave it masked unless the caller explicitly enables it.
+#[cfg(silver_limine)]
+pub(crate) fn ioapic_set_gsi(
+    gsi: u32,
+    vector: u8,
+    destination: u8,
+    active_low: bool,
+    level: bool,
+    masked: bool,
+) -> bool {
+    let Some((base, first, pins)) = (unsafe { IOAPIC }) else {
+        return false;
+    };
+    let Some(pin) = gsi.checked_sub(first).filter(|pin| *pin < pins) else {
+        return false;
+    };
+    let low_reg = 0x10 + pin * 2;
+    let mut low = vector as u32 | ((masked as u32) << 16);
+    if active_low {
+        low |= 1 << 13;
+    }
+    if level {
+        low |= 1 << 15;
+    }
+    unsafe {
+        core::ptr::write_volatile(base as *mut u32, low_reg + 1);
+        core::ptr::write_volatile((base + 0x10) as *mut u32, (destination as u32) << 24);
+        core::ptr::write_volatile(base as *mut u32, low_reg);
+        core::ptr::write_volatile((base + 0x10) as *mut u32, low);
+    }
+    true
+}
+
 unsafe fn lapic_write(offset_addr: usize, value: u32) {
     unsafe { core::ptr::write_volatile(offset_addr as *mut u32, value) };
 }
@@ -374,11 +439,22 @@ pub(crate) fn install_user_tables() {
     pic_remap_timer_only();
     let tss_addr = core::ptr::addr_of_mut!(TSS) as u64;
     let boot_top = core::ptr::addr_of!(boot_stack_top) as u64;
+    let syscall_top = core::ptr::addr_of!(syscall_stack_top) as u64;
     unsafe {
         // rsp0 @4, IOPB offset @102 (=104: no I/O bitmap).
         core::ptr::write(core::ptr::addr_of_mut!(TSS) as *mut u8 as *mut u64, 0);
-        core::ptr::write((core::ptr::addr_of_mut!(TSS) as *mut u8).add(4) as *mut u64, boot_top);
-        core::ptr::write((core::ptr::addr_of_mut!(TSS) as *mut u8).add(102) as *mut u16, 104u16);
+        core::ptr::write(
+            (core::ptr::addr_of_mut!(TSS) as *mut u8).add(4) as *mut u64,
+            boot_top,
+        );
+        core::ptr::write_volatile(
+            core::ptr::addr_of_mut!(CURRENT_SYSCALL_STACK_TOP),
+            syscall_top,
+        );
+        core::ptr::write(
+            (core::ptr::addr_of_mut!(TSS) as *mut u8).add(102) as *mut u16,
+            104u16,
+        );
     }
     let tss_limit: u64 = 103;
     let tss_lo = tss_limit
@@ -519,7 +595,6 @@ pub(crate) fn install_user_tables() {
     apic_timer_init();
 }
 
-
 /// Interrupt/exception frame built by `isr_default` (see the asm stub).
 #[repr(C)]
 pub struct ExceptionFrame {
@@ -584,4 +659,20 @@ pub(crate) fn halt_forever() -> ! {
             core::arch::asm!("hlt", options(nomem, nostack));
         }
     }
+}
+
+/// Select the kernel stack used by both privilege-entry paths for the
+/// currently running task. The caller must pass a mapped, aligned stack top.
+pub(crate) fn set_kernel_stack_top(top: u64) -> bool {
+    if top == 0 || top & 0xf != 0 {
+        return false;
+    }
+    unsafe {
+        core::ptr::write_volatile(
+            (core::ptr::addr_of_mut!(TSS) as *mut u8).add(4) as *mut u64,
+            top,
+        );
+        core::ptr::write_volatile(core::ptr::addr_of_mut!(CURRENT_SYSCALL_STACK_TOP), top);
+    }
+    true
 }

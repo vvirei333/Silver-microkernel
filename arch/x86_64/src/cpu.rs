@@ -3,6 +3,43 @@
 //! Split out of `main.rs` (see `docs/ARCH_MAP.md`); target home
 //! `arch/x86_64/cpu/`.
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
+static NX_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Enable EFER.NXE only when the processor advertises the NX bit.
+pub(crate) fn enable_nx() -> bool {
+    use core::arch::x86_64::__cpuid;
+    if __cpuid(0x8000_0000).eax < 0x8000_0001 || __cpuid(0x8000_0001).edx & (1 << 20) == 0 {
+        return false;
+    }
+    unsafe {
+        let low: u32;
+        let high: u32;
+        core::arch::asm!(
+            "rdmsr",
+            in("ecx") 0xC000_0080u32,
+            out("eax") low,
+            out("edx") high,
+            options(nomem, nostack, preserves_flags),
+        );
+        let efer = ((high as u64) << 32) | low as u64 | (1 << 11);
+        core::arch::asm!(
+            "wrmsr",
+            in("ecx") 0xC000_0080u32,
+            in("eax") efer as u32,
+            in("edx") (efer >> 32) as u32,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    NX_ENABLED.store(true, Ordering::Release);
+    true
+}
+
+pub(crate) fn nx_enabled() -> bool {
+    NX_ENABLED.load(Ordering::Acquire)
+}
+
 // ---------------------------------------------------------------------------
 // CPU identity via CPUID.
 // ---------------------------------------------------------------------------
@@ -78,7 +115,11 @@ pub(crate) fn cpu_info() -> CpuInfo {
 }
 
 pub(crate) fn cpu_name(cpu: &CpuInfo) -> &str {
-    let end = cpu.brand.iter().position(|&b| b == 0).unwrap_or(cpu.brand.len());
+    let end = cpu
+        .brand
+        .iter()
+        .position(|&b| b == 0)
+        .unwrap_or(cpu.brand.len());
     let text = core::str::from_utf8(&cpu.brand[..end]).unwrap_or("");
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -87,7 +128,6 @@ pub(crate) fn cpu_name(cpu: &CpuInfo) -> &str {
         trimmed
     }
 }
-
 
 /// Enable x87/SSE (and AVX when the CPU has it): CR4.OSFXSR always on
 /// x86_64, OSXSAVE+XCR0 (x87|SSE|AVX) only when CPUID says the state and
@@ -129,4 +169,3 @@ pub(crate) fn enable_simd() {
         }
     }
 }
-

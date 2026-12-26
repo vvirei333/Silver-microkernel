@@ -10,6 +10,14 @@ or on-disk format.
 
 - Keep SFS1 readable. New images identify their format and version explicitly;
   never reinterpret an SFS1 reserved field as SFS2 metadata.
+- SFS2 implementation is gated on the PC milestone: the complete Alpine
+  userspace and graphical desktop stack must boot on both the QEMU VM profile
+  and the target x86 PC while using SFS1. Do not start a format migration to
+  SFS2 to work around missing graphics, device, or Linux-personality support.
+- Before opening the SFS2 gate, x86 SFS1 must support the existing format's
+  complete read/write and directory semantics, including long names, symlinks,
+  and direct/single/double/triple-indirect block trees. Existing images remain
+  readable throughout the transition.
 - Preserve the current RAM/SFS boot path. The kernel can mount a SFS2 image
   read-only before it supports writes, snapshots or UFS.
 - Use fixed-size blocks and checked arithmetic. Every tree height, extent,
@@ -82,6 +90,12 @@ fields and length bounds; unknown mandatory feature bits fail the mount.
 ## Current SFS1 boundary
 
 SFS1 is a flat superblock + bitmap + inode table + block-pointer format with
-512-byte blocks. It remains the boot/release format until SFS2.0 can mount
-existing images and the host tools can verify both generations. SFS2 work must
-not block RAM-rootfs, memory allocator or read-only storage milestones.
+512-byte blocks. It remains the boot/release format through the PC Alpine and
+graphics milestone. After that gate, SFS2.0 must mount existing images and the
+host tools must verify both generations before SFS2 can replace SFS1 as the
+release format. SFS2 work must not block RAM-rootfs, memory allocator or
+read-only storage milestones.
+
+Project sequencing gate: finish the full Alpine + graphics milestone on VM and
+physical PC using SFS1 first. Only then begin SFS2.0 and preserve SFS1 image
+mount/read compatibility as part of the SFS2 validation ladder.

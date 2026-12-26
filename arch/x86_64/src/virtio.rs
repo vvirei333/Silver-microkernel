@@ -5,12 +5,13 @@
 //! transport stage will use these records only after the PCI broker grants the
 //! device to the virtio service.
 
-use crate::pci::{pci_read32, PciDevice, PCI_DEVICE_COUNT, PCI_DEVICES};
+use crate::pci::{pci_read32, PciDevice, PCI_DEVICES, PCI_DEVICE_COUNT};
 use crate::pci_broker;
 use crate::serial::{write_hex, write_str, write_u64};
 
 const VIRTIO_VENDOR: u16 = 0x1af4;
 const VIRTIO_BLK_DEVICE: u16 = 0x1042;
+const VIRTIO_GPU_DEVICE: u16 = 0x1050;
 const PCI_STATUS: u8 = 0x06;
 const PCI_CAP_PTR: u8 = 0x34;
 const PCI_CAP_VENDOR: u8 = 0x09;
@@ -33,7 +34,11 @@ const EMPTY_CAP: VirtioCapability = VirtioCapability {
 };
 
 fn bdf_parts(bdf: u16) -> (u8, u8, u8) {
-    (((bdf >> 8) & 0xff) as u8, ((bdf >> 3) & 0x1f) as u8, (bdf & 7) as u8)
+    (
+        ((bdf >> 8) & 0xff) as u8,
+        ((bdf >> 3) & 0x1f) as u8,
+        (bdf & 7) as u8,
+    )
 }
 
 fn config_byte(bus: u8, dev: u8, func: u8, offset: u8) -> u8 {
@@ -75,7 +80,9 @@ fn capabilities(device: PciDevice) -> ([VirtioCapability; 8], u8) {
                 count += 1;
             }
         }
-        if next == 0 || next == pointer { break; }
+        if next == 0 || next == pointer {
+            break;
+        }
         pointer = next;
         steps += 1;
     }
@@ -91,7 +98,9 @@ fn capability_address(device: PciDevice, cap: VirtioCapability) -> Option<*mut u
         return None;
     }
     let bar_offset = bar.value & 0x1f_ffff;
-    let end = bar_offset.checked_add(cap.offset as u64)?.checked_add(cap.length as u64)?;
+    let end = bar_offset
+        .checked_add(cap.offset as u64)?
+        .checked_add(cap.length as u64)?;
     // The inventory contains the assigned BAR base but deliberately does not
     // claim a guessed BAR size. The capability offset is safe only if it fits
     // in the BAR resource reported by firmware/QEMU; this early transport has
@@ -173,13 +182,26 @@ struct VirtqMemory {
     used: VirtqUsed,
 }
 
-const EMPTY_DESC: VirtqDesc = VirtqDesc { address: 0, length: 0, flags: 0, next: 0 };
+const EMPTY_DESC: VirtqDesc = VirtqDesc {
+    address: 0,
+    length: 0,
+    flags: 0,
+    next: 0,
+};
 const EMPTY_USED: VirtqUsedElem = VirtqUsedElem { id: 0, length: 0 };
 static mut VIRTQ_MEMORY: VirtqMemory = VirtqMemory {
     descriptors: [EMPTY_DESC; 16],
-    available: VirtqAvail { flags: 0, index: 0, ring: [0; 16] },
+    available: VirtqAvail {
+        flags: 0,
+        index: 0,
+        ring: [0; 16],
+    },
     _padding: [0; 4096 - (16 * 16 + 4 + 32)],
-    used: VirtqUsed { flags: 0, index: 0, ring: [EMPTY_USED; 16] },
+    used: VirtqUsed {
+        flags: 0,
+        index: 0,
+        ring: [EMPTY_USED; 16],
+    },
 };
 
 static mut VIRTQ_READY: bool = false;
@@ -226,16 +248,27 @@ unsafe fn submit_sector(notify: *mut u8, device: PciDevice, write: bool, sector:
         write_str("virtio-blk: request physical address invalid\r\n");
         return false;
     }
-    core::ptr::write_volatile(core::ptr::addr_of_mut!(BLOCK_REQUEST.header) as *mut [u8; 16], {
-        let mut header = [0u8; 16];
-        let operation = if write { VIRTIO_BLK_T_OUT } else { VIRTIO_BLK_T_IN };
-        header[0..4].copy_from_slice(&operation.to_le_bytes());
-        header[8..16].copy_from_slice(&sector.to_le_bytes());
-        header
-    });
+    core::ptr::write_volatile(
+        core::ptr::addr_of_mut!(BLOCK_REQUEST.header) as *mut [u8; 16],
+        {
+            let mut header = [0u8; 16];
+            let operation = if write {
+                VIRTIO_BLK_T_OUT
+            } else {
+                VIRTIO_BLK_T_IN
+            };
+            header[0..4].copy_from_slice(&operation.to_le_bytes());
+            header[8..16].copy_from_slice(&sector.to_le_bytes());
+            header
+        },
+    );
     core::ptr::write_volatile(core::ptr::addr_of_mut!(BLOCK_REQUEST.status), 0xff);
     if !write {
-        core::ptr::write_bytes(core::ptr::addr_of_mut!(BLOCK_REQUEST.data) as *mut u8, 0, 512);
+        core::ptr::write_bytes(
+            core::ptr::addr_of_mut!(BLOCK_REQUEST.data) as *mut u8,
+            0,
+            512,
+        );
     }
 
     let header_phys = request_phys + core::mem::offset_of!(BlockRequest, header) as u64;
@@ -286,7 +319,11 @@ unsafe fn submit_sector(notify: *mut u8, device: PciDevice, write: bool, sector:
         write_str("\r\n");
         return false;
     }
-    write_str(if write { "virtio-blk: write" } else { "virtio-blk: read" });
+    write_str(if write {
+        "virtio-blk: write"
+    } else {
+        "virtio-blk: read"
+    });
     write_str(" sector=");
     write_u64(sector);
     write_str(" bytes=512 first=");
@@ -370,7 +407,8 @@ fn init_device(device: PciDevice, caps: &[VirtioCapability]) -> bool {
         let desc_phys = queue_phys + core::mem::offset_of!(VirtqMemory, descriptors) as u64;
         let avail_phys = queue_phys + core::mem::offset_of!(VirtqMemory, available) as u64;
         let used_phys = queue_phys + core::mem::offset_of!(VirtqMemory, used) as u64;
-        if queue_phys == 0 || desc_phys >> 32 != 0 || avail_phys >> 32 != 0 || used_phys >> 32 != 0 {
+        if queue_phys == 0 || desc_phys >> 32 != 0 || avail_phys >> 32 != 0 || used_phys >> 32 != 0
+        {
             write_str("virtio-blk: queue physical address invalid\r\n");
             mmio_write8(base, 0x14, status | VIRTIO_STATUS_FAILED);
             let _ = pci_broker::release(device.bdf, 0x5649_5254_424c_4b01, token);
@@ -400,7 +438,8 @@ fn init_device(device: PciDevice, caps: &[VirtioCapability]) -> bool {
         if let Some(notify_cap) = caps.iter().find(|cap| cap.cfg_type == 2).copied() {
             if let Some(notify_base) = capability_address(device, notify_cap) {
                 let queue_notify_off = mmio_read16(base, 0x1e) as u64;
-                let notify_offset = queue_notify_off.saturating_mul(notify_cap.notify_multiplier as u64);
+                let notify_offset =
+                    queue_notify_off.saturating_mul(notify_cap.notify_multiplier as u64);
                 if notify_offset >= notify_cap.length as u64 {
                     write_str("virtio-blk: notify offset outside capability\r\n");
                     mmio_write8(base, 0x14, status | VIRTIO_STATUS_FAILED);
@@ -443,7 +482,13 @@ fn ensure_ready(device: PciDevice, caps: &[VirtioCapability]) -> bool {
     init_device(device, caps)
 }
 
-unsafe fn request_sector(device: PciDevice, caps: &[VirtioCapability], write: bool, sector: u64, data: &mut [u8; 512]) -> bool {
+unsafe fn request_sector(
+    device: PciDevice,
+    caps: &[VirtioCapability],
+    write: bool,
+    sector: u64,
+    data: &mut [u8; 512],
+) -> bool {
     if !ensure_ready(device, caps) {
         return false;
     }
@@ -462,15 +507,23 @@ unsafe fn request_sector(device: PciDevice, caps: &[VirtioCapability], write: bo
 }
 
 pub(crate) fn sector_count() -> u64 {
-    let Some((device, caps, cap_count)) = find_device() else { return 0 };
+    let Some((device, caps, cap_count)) = find_device() else {
+        return 0;
+    };
     let caps = &caps[..cap_count as usize];
     if !ensure_ready(device, caps) {
         return 0;
     }
-    let Some(device_cap) = caps.iter().find(|cap| cap.cfg_type == 4).copied() else { return 0 };
-    let Some(base) = capability_address(device, device_cap) else { return 0 };
+    let Some(device_cap) = caps.iter().find(|cap| cap.cfg_type == 4).copied() else {
+        return 0;
+    };
+    let Some(base) = capability_address(device, device_cap) else {
+        return 0;
+    };
     let capacity = unsafe { mmio_read64(base, 0) };
-    unsafe { VIRTIO_SECTOR_COUNT = capacity; }
+    unsafe {
+        VIRTIO_SECTOR_COUNT = capacity;
+    }
     capacity
 }
 
@@ -500,7 +553,10 @@ pub(crate) fn probe_sfs() {
     }
     let word = |offset: usize| -> u32 {
         u32::from_le_bytes([
-            sector[offset], sector[offset + 1], sector[offset + 2], sector[offset + 3],
+            sector[offset],
+            sector[offset + 1],
+            sector[offset + 2],
+            sector[offset + 3],
         ])
     };
     let magic = word(0);
@@ -511,9 +567,13 @@ pub(crate) fn probe_sfs() {
     let bitmap_block = word(24);
     let inode_table_block = word(28);
     let data_block_start = word(36);
-    if magic != 0x5346_5321 || block_size != 512 || total_blocks == 0
-        || total_blocks as u64 > capacity || root_inode >= inode_count
-        || bitmap_block >= total_blocks || inode_table_block >= total_blocks
+    if magic != 0x5346_5321
+        || block_size != 512
+        || total_blocks == 0
+        || total_blocks as u64 > capacity
+        || root_inode >= inode_count
+        || bitmap_block >= total_blocks
+        || inode_table_block >= total_blocks
         || data_block_start >= total_blocks
     {
         write_str("sfs: invalid superblock\r\n");
@@ -544,7 +604,10 @@ pub(crate) fn probe_sfs_root() {
     }
     let word = |bytes: &[u8; 512], offset: usize| -> u32 {
         u32::from_le_bytes([
-            bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3],
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
         ])
     };
     if word(&superblock, 0) != 0x5346_5321 || word(&superblock, 8) != 512 {
@@ -555,7 +618,8 @@ pub(crate) fn probe_sfs_root() {
     let inode_count = word(&superblock, 20);
     let inode_table_block = word(&superblock, 28);
     let total_blocks = word(&superblock, 12);
-    if root_inode >= inode_count || inode_table_block >= total_blocks
+    if root_inode >= inode_count
+        || inode_table_block >= total_blocks
         || inode_table_block as u64 >= capacity
     {
         write_str("sfs: root inode metadata invalid\r\n");
@@ -570,12 +634,16 @@ pub(crate) fn probe_sfs_root() {
         return;
     }
     let kind = u32::from_le_bytes([
-        inode_block[inode_offset], inode_block[inode_offset + 1],
-        inode_block[inode_offset + 2], inode_block[inode_offset + 3],
+        inode_block[inode_offset],
+        inode_block[inode_offset + 1],
+        inode_block[inode_offset + 2],
+        inode_block[inode_offset + 3],
     ]);
     let size = u32::from_le_bytes([
-        inode_block[inode_offset + 4], inode_block[inode_offset + 5],
-        inode_block[inode_offset + 6], inode_block[inode_offset + 7],
+        inode_block[inode_offset + 4],
+        inode_block[inode_offset + 5],
+        inode_block[inode_offset + 6],
+        inode_block[inode_offset + 7],
     ]);
     if kind != 2 {
         write_str("sfs: root inode is not a directory kind=");
@@ -603,8 +671,10 @@ pub(crate) fn probe_sfs_metadata() {
     }
     let word = |offset: usize| -> u32 {
         u32::from_le_bytes([
-            superblock[offset], superblock[offset + 1],
-            superblock[offset + 2], superblock[offset + 3],
+            superblock[offset],
+            superblock[offset + 1],
+            superblock[offset + 2],
+            superblock[offset + 3],
         ])
     };
     if word(0) != 0x5346_5321 || word(8) != 512 {
@@ -615,8 +685,10 @@ pub(crate) fn probe_sfs_metadata() {
     let bitmap_block = word(24);
     let inode_table_block = word(28);
     let data_block_start = word(36);
-    if total_blocks == 0 || total_blocks as u64 > capacity
-        || bitmap_block as u64 >= capacity || inode_table_block >= total_blocks
+    if total_blocks == 0
+        || total_blocks as u64 > capacity
+        || bitmap_block as u64 >= capacity
+        || inode_table_block >= total_blocks
         || data_block_start >= total_blocks
     {
         write_str("sfs: metadata bounds invalid\r\n");
@@ -666,17 +738,30 @@ pub(crate) fn probe_sfs_file() {
         return;
     }
     let mut superblock = [0u8; 512];
-    if !read_sector(0, &mut superblock) || u32::from_le_bytes([superblock[0], superblock[1], superblock[2], superblock[3]]) != 0x5346_5321 {
+    if !read_sector(0, &mut superblock)
+        || u32::from_le_bytes([superblock[0], superblock[1], superblock[2], superblock[3]])
+            != 0x5346_5321
+    {
         write_str("sfs: invalid superblock\r\n");
         return;
     }
-    let inode_table = u32::from_le_bytes([superblock[28], superblock[29], superblock[30], superblock[31]]);
+    let inode_table = u32::from_le_bytes([
+        superblock[28],
+        superblock[29],
+        superblock[30],
+        superblock[31],
+    ]);
     let mut root_sector = [0u8; 512];
     if !read_sector(inode_table as u64, &mut root_sector) {
         write_str("sfs: root inode read failed\r\n");
         return;
     }
-    let root_block = u32::from_le_bytes([root_sector[8], root_sector[9], root_sector[10], root_sector[11]]);
+    let root_block = u32::from_le_bytes([
+        root_sector[8],
+        root_sector[9],
+        root_sector[10],
+        root_sector[11],
+    ]);
     if root_block == 0 || root_block as u64 >= capacity {
         write_str("sfs: root directory block missing\r\n");
         return;
@@ -701,9 +786,24 @@ pub(crate) fn probe_sfs_file() {
         write_str("sfs: file inode read failed\r\n");
         return;
     }
-    let kind = u32::from_le_bytes([inode[inode_offset], inode[inode_offset + 1], inode[inode_offset + 2], inode[inode_offset + 3]]);
-    let size = u32::from_le_bytes([inode[inode_offset + 4], inode[inode_offset + 5], inode[inode_offset + 6], inode[inode_offset + 7]]) as usize;
-    let data_block = u32::from_le_bytes([inode[inode_offset + 8], inode[inode_offset + 9], inode[inode_offset + 10], inode[inode_offset + 11]]);
+    let kind = u32::from_le_bytes([
+        inode[inode_offset],
+        inode[inode_offset + 1],
+        inode[inode_offset + 2],
+        inode[inode_offset + 3],
+    ]);
+    let size = u32::from_le_bytes([
+        inode[inode_offset + 4],
+        inode[inode_offset + 5],
+        inode[inode_offset + 6],
+        inode[inode_offset + 7],
+    ]) as usize;
+    let data_block = u32::from_le_bytes([
+        inode[inode_offset + 8],
+        inode[inode_offset + 9],
+        inode[inode_offset + 10],
+        inode[inode_offset + 11],
+    ]);
     if kind != 1 || data_block == 0 || data_block as u64 >= capacity || size == 0 || size > 512 {
         write_str("sfs: file inode invalid\r\n");
         return;
@@ -714,22 +814,31 @@ pub(crate) fn probe_sfs_file() {
         return;
     }
     write_str("sfs: file ok name=");
-    for byte in name { write_str(core::str::from_utf8(core::slice::from_ref(byte)).unwrap_or("?")); }
+    for byte in name {
+        write_str(core::str::from_utf8(core::slice::from_ref(byte)).unwrap_or("?"));
+    }
     write_str(" size=");
     write_u64(size as u64);
     write_str(" first=");
-    for byte in &data[..core::cmp::min(size, 16)] { write_hex(*byte as u64); write_str(" "); }
+    for byte in &data[..core::cmp::min(size, 16)] {
+        write_hex(*byte as u64);
+        write_str(" ");
+    }
     write_str("\r\n");
 }
 
 pub(crate) fn read_sector(sector: u64, data: &mut [u8; 512]) -> bool {
-    let Some((device, caps, cap_count)) = find_device() else { return false };
+    let Some((device, caps, cap_count)) = find_device() else {
+        return false;
+    };
     let caps = &caps[..cap_count as usize];
     unsafe { request_sector(device, caps, false, sector, data) }
 }
 
 pub(crate) fn write_sector(sector: u64, data: &[u8; 512]) -> bool {
-    let Some((device, caps, cap_count)) = find_device() else { return false };
+    let Some((device, caps, cap_count)) = find_device() else {
+        return false;
+    };
     let caps = &caps[..cap_count as usize];
     let mut copy = *data;
     unsafe { request_sector(device, caps, true, sector, &mut copy) }
@@ -740,6 +849,12 @@ pub(crate) fn discover() {
     let mut found = 0u64;
     for index in 0..count {
         let device = unsafe { PCI_DEVICES[index] };
+        if device.vendor == VIRTIO_VENDOR && device.device == VIRTIO_GPU_DEVICE {
+            write_str("virtio-gpu: PCI function present bdf=");
+            write_hex(device.bdf as u64);
+            write_str(" (no GPU queues yet)\r\n");
+            continue;
+        }
         if device.vendor != VIRTIO_VENDOR || device.device != VIRTIO_BLK_DEVICE {
             continue;
         }
@@ -760,11 +875,21 @@ pub(crate) fn discover() {
             write_hex(cap.length as u64);
             write_str("\r\n");
         }
-        let has_common = caps[..cap_count as usize].iter().any(|cap| cap.cfg_type == 1);
-        let has_notify = caps[..cap_count as usize].iter().any(|cap| cap.cfg_type == 2);
-        let has_device = caps[..cap_count as usize].iter().any(|cap| cap.cfg_type == 4);
+        let has_common = caps[..cap_count as usize]
+            .iter()
+            .any(|cap| cap.cfg_type == 1);
+        let has_notify = caps[..cap_count as usize]
+            .iter()
+            .any(|cap| cap.cfg_type == 2);
+        let has_device = caps[..cap_count as usize]
+            .iter()
+            .any(|cap| cap.cfg_type == 4);
         write_str("virtio-blk: modern transport=");
-        write_str(if has_common && has_notify && has_device { "available" } else { "incomplete" });
+        write_str(if has_common && has_notify && has_device {
+            "available"
+        } else {
+            "incomplete"
+        });
         write_str(" ownership=pending broker_claim\r\n");
         found += 1;
     }
@@ -801,8 +926,12 @@ pub(crate) fn read_sector_zero() {
         let (caps, cap_count) = capabilities(device);
         let caps = &caps[..cap_count as usize];
         let already_ready = unsafe { VIRTQ_READY && VIRTIO_DEVICE_BDF == device.bdf };
-        if !already_ready && !init_device(device, caps) { return; }
-        let Some(common_cap) = caps.iter().find(|cap| cap.cfg_type == 1).copied() else { return };
+        if !already_ready && !init_device(device, caps) {
+            return;
+        }
+        let Some(common_cap) = caps.iter().find(|cap| cap.cfg_type == 1).copied() else {
+            return;
+        };
         let Some(notify_cap) = caps.iter().find(|cap| cap.cfg_type == 2).copied() else {
             write_str("virtio-blk: notify capability missing\r\n");
             return;
@@ -825,7 +954,8 @@ pub(crate) fn read_sector_zero() {
             // Modern transport requires queue_notify_off * multiplier. Queue
             // 0 is selected by init_device and its offset is device supplied.
             let queue_notify_off = mmio_read16(common, 0x1e) as u64;
-            let notify_offset = queue_notify_off.saturating_mul(notify_cap.notify_multiplier as u64);
+            let notify_offset =
+                queue_notify_off.saturating_mul(notify_cap.notify_multiplier as u64);
             if notify_offset >= notify_cap.length as u64 {
                 write_str("virtio-blk: notify offset outside capability\r\n");
                 return;
@@ -848,11 +978,21 @@ pub(crate) fn write_sector_zero() {
         let (caps, cap_count) = capabilities(device);
         let caps = &caps[..cap_count as usize];
         let already_ready = unsafe { VIRTQ_READY && VIRTIO_DEVICE_BDF == device.bdf };
-        if !already_ready && !init_device(device, caps) { return; }
-        let Some(common_cap) = caps.iter().find(|cap| cap.cfg_type == 1).copied() else { return };
-        let Some(notify_cap) = caps.iter().find(|cap| cap.cfg_type == 2).copied() else { return };
-        let Some(common) = capability_address(device, common_cap) else { return };
-        let Some(notify_base) = capability_address(device, notify_cap) else { return };
+        if !already_ready && !init_device(device, caps) {
+            return;
+        }
+        let Some(common_cap) = caps.iter().find(|cap| cap.cfg_type == 1).copied() else {
+            return;
+        };
+        let Some(notify_cap) = caps.iter().find(|cap| cap.cfg_type == 2).copied() else {
+            return;
+        };
+        let Some(common) = capability_address(device, common_cap) else {
+            return;
+        };
+        let Some(notify_base) = capability_address(device, notify_cap) else {
+            return;
+        };
         unsafe {
             VIRTIO_COMMON = common as usize;
             VIRTIO_NOTIFY = notify_base as usize;
@@ -861,10 +1001,15 @@ pub(crate) fn write_sector_zero() {
         }
         unsafe {
             for (index, byte) in BLOCK_REQUEST.data.iter_mut().enumerate() {
-                *byte = if index < 8 { b'W' } else { (index as u8).wrapping_mul(17) };
+                *byte = if index < 8 {
+                    b'W'
+                } else {
+                    (index as u8).wrapping_mul(17)
+                };
             }
             let queue_notify_off = mmio_read16(common, 0x1e) as u64;
-            let notify_offset = queue_notify_off.saturating_mul(notify_cap.notify_multiplier as u64);
+            let notify_offset =
+                queue_notify_off.saturating_mul(notify_cap.notify_multiplier as u64);
             if notify_offset >= notify_cap.length as u64 {
                 write_str("virtio-blk: notify offset outside capability\r\n");
                 return;

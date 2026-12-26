@@ -1,7 +1,8 @@
 //! Long-mode-only entry and interrupt stubs for the Limine image.
 //! The Multiboot 32-bit setup remains isolated in `boot.rs`.
 
-core::arch::global_asm!(r#"
+core::arch::global_asm!(
+    r#"
     .section .text.boot, "ax"
     .global limine_entry_stub
 limine_entry_stub:
@@ -15,8 +16,15 @@ limine_entry_stub:
     .section .text, "ax"
     .global syscall_entry
 syscall_entry:
-    movq %rsp, user_rsp_slot(%rip)
-    lea syscall_stack_top(%rip), %rsp
+    movq %rsp, USER_RSP(%rip)
+    movq CURRENT_SYSCALL_STACK_TOP(%rip), %rsp
+    pushq %rax
+    pushq %rbx
+    pushq %rbp
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
     pushq %rcx
     pushq %r11
     pushq %r10
@@ -33,10 +41,15 @@ syscall_entry:
     movq 40(%rsp), %r8
     movq 24(%rsp), %r9
     // arg5 (mmap file offset) is R9 in the Linux ABI and the seventh C
-    // argument to syscall_dispatch, so pass it on the dispatcher stack.
-    pushq 32(%rsp)
+    // argument to syscall_dispatch. Pass it after the eighth frame pointer.
+    // Keep the 15-register frame 16-byte aligned before the C call. The
+    // frame starts one word above the temporary alignment pad.
+    subq $8, %rsp
+    leaq 8(%rsp), %rax
+    pushq %rax
+    pushq 48(%rsp)
     call syscall_dispatch
-    addq $8, %rsp
+    addq $24, %rsp
     cmpq $0, LINUX_EXEC_RIP(%rip)
     je 1f
     movq LINUX_EXEC_RIP(%rip), %rcx
@@ -58,6 +71,33 @@ syscall_entry:
     pushq %rcx
     iretq
 
+    .global restore_ring3_context
+restore_ring3_context:
+    // RDI = pointer to SyscallFrame, RSI = user RSP. Build an iretq frame,
+    // restore every saved GPR, then enter the selected ring3 context.
+    movq %rdi, %rax
+    pushq $0x1b
+    pushq %rsi
+    pushq 48(%rax)
+    pushq $0x23
+    pushq 56(%rax)
+    movq 0(%rax), %rdi
+    movq 8(%rax), %rsi
+    movq 16(%rax), %rdx
+    movq 24(%rax), %r8
+    movq 32(%rax), %r9
+    movq 40(%rax), %r10
+    movq 48(%rax), %r11
+    movq 64(%rax), %r15
+    movq 72(%rax), %r14
+    movq 80(%rax), %r13
+    movq 88(%rax), %r12
+    movq 96(%rax), %rbp
+    movq 104(%rax), %rbx
+    movq 56(%rax), %rcx
+    movq 112(%rax), %rax
+    iretq
+
 1:
     movq 48(%rsp), %r11
     movq 56(%rsp), %rcx
@@ -67,11 +107,16 @@ syscall_entry:
     movq 16(%rsp), %rdx
     movq 8(%rsp), %rsi
     movq 0(%rsp), %rdi
-    addq $64, %rsp
-    movq user_rsp_slot(%rip), %r10
-    movq %r10, %rsp
+    movq 64(%rsp), %r15
+    movq 72(%rsp), %r14
+    movq 80(%rsp), %r13
+    movq 88(%rsp), %r12
+    movq 96(%rsp), %rbp
+    movq 104(%rsp), %rbx
+    addq $120, %rsp
+    movq USER_RSP(%rip), %rsp
     pushq $0x1b
-    pushq %r10
+    pushq USER_RSP(%rip)
     pushq %r11
     pushq $0x23
     pushq %rcx
@@ -125,7 +170,6 @@ isr_keyboard:
     .align 16
 syscall_stack: .skip 65536
 syscall_stack_top:
-user_rsp_slot: .quad 0
 user_stack: .skip 16384
 user_stack_top:
 boot_stack: .skip 65536
@@ -133,7 +177,9 @@ boot_stack_top:
 linux_utsbuf: .skip 512
 linux_readbuf: .skip 16
     .globl syscall_stack_top, user_stack_top, boot_stack_top, linux_utsbuf, linux_readbuf
-"#, options(att_syntax));
+"#,
+    options(att_syntax)
+);
 
 #[repr(C, align(4096))]
 pub(crate) struct PageTables {
@@ -144,5 +190,7 @@ pub(crate) struct PageTables {
 
 #[no_mangle]
 pub(crate) static mut PAGE_TABLES: PageTables = PageTables {
-    pml4: [0; 512], pdpt: [0; 512], pd: [0; 512],
+    pml4: [0; 512],
+    pdpt: [0; 512],
+    pd: [0; 512],
 };
