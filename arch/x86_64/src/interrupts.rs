@@ -385,8 +385,9 @@ pub(crate) fn install_user_tables() {
         | ((tss_addr & 0xFFFF) << 16)
         | (((tss_addr >> 16) & 0xFF) << 32)
         | (0x89u64 << 40)
-        | (((tss_addr >> 24) & 0xFF) << 48)
-        | (((tss_addr >> 32) & 0xFF) << 56);
+        | (((tss_addr >> 24) & 0xFF) << 56);
+    // The upper descriptor qword stores base[63:32] in bits 31:0;
+    // the remaining upper bits are reserved and must stay zero.
     let tss_hi = tss_addr >> 32;
     let gdt = [
         0u64,
@@ -551,7 +552,7 @@ pub extern "C" fn exception_report(frame: *const ExceptionFrame) -> ! {
         write_str(" error=");
         write_hex(f.error);
         write_str(" fsbase=");
-        write_hex(rdmsr(0xC000_0101));
+        write_hex(rdmsr(0xC000_0100));
         write_str(" r10=");
         write_hex(f.r10);
         write_str(" r9=");

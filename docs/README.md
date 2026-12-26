@@ -18,7 +18,7 @@ bring-up, release notes) lives in the
 | work on the filesystem | [FILESYSTEMS.md](FILESYSTEMS.md) — SFS, RamFs, synthetic `/proc`/`/sys`/`/dev` |
 | work on drivers | [DRIVER_MODEL.md](DRIVER_MODEL.md) — driver/device model and its deviations |
 | understand a decision | [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md) — decisions with reasons, including superseded ones |
-| work on the x86_64 PC track | [X86_64.md](X86_64.md) — Multiboot boot, ring3 loaders, lean Linux shim, blockers |
+| work on the x86_64 PC track | [X86_64.md](X86_64.md) — Limine/UEFI QEMU boot, storage, `silverd` init, experimental Linux shim and blockers |
 | restructure to arch/ + kernel/ | [ARCH_MAP.md](ARCH_MAP.md) — dependency map, target homes, migration order |
 | read the boot/IPC/capability rules | [SECURITY.md](SECURITY.md) |
 | check SMP status | [SMP_STATUS.md](SMP_STATUS.md) |
@@ -34,6 +34,7 @@ bring-up, release notes) lives in the
 | host-side unit tests | `cargo test --lib` |
 | standalone kernel build | `make kernel` |
 | x86_64 PC boot in QEMU | `scripts/run-qemu-x86.sh --test` |
+| x86_64 Limine/UEFI + Alpine QEMU boot | `scripts/run-limine-x86.sh --run` |
 | SMP scheduler probes | `FEATURES=no_std,smp-selftest make kernel`, boot with `-smp 4` |
 | filesystem structure | `scripts/sfs_fsck.py disk.img` |
 

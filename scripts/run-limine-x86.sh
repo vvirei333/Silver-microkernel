@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE="${LIMINE_IMAGE:-$ROOT/target/silver-limine-x86_64.img}"
 VARS="${LIMINE_VARS:-$ROOT/target/limine-vars.fd}"
+VIRTIO_DISK="${SILVER_X86_VIRTIO_DISK:-$ROOT/target/virtio-blk-test.raw}"
 KERNEL="$ROOT/arch/x86_64/target/x86_64-unknown-none/release/silver_x86_limine"
 ROOTFS_MODULE="${SILVER_X86_ROOTFS_MODULE:-$ROOT/../WerewolfOS/build/pc-alpine-x86_64/werewolf-pc-alpine-x86_64.tar}"
 
@@ -17,6 +18,9 @@ if [[ "${SILVER_X86_LIMINE_REBUILD:-1}" == 1 ]]; then
 fi
 [[ -r "$KERNEL" ]] || { echo "build x86 kernel first: $KERNEL" >&2; exit 1; }
 [[ -r "$ROOTFS_MODULE" ]] || { echo "missing PC rootfs module: $ROOTFS_MODULE" >&2; exit 1; }
+if [[ ! -e "$VIRTIO_DISK" ]]; then
+    truncate -s 64M "$VIRTIO_DISK"
+fi
 
 mkdir -p "$ROOT/target"
 rm -f "$IMAGE"
@@ -41,5 +45,8 @@ if [[ "${1:-}" == "--run" ]]; then
     exec qemu-system-x86_64 -machine q35,accel=kvm:tcg -m 256M \
         -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd \
         -drive if=pflash,format=raw,file="$VARS" \
-        -drive format=raw,file="$IMAGE" -display none -serial stdio -monitor none -no-reboot
+        -drive format=raw,file="$IMAGE" \
+        -drive if=none,id=virtio_test,format=raw,file="$VIRTIO_DISK" \
+        -device virtio-blk-pci,drive=virtio_test,disable-legacy=on \
+        -display none -serial stdio -monitor none -no-reboot
 fi

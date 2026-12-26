@@ -86,6 +86,13 @@ pub struct MemmapResponse {
 }
 
 #[repr(C)]
+pub struct MemmapEntry {
+    pub base: u64,
+    pub length: u64,
+    pub kind: u64,
+}
+
+#[repr(C)]
 pub struct RsdpRequest {
     pub id: [u64; 4],
     pub revision: u64,

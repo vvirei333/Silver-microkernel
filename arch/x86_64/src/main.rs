@@ -50,8 +50,11 @@ mod cpu;
 mod interrupts;
 mod limine;
 mod pci;
+mod pci_broker;
 mod serial;
+mod storage;
 mod syscall;
+mod virtio;
 
 #[cfg(not(silver_limine))]
 use boot::PAGE_TABLES;
@@ -118,8 +121,8 @@ fn multiboot_memory_kib(info_ptr: u64) -> Option<(u32, u32)> {
 
 // ELF64 loader for x86_64 userspace images (stage 5).
 //
-// The image is the prebuilt `uart_driver` (Howler) ELF embedded by
-// `build.rs` (`SILVER_X86_USER_ELF` or the sibling WerewolfOS build dir).
+// silverd is the first x86 userspace task. Howler remains embedded as a
+// recovery console payload and is selected only when init cannot start.
 // Segments are copied into the identity map at their link VAs (the map
 // already covers 0..2 GiB; userspace receives dedicated pool pages below), BSS tails
 // are zeroed, and control enters `e_entry` in ring3 with the program
@@ -127,7 +130,8 @@ fn multiboot_memory_kib(info_ptr: u64) -> Option<(u32, u32)> {
 // the single-task loader the scheduler stage will replace.
 // ---------------------------------------------------------------------------
 
-static USER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/uart_driver.elf"));
+static INIT_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/silverd.elf"));
+static HOWLER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/howler.elf"));
 
 /// Physical backing for the loaded user image: an aligned 16 MiB window.
 /// The ELF links at 0x4000_0000, which identity-maps onto the PCI hole
@@ -183,6 +187,65 @@ fn active_cr3() -> u64 {
     value & !0xfff
 }
 
+/// Supervisor-only window for PCI MMIO. Limine's HHDM covers the RAM ranges it
+/// reports, but it does not promise a mapping for PCI BARs above 4 GiB.
+/// Keep device MMIO in a separate kernel mapping and never mark it user-accessible.
+#[cfg(silver_limine)]
+const PCI_MMIO_VA: u64 = 0xffff_9000_0000_0000;
+
+#[cfg(silver_limine)]
+#[repr(C, align(4096))]
+struct PciMmioTables {
+    pdpt: [u64; 512],
+    pd: [u64; 512],
+}
+
+#[cfg(silver_limine)]
+static mut PCI_MMIO_TABLES: PciMmioTables = PciMmioTables {
+    pdpt: [0; 512],
+    pd: [0; 512],
+};
+
+#[cfg(silver_limine)]
+pub(crate) fn map_pci_mmio_2m(physical_address: u64) -> Result<u64, &'static str> {
+    if physical_address & 0x1f_ffff != 0 {
+        return Err("PCI MMIO BAR is not 2 MiB aligned");
+    }
+    let hhdm = limine_hhdm().ok_or("HHDM response unavailable")?;
+    let root = (hhdm + active_cr3()) as *mut u64;
+    let pml4_index = ((PCI_MMIO_VA >> 39) & 0x1ff) as usize;
+    let pdpt_index = ((PCI_MMIO_VA >> 30) & 0x1ff) as usize;
+    let pd_index = ((PCI_MMIO_VA >> 21) & 0x1ff) as usize;
+    let (pdpt_phys, pd_phys) = unsafe {
+        (
+            rootfs_virtual_to_physical(core::ptr::addr_of!(PCI_MMIO_TABLES.pdpt) as u64),
+            rootfs_virtual_to_physical(core::ptr::addr_of!(PCI_MMIO_TABLES.pd) as u64),
+        )
+    };
+    unsafe {
+        let pml4e = core::ptr::read_volatile(root.add(pml4_index));
+        if pml4e & 1 != 0 && (pml4e & !0xfff) != pdpt_phys {
+            return Err("PCI MMIO PML4 slot already in use");
+        }
+        core::ptr::write_volatile(root.add(pml4_index), pdpt_phys | 0x3);
+        let pdpt = (hhdm + pdpt_phys) as *mut u64;
+        let pdpte = core::ptr::read_volatile(pdpt.add(pdpt_index));
+        if pdpte & 1 != 0 && (pdpte & !0xfff) != pd_phys {
+            return Err("PCI MMIO PDPT slot already in use");
+        }
+        core::ptr::write_volatile(pdpt.add(pdpt_index), pd_phys | 0x3);
+        let pd = (hhdm + pd_phys) as *mut u64;
+        let current = core::ptr::read_volatile(pd.add(pd_index));
+        if current & 1 != 0 && (current & !0x1f_ffff) != physical_address {
+            return Err("PCI MMIO virtual slot already maps another BAR");
+        }
+        // Present, writable, cache-disable, write-through, 2 MiB page.
+        core::ptr::write_volatile(pd.add(pd_index), physical_address | 0x9b);
+        core::arch::asm!("invlpg [{address}]", address = in(reg) PCI_MMIO_VA, options(nostack, preserves_flags));
+    }
+    Ok(PCI_MMIO_VA)
+}
+
 #[cfg(silver_limine)]
 fn map_active_user_2m(virtual_address: u64, physical_address: u64) -> Result<(), &'static str> {
     let hhdm = limine_hhdm().ok_or("HHDM response unavailable")?;
@@ -214,6 +277,13 @@ fn map_active_user_2m(virtual_address: u64, physical_address: u64) -> Result<(),
 static mut LINUX_BRK_CUR: u64 = 0;
 static mut LINUX_MMAP_CUR: u64 = 0;
 static mut LINUX_WINDOW_END: u64 = 0;
+pub(crate) const LINUX_EXEC_HANDOFF: u64 = 0xfeed_face_cafe_babe;
+#[no_mangle]
+pub(crate) static mut LINUX_EXEC_RIP: u64 = 0;
+#[no_mangle]
+pub(crate) static mut LINUX_EXEC_RSP: u64 = 0;
+#[no_mangle]
+pub(crate) static mut LINUX_LOADER_ENTRY: u64 = 0;
 
 fn load_elf_image(elf: &[u8]) -> Result<(u64, u64, u64), &'static str> {
     #[derive(Clone, Copy)]
@@ -361,7 +431,11 @@ fn load_elf_image(elf: &[u8]) -> Result<(u64, u64, u64), &'static str> {
 }
 
 fn load_user_elf() -> Result<(u64, u64, u64), &'static str> {
-    load_elf_image(USER_ELF)
+    load_elf_image(INIT_ELF)
+}
+
+fn load_howler_elf() -> Result<(u64, u64, u64), &'static str> {
+    load_elf_image(HOWLER_ELF)
 }
 
 #[cfg(silver_limine)]
@@ -449,23 +523,45 @@ fn run_user_elf() {
             write_str("runelf: ");
             write_str(why);
             write_str("\r\n");
+            match load_howler_elf() {
+                Ok((entry, _, _)) => {
+                    write_str("userspace: starting Howler recovery entry=");
+                    write_hex(entry);
+                    write_str("\r\n");
+                    enter_ring3(entry, 0, false, 0)
+                }
+                Err(_) => {}
+            }
         }
     }
+}
+
+/// Starts the x86 Linux personality from the Alpine-like Limine module. The
+/// early silverd handoff is non-returning when the personality is available.
+pub(crate) fn run_linux_personality() -> ! {
+    #[cfg(silver_limine)]
+    {
+        run_dynamic_rootfs_init();
+        write_str("linux-personality: returned unexpectedly\r\n");
+    }
+    #[cfg(not(silver_limine))]
+    write_str("linux-personality: Limine rootfs unavailable\r\n");
+    halt_forever()
 }
 
 /// Build the Linux `_start` initial stack (argc/argv/envp/auxv) at the
 /// top of the user stack buffer and return its SP. Strings and the
 /// AT_RANDOM bytes sit above the words; SP is 16-byte aligned.
 fn linux_initial_sp(phdr_va: u64, phnum: u64, entry: u64) -> u64 {
-    linux_initial_sp_with_base(phdr_va, phnum, entry, 0)
+    linux_initial_sp_with_base(phdr_va, phnum, entry, 0, b"linuxrun")
 }
 
-fn linux_initial_sp_with_base(phdr_va: u64, phnum: u64, entry: u64, interp_base: u64) -> u64 {
+fn linux_initial_sp_with_base(phdr_va: u64, phnum: u64, entry: u64, interp_base: u64, argv0: &[u8]) -> u64 {
     let top = USER_STACK_TOP;
     let argv0_ptr = top - 16;
     let random_ptr = top - 32;
     unsafe {
-        for (i, &b) in b"linuxrun\0".iter().enumerate() {
+        for (i, &b) in argv0.iter().chain(core::iter::once(&0)).enumerate() {
             core::ptr::write_volatile((argv0_ptr as *mut u8).add(i), b);
         }
         for i in 0..16u64 {
@@ -487,6 +583,29 @@ fn linux_initial_sp_with_base(phdr_va: u64, phnum: u64, entry: u64, interp_base:
         unsafe { core::ptr::write_volatile((sp as *mut u64).add(i), w) };
     }
     sp
+}
+
+#[cfg(silver_limine)]
+pub(crate) fn linux_execve(path: &[u8]) -> bool {
+    if path != b"/sbin/openrc" { return false; }
+    let Some(program) = linux_rootfs_file(path) else { return false; };
+    let Ok((entry, phdr, phnum)) = map_dynamic_elf(program, USER_IMAGE_VA) else { return false; };
+    // execve starts a fresh interpreter instance. Reusing the loader image
+    // that initialized the previous BusyBox task leaves its dynamic-linker
+    // state initialized and skips relocation of the new executable's PLT/GOT.
+    let Some(loader) = linux_rootfs_file(b"/lib/ld-musl-x86_64.so.1") else { return false; };
+    let Ok((loader_entry, _, _)) = map_dynamic_elf(loader, INTERP_IMAGE_VA) else { return false; };
+    unsafe { core::ptr::write(core::ptr::addr_of_mut!(LINUX_LOADER_ENTRY), loader_entry); }
+    let stack = linux_initial_sp_with_base(phdr, phnum, entry, INTERP_IMAGE_VA, path);
+    unsafe {
+        core::ptr::write(core::ptr::addr_of_mut!(LINUX_EXEC_RIP), loader_entry);
+        core::ptr::write(core::ptr::addr_of_mut!(LINUX_EXEC_RSP), stack);
+    }
+    write_str("[linux] exec handoff ");
+    for &byte in path { putc(byte); }
+    write_str(" loader="); write_hex(loader_entry); write_str(" entry="); write_hex(entry);
+    write_str(" phdr="); write_hex(phdr); write_str(" sp="); write_hex(stack); write_str("\r\n");
+    true
 }
 
 /// Load the embedded ELF as a Linux-personality task. Never returns on
@@ -530,6 +649,7 @@ pub extern "C" fn kmain(multiboot_info: u64) -> ! {
             }
         }
         write_str("\r\n");
+        report_limine_platform();
     }
     enable_simd();
     ps2_init();
@@ -574,7 +694,106 @@ pub extern "C" fn kmain(multiboot_info: u64) -> ! {
     #[cfg(silver_limine)]
     report_limine_rootfs_module();
 
+    pci_broker::reset();
+    pci_scan();
+    pci_broker::report();
+    virtio::discover();
+    storage::boot_mount_and_probe();
+
+    // Start the embedded native userspace console service after kernel storage
+    // is ready. The in-kernel shell is retained strictly as a recovery path
+    // when the user ELF is absent or cannot be loaded.
+    write_str("userspace: starting silverd init\r\n");
+    // The build script selects silverd as the init ELF. If it cannot be
+    // loaded, fall back to the embedded Howler ELF for recovery console use.
+    run_user_elf();
+    write_str("userspace: init unavailable; entering recovery shell\r\n");
+
     shell(&cpu, multiboot_info);
+}
+
+
+#[cfg(silver_limine)]
+fn report_limine_platform() {
+    unsafe {
+        let framebuffer_response = core::ptr::read_volatile(
+            core::ptr::addr_of!(crate::limine::FRAMEBUFFER_REQUEST.response),
+        );
+        if framebuffer_response == 0 {
+            write_str("gop=unavailable\r\n");
+        } else {
+            let response = &*(framebuffer_response
+                as *const crate::limine::FramebufferResponse);
+            if response.framebuffer_count == 0 || response.framebuffers == 0 {
+                write_str("gop=unavailable\r\n");
+            } else {
+                let framebuffer = &*(core::ptr::read_volatile(
+                    response.framebuffers as *const usize,
+                ) as *const crate::limine::Framebuffer);
+                write_str("gop=ready address=");
+                write_hex(framebuffer.address as u64);
+                write_str(" size=");
+                write_u64(framebuffer.pitch.saturating_mul(framebuffer.height));
+                write_str(" mode=");
+                write_u64(framebuffer.width);
+                putc(b'x');
+                write_u64(framebuffer.height);
+                write_str(" pitch=");
+                write_u64(framebuffer.pitch);
+                write_str(" bpp=");
+                write_u64(framebuffer.bpp as u64);
+                write_str("\r\n");
+            }
+        }
+
+        let rsdp_response =
+            core::ptr::read_volatile(core::ptr::addr_of!(crate::limine::RSDP_REQUEST.response));
+        if rsdp_response == 0 {
+            write_str("acpi=unavailable\r\n");
+        } else {
+            let response = &*(rsdp_response as *const crate::limine::RsdpResponse);
+            write_str("acpi=rsdp address=");
+            write_hex(response.address as u64);
+            write_str("\r\n");
+        }
+
+        let memmap_response = core::ptr::read_volatile(
+            core::ptr::addr_of!(crate::limine::MEMMAP_REQUEST.response),
+        );
+        if memmap_response == 0 {
+            write_str("memory=Limine map unavailable\r\n");
+            return;
+        }
+        let response = &*(memmap_response as *const crate::limine::MemmapResponse);
+        write_str("memory=Limine entries=");
+        write_u64(response.entry_count);
+        write_str("\r\n");
+        let mut total_usable = 0u64;
+        let entries = response.entries as *const usize;
+        for index in 0..response.entry_count as usize {
+            let entry_ptr = core::ptr::read_volatile(entries.add(index));
+            if entry_ptr == 0 {
+                continue;
+            }
+            let entry = &*(entry_ptr as *const crate::limine::MemmapEntry);
+            write_str("memory[");
+            write_u64(index as u64);
+            write_str("] base=");
+            write_hex(entry.base);
+            write_str(" len=");
+            write_hex(entry.length);
+            write_str(" kind=");
+            write_u64(entry.kind);
+            write_str("\r\n");
+            // Limine type 0 is usable RAM.
+            if entry.kind == 0 {
+                total_usable = total_usable.saturating_add(entry.length);
+            }
+        }
+        write_str("memory=usable_bytes=");
+        write_u64(total_usable);
+        write_str("\r\n");
+    }
 }
 
 
@@ -699,6 +918,15 @@ fn rootfs_lookup(path: &[u8]) -> Option<&'static [u8]> {
 }
 
 #[cfg(silver_limine)]
+pub(crate) fn linux_rootfs_file(path: &[u8]) -> Option<&'static [u8]> {
+    let path = path.strip_prefix(b"/").unwrap_or(path);
+    if path.is_empty() || path.split(|byte| *byte == b'/').any(|part| part == b"..") {
+        return None;
+    }
+    rootfs_lookup(path)
+}
+
+#[cfg(silver_limine)]
 fn index_rootfs_tar(mut module: RootfsModule) -> RootfsModule {
     let mut offset = 0usize;
     while offset.checked_add(512).is_some_and(|end| end <= module.size) {
@@ -714,7 +942,10 @@ fn index_rootfs_tar(mut module: RootfsModule) -> RootfsModule {
             module.files += 1;
             module.bytes += size;
         }
-        offset = end.saturating_add((size as usize + 511) & !511);
+        // `data_offset` already points immediately after the 512-byte
+        // header. Advance by the padded payload length from there; adding
+        // it to `end` skips an extra header for every tar member.
+        offset = data_offset.saturating_add((size as usize + 511) & !511);
     }
     module
 }
@@ -839,6 +1070,21 @@ fn run_dynamic_rootfs_init() {
         write_str("rootfs-dynamic: musl loader mapping failed\r\n");
         return;
     };
+    // musl's allocator and relocation path issue brk/mmap before the
+    // executable starts. The Linux shim uses the 0x42000000..0x43000000
+    // arena, so map every 2 MiB backing slot in the user image pool now.
+    let pool_phys = rootfs_virtual_to_physical(core::ptr::addr_of_mut!(USER_IMAGE_POOL) as u64);
+    for page in 0..24usize {
+        if let Err(why) = map_active_user_2m(
+            USER_IMAGE_VA + page as u64 * 0x20_0000,
+            pool_phys + page as u64 * 0x20_0000,
+        ) {
+            write_str("rootfs-dynamic: arena mapping failed: ");
+            write_str(why);
+            write_str("\r\n");
+            return;
+        }
+    }
     write_str("rootfs-dynamic: probe loader code=");
     unsafe {
         let pool_virt = core::ptr::addr_of!(USER_IMAGE_POOL) as u64;
@@ -863,7 +1109,9 @@ fn run_dynamic_rootfs_init() {
     // heap state explicitly before ld-musl issues brk/mmap during relocation.
     unsafe {
         core::ptr::write(core::ptr::addr_of_mut!(LINUX_BRK_CUR), 0x4200_0000);
-        core::ptr::write(core::ptr::addr_of_mut!(LINUX_MMAP_CUR), 0x4200_0000);
+        // Keep anonymous mmap allocations above the initial brk arena. The
+        // previous shared base let musl's first mmap overwrite its heap.
+        core::ptr::write(core::ptr::addr_of_mut!(LINUX_MMAP_CUR), 0x4210_0000);
         core::ptr::write(core::ptr::addr_of_mut!(LINUX_WINDOW_END), USER_STACK_VA);
     }
     // This path bypasses the legacy embedded ELF loader, so install the
@@ -884,14 +1132,21 @@ fn run_dynamic_rootfs_init() {
     }
     write_str("rootfs-dynamic: musl entry=");
     write_hex(loader_entry);
+    unsafe { core::ptr::write(core::ptr::addr_of_mut!(LINUX_LOADER_ENTRY), loader_entry); }
     write_str(" program entry=");
     write_hex(program_entry);
     write_str("\r\n");
-    let stack = linux_initial_sp_with_base(program_phdr, program_phnum, program_entry, INTERP_IMAGE_VA);
+    let stack = linux_initial_sp_with_base(program_phdr, program_phnum, program_entry, INTERP_IMAGE_VA, b"/sbin/init");
     unsafe {
         let argc = core::ptr::read_volatile(stack as *const u64);
         write_str("rootfs-dynamic: initial argc="); write_u64(argc);
         write_str(" sp="); write_hex(stack); write_str("\r\n");
+        // musl's early bootstrap reads the thread pointer before issuing
+        // arch_prctl(ARCH_SET_FS); give that access a mapped per-task area.
+        wrmsr(0xC000_0100, USER_STACK_TOP - 0x1000);
+        write_str("rootfs-dynamic: fsbase=");
+        write_hex(rdmsr(0xC000_0100));
+        write_str("\r\n");
     }
     enter_ring3(loader_entry, 0, true, stack);
 }
@@ -983,6 +1238,39 @@ fn shell(cpu: &CpuInfo, multiboot_info: u64) -> ! {
             }
             "pci" => {
                 pci_scan();
+            }
+            "pci-broker" => {
+                pci_broker::report();
+            }
+            "pci-broker-test" => {
+                let _ = pci_broker::self_test();
+            }
+            "virtio" => {
+                virtio::discover();
+            }
+            "virtio-init" => {
+                virtio::transport_init();
+            }
+            "virtio-capacity" => {
+                virtio::report_capacity();
+            }
+            "sfs-probe" => {
+                virtio::probe_sfs();
+            }
+            "sfs-root" => {
+                virtio::probe_sfs_root();
+            }
+            "sfs-metadata" => {
+                virtio::probe_sfs_metadata();
+            }
+            "sfs-file" => {
+                virtio::probe_sfs_file();
+            }
+            "virtio-read" => {
+                virtio::read_sector_zero();
+            }
+            "virtio-write" => {
+                virtio::write_sector_zero();
             }
             "rootfs" => {
                 #[cfg(silver_limine)]

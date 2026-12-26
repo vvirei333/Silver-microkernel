@@ -20,18 +20,54 @@ syscall_entry:
     pushq %rcx
     pushq %r11
     pushq %r10
+    pushq %r9
+    pushq %r8
     pushq %rdx
     pushq %rsi
     pushq %rdi
     movq %rax, %rdi
-    movq (%rsp), %rsi
+    movq 0(%rsp), %rsi
     movq 8(%rsp), %rdx
     movq 16(%rsp), %rcx
-    movq 24(%rsp), %r8
+    // Linux syscall ABI: arg3 is R10 and arg4 (mmap fd) is R8.
+    movq 40(%rsp), %r8
+    movq 24(%rsp), %r9
+    // arg5 (mmap file offset) is R9 in the Linux ABI and the seventh C
+    // argument to syscall_dispatch, so pass it on the dispatcher stack.
+    pushq 32(%rsp)
     call syscall_dispatch
-    movq 32(%rsp), %r11
-    movq 40(%rsp), %rcx
-    addq $48, %rsp
+    addq $8, %rsp
+    cmpq $0, LINUX_EXEC_RIP(%rip)
+    je 1f
+    movq LINUX_EXEC_RIP(%rip), %rcx
+    movq LINUX_EXEC_RSP(%rip), %r10
+    // Consume the one-shot exec request before entering the new image.
+    // Keeping the flag set would redirect every later syscall back to the
+    // loader and repeatedly restart the program at its initial entry.
+    movq $0, LINUX_EXEC_RIP(%rip)
+    movq $0, LINUX_EXEC_RSP(%rip)
+    // The dynamic loader ABI passes rtld_fini in RDX. There is no loader
+    // finalizer in this early single-task image, so it must be NULL rather
+    // than the interrupted syscall's stale user register.
+    xorq %rdx, %rdx
+    movq %r10, %rsp
+    pushq $0x1b
+    pushq %r10
+    pushq $0x202
+    pushq $0x23
+    pushq %rcx
+    iretq
+
+1:
+    movq 48(%rsp), %r11
+    movq 56(%rsp), %rcx
+    movq 40(%rsp), %r10
+    movq 32(%rsp), %r9
+    movq 24(%rsp), %r8
+    movq 16(%rsp), %rdx
+    movq 8(%rsp), %rsi
+    movq 0(%rsp), %rdi
+    addq $64, %rsp
     movq user_rsp_slot(%rip), %r10
     movq %r10, %rsp
     pushq $0x1b
